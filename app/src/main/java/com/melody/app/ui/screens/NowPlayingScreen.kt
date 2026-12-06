@@ -1,0 +1,903 @@
+package com.melody.app.ui.screens
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.Player
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.melody.app.audio.ActiveOutputDevice
+import com.melody.app.audio.DspConfig
+import com.melody.app.data.db.TrackEntity
+import com.melody.app.data.parser.LrcLine
+import com.melody.app.data.parser.LrcParser
+import com.melody.app.ui.metro.LocalMetroAnimationsEnabled
+import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.MetroAppBar
+import com.melody.app.ui.metro.MetroAppBarAction
+import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroIcons
+import com.melody.app.ui.metro.MetroSlider
+import com.melody.app.ui.metro.MetroTurnstileEaseOut
+import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.metroScreenBackground
+import com.melody.app.ui.viewmodel.PlaybackUiState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+@Composable
+fun NowPlayingScreen(
+    playback: PlaybackUiState,
+    positionMsFlow: StateFlow<Long> = remember { MutableStateFlow(playback.positionMs) },
+    sleepTimerRemainingSecFlow: StateFlow<Int> = remember { MutableStateFlow(playback.sleepTimerRemainingSec) },
+    outputDevice: ActiveOutputDevice,
+    dspConfig: DspConfig,
+    showAudioQualityBadge: Boolean = true,
+    controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
+    onBack: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleFavourite: (TrackEntity) -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenLyrics: () -> Unit = {},
+    onImportLrc: () -> Unit = {},
+    onSetSleepTimer: (Int) -> Unit,
+    onSelectQueueIndex: ((Int) -> Unit)? = null
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val context = LocalContext.current
+    val track = playback.currentTrack
+    val queue = playback.queue
+    val pageCount = queue.size.coerceAtLeast(1)
+    val safeIndex = if (queue.isNotEmpty()) playback.currentIndex.coerceIn(0, queue.lastIndex) else 0
+    val pagerState = rememberPagerState(initialPage = safeIndex, pageCount = { pageCount })
+
+    var showLyrics by remember { mutableStateOf(false) }
+    var showMetadataDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    val dismissOffsetY = remember { Animatable(0f) }
+    val dismissScope = rememberCoroutineScope()
+
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentAnimationsActive by rememberUpdatedState(animationsActive)
+    val currentSafeIndex by rememberUpdatedState(safeIndex)
+    val currentQueueSize by rememberUpdatedState(queue.size)
+    val currentOnSelectQueueIndex by rememberUpdatedState(onSelectQueueIndex)
+    val currentOnNext by rememberUpdatedState(onNext)
+    val currentOnPrevious by rememberUpdatedState(onPrevious)
+    val currentShowLyrics by rememberUpdatedState(showLyrics)
+
+    var lastSyncedQueueIndex by remember { mutableIntStateOf(safeIndex) }
+    var programmaticTargetPage by remember { mutableIntStateOf(-1) }
+
+    LaunchedEffect(safeIndex, queue.size) {
+        if (queue.isEmpty()) {
+            lastSyncedQueueIndex = 0
+            programmaticTargetPage = -1
+            return@LaunchedEffect
+        }
+        if (!pagerState.isScrollInProgress && pagerState.currentPage != safeIndex) {
+            programmaticTargetPage = safeIndex
+            try {
+                val animMs = motionConfig.scaleDuration(360, isPage = false)
+                if (animationsActive && animMs > 0) {
+                    pagerState.animateScrollToPage(
+                        page = safeIndex,
+                        animationSpec = tween(durationMillis = animMs, easing = MetroTurnstileEaseOut)
+                    )
+                } else {
+                    pagerState.scrollToPage(safeIndex)
+                }
+            } finally {
+                lastSyncedQueueIndex = safeIndex
+                if (kotlin.coroutines.coroutineContext.isActive) {
+                    programmaticTargetPage = -1
+                }
+            }
+        } else {
+            lastSyncedQueueIndex = safeIndex
+            programmaticTargetPage = -1
+        }
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
+            .collect { (settledPage, scrolling) ->
+                if (!scrolling && programmaticTargetPage == -1 && currentQueueSize > 0) {
+                    val prevIdx = lastSyncedQueueIndex
+                    if (settledPage != prevIdx && settledPage != currentSafeIndex) {
+                        lastSyncedQueueIndex = settledPage
+                        val selectCb = currentOnSelectQueueIndex
+                        if (selectCb != null && settledPage in 0 until currentQueueSize) {
+                            selectCb(settledPage)
+                        } else if (settledPage > prevIdx) {
+                            currentOnNext()
+                        } else if (settledPage < prevIdx) {
+                            currentOnPrevious()
+                        }
+                    }
+                }
+            }
+    }
+
+    val sleepSec by sleepTimerRemainingSecFlow.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .metroScreenBackground()
+            .statusBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer {
+                    translationY = dismissOffsetY.value.coerceAtLeast(0f) * 0.45f
+                }
+                .pointerInput(Unit) {
+                    var dragAccumY = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragAccumY = dismissOffsetY.value
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (currentShowLyrics) return@detectVerticalDragGestures
+                            change.consume()
+                            dragAccumY = (dragAccumY + dragAmount).coerceAtLeast(0f)
+                            dismissScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                dismissOffsetY.snapTo(dragAccumY)
+                            }
+                        },
+                        onDragEnd = {
+                            if (currentShowLyrics) {
+                                dragAccumY = 0f
+                                return@detectVerticalDragGestures
+                            }
+                            if (dragAccumY > 120f) {
+                                currentOnBack()
+                            } else {
+                                dismissScope.launch {
+                                    if (currentAnimationsActive) {
+                                        dismissOffsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.78f,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    } else {
+                                        dismissOffsetY.snapTo(0f)
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            dismissScope.launch {
+                                if (currentAnimationsActive) {
+                                    dismissOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.78f,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                } else {
+                                    dismissOffsetY.snapTo(0f)
+                                }
+                            }
+                        }
+                    )
+                }
+                .padding(horizontal = 20.dp)
+        ) {
+            // Simple left-aligned WP8.1 title header
+            Text(
+                text = "now playing",
+                style = MaterialTheme.typography.headlineLarge,
+                color = colors.onBackground,
+                modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
+            )
+
+        // Artwork Carousel OR Synced LRC Lyrics
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            if (showLyrics) {
+                InlineLyricsView(
+                    lrcLines = playback.lrcLines,
+                    staticLyrics = playback.staticLyrics,
+                    positionMsFlow = positionMsFlow,
+                    onSeek = onSeek,
+                    onImportLrc = onImportLrc
+                )
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    pageSpacing = 12.dp,
+                    userScrollEnabled = queue.size > 1,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
+                    val artReq = remember(pageTrack?.albumArtUri, context) {
+                        ImageRequest.Builder(context)
+                            .data(pageTrack?.albumArtUri)
+                            .size(800)
+                            .crossfade(false)
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = artReq,
+                            contentDescription = pageTrack?.album,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .background(colors.surfaceElevated)
+                                .clickable { showLyrics = true }
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Technical Audio Signal Path Badge (UAPP-inspired)
+        if (playback.playbackError != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFA20025))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Playback error: ${playback.playbackError}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onAccent
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        if (track != null && showAudioQualityBadge) {
+            val driverLabel = when {
+                outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · BIT-PERFECT"
+                outputDevice.isUsbDac -> "USB DAC · DSP"
+                dspConfig.bitPerfectMode -> "DIRECT · BIT-PERFECT"
+                else -> outputDevice.name.uppercase()
+            }
+            Box(
+                modifier = Modifier
+                    .background(colors.surfaceElevated)
+                    .clickable(onClick = onOpenEqualizer)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accent
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Title, Artist & Favourite
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track?.title ?: "No track selected",
+                    style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
+                    } else {
+                        MaterialTheme.typography.headlineSmall
+                    },
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track?.let {
+                        if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                            "${it.artist} • ${it.album}"
+                        } else {
+                            "${it.artist} — ${it.album}"
+                        }
+                    } ?: "",
+                    style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                        MaterialTheme.typography.bodyMedium
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                    color = colors.onBackgroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (track != null) {
+                IconButton(onClick = { onToggleFavourite(track) }) {
+                    Icon(
+                        imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favourite",
+                        tint = if (track.isFavourite) colors.accent else colors.onBackground
+                    )
+                }
+            }
+        }
+
+        if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+            Wp10NowPlayingSeekBar(
+                positionMsFlow = positionMsFlow,
+                durationMs = playback.durationMs,
+                sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                onSeek = onSeek
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 14.dp)
+            ) {
+                IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = MetroIcons.Wp10Previous,
+                        contentDescription = "Previous",
+                        tint = colors.onBackground,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                        contentDescription = "Play/Pause",
+                        tint = colors.onBackground,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = MetroIcons.Wp10Next,
+                        contentDescription = "Next",
+                        tint = colors.onBackground,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                            Icons.Default.RepeatOne
+                        } else {
+                            Icons.Default.Repeat
+                        },
+                        contentDescription = "Repeat",
+                        tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
+                            colors.accent
+                        } else {
+                            colors.onBackground.copy(alpha = 0.78f)
+                        },
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (playback.shuffleEnabled) {
+                            colors.accent
+                        } else {
+                            colors.onBackground.copy(alpha = 0.78f)
+                        },
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        } else {
+            // Seekbar + Time (isolated leaf composable so 4Hz position ticks only recompose here)
+            NowPlayingSeekBar(
+                positionMsFlow = positionMsFlow,
+                durationMs = playback.durationMs,
+                sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                onSeek = onSeek
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // Transport controls (WP8.1 circular outline style matching reference video)
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+            ) {
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .border(1.5.dp, colors.onBackground, CircleShape)
+                        .clickable(onClick = onPrevious)
+                ) {
+                    Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(26.dp))
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .border(2.dp, colors.onBackground, CircleShape)
+                        .clickable(onClick = onTogglePlayPause)
+                ) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        tint = colors.onBackground,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .border(1.5.dp, colors.onBackground, CircleShape)
+                        .clickable(onClick = onNext)
+                ) {
+                    Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(26.dp))
+                }
+                IconButton(onClick = onCycleRepeat) {
+                    Icon(
+                        imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
+                    )
+                }
+            }
+        }
+        }
+
+        val primaryActions = remember(sleepSec, showLyrics) {
+            listOf(
+                MetroAppBarAction(
+                    icon = MetroIcons.Lyrics,
+                    label = "lyrics",
+                    active = showLyrics,
+                    onClick = { showLyrics = !showLyrics }
+                ),
+                MetroAppBarAction(
+                    icon = MetroIcons.SleepTimer,
+                    label = "sleep timer",
+                    active = sleepSec > 0,
+                    onClick = { showSleepDialog = true }
+                ),
+                MetroAppBarAction(
+                    icon = MetroIcons.TrackInfo,
+                    label = "track info",
+                    onClick = { showMetadataDialog = true }
+                )
+            )
+        }
+        val secondaryActions = remember(onOpenQueue, onOpenEqualizer) {
+            listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.QueueMusic,
+                    label = "queue",
+                    onClick = onOpenQueue
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Equalizer,
+                    label = "dsp & eq",
+                    onClick = onOpenEqualizer
+                )
+            )
+        }
+        val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
+        if (registerBottomBar != null) {
+            LaunchedEffect(primaryActions, secondaryActions) {
+                registerBottomBar(
+                    com.melody.app.ui.metro.MetroBottomBarConfig(
+                        primaryActions = primaryActions,
+                        secondaryActions = secondaryActions
+                    )
+                )
+            }
+        } else {
+            MetroAppBar(
+                primaryActions = primaryActions,
+                secondaryActions = secondaryActions
+            )
+        }
+    }
+
+    if (showMetadataDialog && track != null) {
+        AlertDialog(
+            onDismissRequest = { showMetadataDialog = false },
+            shape = RectangleShape,
+            title = { Text("track metadata") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Title: ${track.title}")
+                    Text("Artist: ${track.artist}")
+                    Text("Album: ${track.album}")
+                    Text("Format: ${track.format} (${track.bitDepth}-bit / ${track.sampleRateHz} Hz)")
+                    Text("Bitrate: ${track.bitrateKbps} kbps")
+                    Text("Folder: ${track.folderPath}")
+                    Text("ReplayGain: Track ${track.replayGainTrackDb} dB / Album ${track.replayGainAlbumDb} dB")
+                }
+            },
+            confirmButton = {
+                MetroButton(
+                    text = "close",
+                    onClick = { showMetadataDialog = false }
+                )
+            }
+        )
+    }
+
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            shape = RectangleShape,
+            title = { Text("sleep timer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "off", 15 to "15 minutes", 30 to "30 minutes", 60 to "60 minutes").forEach { (mins, label) ->
+                        MetroButton(
+                            text = label,
+                            onClick = {
+                                onSetSleepTimer(mins)
+                                showSleepDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                MetroButton(
+                    text = "cancel",
+                    onClick = { showSleepDialog = false }
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingSeekBar(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    sleepTimerRemainingSecFlow: StateFlow<Int>,
+    onSeek: (Long) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val positionMs by positionMsFlow.collectAsState()
+    val sleepSec by sleepTimerRemainingSecFlow.collectAsState()
+    val duration = durationMs.coerceAtLeast(1L)
+
+    MetroSlider(
+        value = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f),
+        onValueChange = { frac -> onSeek((frac * duration).toLong()) }
+    )
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(formatTime(positionMs), style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+        if (sleepSec > 0) {
+            Text("sleep ${sleepSec / 60}m", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+        }
+        Text(formatTime(durationMs), style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+    }
+}
+
+@Composable
+private fun Wp10NowPlayingSeekBar(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    sleepTimerRemainingSecFlow: StateFlow<Int>,
+    onSeek: (Long) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val positionMs by positionMsFlow.collectAsState()
+    val sleepSec by sleepTimerRemainingSecFlow.collectAsState()
+    val duration = durationMs.coerceAtLeast(1L)
+    val fraction = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 6.dp)
+        ) {
+            Text(
+                text = formatTime(positionMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onBackgroundMuted
+            )
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+                    .pointerInput(duration) {
+                        detectTapGestures { offset ->
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val frac = (offset.x / w).coerceIn(0f, 1f)
+                            currentOnSeek((frac * duration).toLong())
+                        }
+                    }
+                    .pointerInput(duration) {
+                        detectHorizontalDragGestures { change, _ ->
+                            change.consume()
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val frac = (change.position.x / w).coerceIn(0f, 1f)
+                            currentOnSeek((frac * duration).toLong())
+                        }
+                    }
+            ) {
+                val trackStroke = 2.dp.toPx()
+                val thumbRadius = 9.dp.toPx()
+                val thumbStroke = 2.dp.toPx()
+                val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+                val centerY = size.height / 2f
+                val thumbX = thumbRadius + usableWidth * fraction
+
+                drawLine(
+                    color = colors.onBackground.copy(alpha = 0.22f),
+                    start = Offset(thumbRadius, centerY),
+                    end = Offset(size.width - thumbRadius, centerY),
+                    strokeWidth = trackStroke
+                )
+                drawLine(
+                    color = colors.onBackground,
+                    start = Offset(thumbRadius, centerY),
+                    end = Offset(thumbX, centerY),
+                    strokeWidth = trackStroke
+                )
+                drawCircle(
+                    color = colors.background,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, centerY)
+                )
+                drawCircle(
+                    color = colors.onBackground,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, centerY),
+                    style = Stroke(width = thumbStroke)
+                )
+            }
+            Text(
+                text = formatTime(durationMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onBackgroundMuted
+            )
+        }
+        if (sleepSec > 0) {
+            Text(
+                text = "sleep ${sleepSec / 60}m",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun InlineLyricsView(
+    lrcLines: List<LrcLine>,
+    staticLyrics: List<String>,
+    positionMsFlow: StateFlow<Long>,
+    onSeek: (Long) -> Unit,
+    onImportLrc: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    when {
+        lrcLines.isNotEmpty() -> {
+            val positionMs by positionMsFlow.collectAsState()
+            val activeIdx = remember(lrcLines, positionMs) { LrcParser.activeLineIndex(lrcLines, positionMs) }
+            val listState = rememberLazyListState()
+            val motionConfig = LocalMetroMotionConfig.current
+            val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+            var manualScrollPauseUntilMs by remember { mutableLongStateOf(0L) }
+
+            LaunchedEffect(listState.isScrollInProgress) {
+                if (listState.isScrollInProgress) {
+                    manualScrollPauseUntilMs = System.currentTimeMillis() + 4000L
+                }
+            }
+
+            LaunchedEffect(activeIdx, animationsActive) {
+                if (activeIdx >= 0 && System.currentTimeMillis() >= manualScrollPauseUntilMs) {
+                    val viewportHeight = listState.layoutInfo.viewportSize.height
+                    val itemHeight = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == activeIdx }?.size ?: 68
+                    val centerOffset = ((viewportHeight - itemHeight) / 2).coerceAtLeast(0)
+                    if (animationsActive) {
+                        listState.animateScrollToItem(activeIdx, scrollOffset = -centerOffset)
+                    } else {
+                        listState.scrollToItem(activeIdx, scrollOffset = -centerOffset)
+                    }
+                }
+            }
+
+            val syncedStyle = MaterialTheme.typography.headlineMedium.copy(
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Light,
+                lineHeight = 31.sp
+            )
+
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(vertical = 64.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(
+                    items = lrcLines,
+                    key = { idx, line -> "${idx}_${line.timeMs}" },
+                    contentType = { _, _ -> "lrc_line" }
+                ) { idx, line ->
+                    val isActive = idx == activeIdx
+                    Text(
+                        text = line.text.ifBlank { "···" },
+                        style = syncedStyle,
+                        color = if (isActive) colors.accent else colors.onBackground.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSeek(line.timeMs) }
+                            .padding(vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        staticLyrics.isNotEmpty() -> {
+            val staticStyle = MaterialTheme.typography.headlineMedium.copy(
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Light,
+                lineHeight = 29.sp
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(
+                    items = staticLyrics,
+                    key = { idx, _ -> idx },
+                    contentType = { _, _ -> "static_lyric" }
+                ) { _, line ->
+                    Text(
+                        text = line.ifBlank { " " },
+                        style = staticStyle,
+                        color = colors.onBackground
+                    )
+                }
+            }
+        }
+
+        else -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "no lyrics found",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onBackgroundMuted
+                    )
+                    MetroButton(
+                        text = "import .lrc",
+                        accent = true,
+                        onClick = onImportLrc
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(min, sec)
+}

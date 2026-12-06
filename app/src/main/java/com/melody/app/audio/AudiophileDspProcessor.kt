@@ -1,0 +1,333 @@
+package com.melody.app.audio
+
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.nio.ByteBuffer
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+enum class ReplayGainMode(val label: String) {
+    OFF("off"),
+    TRACK("track"),
+    ALBUM("album")
+}
+
+data class DspConfig(
+    val bitPerfectMode: Boolean = false,
+    val eqEnabled: Boolean = true,
+    val bands: List<EqBandConfig> = defaultEqBands(),
+    val preAmpDb: Float = 0f,
+    val crossfeedEnabled: Boolean = false,
+    val crossfeedLevel: Float = 0.35f, // 0..1
+    val balance: Float = 0f, // -1f (Left) .. +1f (Right)
+    val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
+    val replayGainPreAmpDb: Float = 0f,
+    val currentTrackReplayGainDb: Float = 0f,
+    val currentAlbumReplayGainDb: Float = 0f
+) {
+    companion object {
+        val DEFAULT_FREQUENCIES = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
+
+        fun defaultEqBands(): List<EqBandConfig> = DEFAULT_FREQUENCIES.mapIndexed { idx, freq ->
+            EqBandConfig(index = idx, frequencyHz = freq)
+        }
+    }
+}
+
+/**
+ * Real-time audiophile PCM DSP pipeline injected into ExoPlayer's AudioSink:
+ * ReplayGain + PreAmp -> 10-band Parametric/Graphic EQ -> Crossfeed -> Stereo Balance -> Soft Limiter -> FFT Tap.
+ * When [DspConfig.bitPerfectMode] is true, acts as a zero-modification pass-through.
+ */
+@UnstableApi
+@Singleton
+class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
+
+    @Volatile
+    private var config: DspConfig = DspConfig()
+
+    private val filters = Array(10) { BiquadFilter() }
+
+    // Crossfeed state (first-order 700Hz LP + circular delay ~300us)
+    private var crossfeedDelayBufferL = DoubleArray(64)
+    private var crossfeedDelayBufferR = DoubleArray(64)
+    private var crossfeedWriteIdx = 0
+    private var crossfeedDelaySamples = 14
+    private var crossfeedLpCoeff = 0.1
+    private var crossfeedLpStateL = 0.0
+    private var crossfeedLpStateR = 0.0
+
+    // FFT Spectrum analyzer state (256-point real FFT -> 32 display bins)
+    private val fftSize = 256
+    private val fftBuffer = FloatArray(fftSize)
+    private var fftWritePos = 0
+    private val _spectrumFlow = MutableStateFlow(FloatArray(32))
+    val spectrumFlow: StateFlow<FloatArray> = _spectrumFlow.asStateFlow()
+
+    fun updateConfig(newConfig: DspConfig) {
+        config = newConfig
+        reconfigureFilters()
+    }
+
+    fun getConfig(): DspConfig = config
+
+    private fun reconfigureFilters() {
+        val sr = inputAudioFormat.sampleRate.takeIf { it > 0 } ?: 48000
+        val cfg = config
+        cfg.bands.forEachIndexed { index, band ->
+            if (index < filters.size) {
+                filters[index].configure(
+                    type = band.type,
+                    sampleRateHz = sr,
+                    freqHz = band.frequencyHz,
+                    gainDb = if (cfg.eqEnabled && band.enabled) band.gainDb else 0f,
+                    q = band.q
+                )
+            }
+        }
+        // Crossfeed: ~300 microseconds delay, 700Hz low-pass
+        crossfeedDelaySamples = ((0.00030 * sr).toInt()).coerceIn(4, 128)
+        if (crossfeedDelayBufferL.size != crossfeedDelaySamples) {
+            crossfeedDelayBufferL = DoubleArray(crossfeedDelaySamples)
+            crossfeedDelayBufferR = DoubleArray(crossfeedDelaySamples)
+            crossfeedWriteIdx = 0
+        }
+        crossfeedLpCoeff = 1.0 - exp(-2.0 * PI * 700.0 / sr)
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (config.bitPerfectMode) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_32BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        if (!supported) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        val outEncoding = when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
+            else -> C.ENCODING_PCM_FLOAT
+        }
+        val outFormat = AudioProcessor.AudioFormat(
+            inputAudioFormat.sampleRate,
+            inputAudioFormat.channelCount,
+            outEncoding
+        )
+        reconfigureFilters()
+        return outFormat
+    }
+
+    override fun isActive(): Boolean {
+        return !config.bitPerfectMode && super.isActive()
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining == 0) return
+
+        val cfg = config
+        val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val encoding = inputAudioFormat.encoding
+        val bytesPerSample = when (encoding) {
+            C.ENCODING_PCM_16BIT -> 2
+            C.ENCODING_PCM_24BIT -> 3
+            else -> 4
+        }
+        val outEncoding = outputAudioFormat.encoding
+        val outBytesPerSample = if (outEncoding == C.ENCODING_PCM_16BIT) 2 else 4
+        val frameCount = remaining / (bytesPerSample * channels)
+
+        val outBuffer = replaceOutputBuffer(frameCount * channels * outBytesPerSample)
+
+        fun readSample(): Double = when (encoding) {
+            C.ENCODING_PCM_16BIT -> inputBuffer.short / 32768.0
+            C.ENCODING_PCM_24BIT -> {
+                val b0 = inputBuffer.get().toInt() and 0xFF
+                val b1 = inputBuffer.get().toInt() and 0xFF
+                val b2 = inputBuffer.get().toInt()
+                ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
+            }
+            C.ENCODING_PCM_32BIT -> inputBuffer.int / 2147483648.0
+            else -> inputBuffer.float.toDouble().coerceIn(-1.0, 1.0)
+        }
+
+        fun writeSample(value: Double) {
+            if (outEncoding == C.ENCODING_PCM_16BIT) {
+                val s = (value.coerceIn(-1.0, 1.0) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                outBuffer.putShort(s)
+            } else {
+                outBuffer.putFloat(value.toFloat().coerceIn(-1.0f, 1.0f))
+            }
+        }
+
+        val rgDb = when (cfg.replayGainMode) {
+            ReplayGainMode.OFF -> 0f
+            ReplayGainMode.TRACK -> cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb
+            ReplayGainMode.ALBUM -> cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb
+        }
+        val masterGain = 10.0.pow(((cfg.preAmpDb + rgDb).coerceIn(-24f, 18f)) / 20.0)
+        val leftGain = if (cfg.balance > 0f) (1f - cfg.balance).toDouble() else 1.0
+        val rightGain = if (cfg.balance < 0f) (1f + cfg.balance).toDouble() else 1.0
+        val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
+
+        for (frame in 0 until frameCount) {
+            var l = readSample()
+            var r = if (channels >= 2) readSample() else l
+
+            // Skip extra channels if > 2
+            for (extra in 2 until channels) {
+                readSample()
+            }
+
+            l *= masterGain
+            r *= masterGain
+
+            if (cfg.eqEnabled) {
+                for (b in filters.indices) {
+                    val band = cfg.bands.getOrNull(b)
+                    if (band != null && band.enabled && (band.gainDb != 0f || band.type == EqFilterType.LOW_CUT || band.type == EqFilterType.HIGH_CUT)) {
+                        l = filters[b].processSample(0, l)
+                        if (channels >= 2) {
+                            r = filters[b].processSample(1, r)
+                        }
+                    }
+                }
+            }
+
+            if (cfLevel > 0.0 && channels >= 2) {
+                val delayedL = crossfeedDelayBufferL[crossfeedWriteIdx]
+                val delayedR = crossfeedDelayBufferR[crossfeedWriteIdx]
+                crossfeedDelayBufferL[crossfeedWriteIdx] = l
+                crossfeedDelayBufferR[crossfeedWriteIdx] = r
+                crossfeedWriteIdx = (crossfeedWriteIdx + 1) % crossfeedDelaySamples
+
+                crossfeedLpStateL += crossfeedLpCoeff * (delayedL - crossfeedLpStateL)
+                crossfeedLpStateR += crossfeedLpCoeff * (delayedR - crossfeedLpStateR)
+
+                val direct = 1.0 - (cfLevel * 0.25)
+                val newL = l * direct + crossfeedLpStateR * cfLevel
+                val newR = r * direct + crossfeedLpStateL * cfLevel
+                l = newL
+                r = newR
+            }
+
+            l = softLimit(l * leftGain)
+            r = softLimit(r * rightGain)
+
+            writeSample(l)
+            if (channels >= 2) {
+                writeSample(r)
+            }
+            for (extra in 2 until channels) {
+                writeSample(0.0)
+            }
+
+            // Feed mono sum to FFT ring buffer
+            fftBuffer[fftWritePos++] = ((l + r) * 0.5).toFloat()
+            if (fftWritePos >= fftSize) {
+                fftWritePos = 0
+                computeSpectrumBars()
+            }
+        }
+
+        outBuffer.flip()
+    }
+
+    private fun softLimit(x: Double): Double {
+        return if (x > 0.95 || x < -0.95) tanh(x) else x
+    }
+
+    private fun computeSpectrumBars() {
+        val real = FloatArray(fftSize)
+        val imag = FloatArray(fftSize)
+        for (i in 0 until fftSize) {
+            val hann = 0.5f * (1f - cos(2.0 * PI * i / (fftSize - 1)).toFloat())
+            real[i] = fftBuffer[i] * hann
+        }
+
+        // Bit-reversal permutation
+        var j = 0
+        for (i in 1 until fftSize) {
+            var bit = fftSize shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = real[i]; real[i] = real[j]; real[j] = tr
+            }
+        }
+
+        // Iterative Cooley-Tukey FFT
+        var len = 2
+        while (len <= fftSize) {
+            val ang = -2.0 * PI / len
+            val wLenRe = cos(ang).toFloat()
+            val wLenIm = sin(ang).toFloat()
+            var i = 0
+            while (i < fftSize) {
+                var wRe = 1f
+                var wIm = 0f
+                for (k in 0 until len / 2) {
+                    val uRe = real[i + k]
+                    val uIm = imag[i + k]
+                    val vRe = real[i + k + len / 2] * wRe - imag[i + k + len / 2] * wIm
+                    val vIm = real[i + k + len / 2] * wIm + imag[i + k + len / 2] * wRe
+                    real[i + k] = uRe + vRe
+                    imag[i + k] = uIm + vIm
+                    real[i + k + len / 2] = uRe - vRe
+                    imag[i + k + len / 2] = uIm - vIm
+                    val nextWRe = wRe * wLenRe - wIm * wLenIm
+                    wIm = wRe * wLenIm + wIm * wLenRe
+                    wRe = nextWRe
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+
+        // Group 128 positive bins into 32 logarithmic-ish bars (0..1)
+        val bars = FloatArray(32)
+        val half = fftSize / 2
+        for (b in 0 until 32) {
+            val start = (b * half) / 32
+            val end = (((b + 1) * half) / 32).coerceAtLeast(start + 1)
+            var peak = 0f
+            for (k in start until end) {
+                val mag = sqrt(real[k] * real[k] + imag[k] * imag[k]) / (fftSize / 2f)
+                if (mag > peak) peak = mag
+            }
+            val db = (20f * (ln(peak.coerceAtLeast(1e-5f)) / ln(10f)))
+            bars[b] = ((db + 60f) / 60f).coerceIn(0f, 1f)
+        }
+        _spectrumFlow.value = bars
+    }
+
+    override fun onFlush() {
+        filters.forEach { it.reset() }
+        crossfeedDelayBufferL.fill(0.0)
+        crossfeedDelayBufferR.fill(0.0)
+        crossfeedLpStateL = 0.0
+        crossfeedLpStateR = 0.0
+    }
+
+    override fun onReset() {
+        onFlush()
+    }
+}

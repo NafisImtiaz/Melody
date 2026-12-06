@@ -1,0 +1,948 @@
+package com.melody.app.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlin.math.roundToInt
+import com.melody.app.audio.ActiveOutputDevice
+import com.melody.app.audio.AudioFocusMode
+import com.melody.app.audio.DspConfig
+import com.melody.app.audio.ReplayGainMode
+import com.melody.app.data.db.ExcludedFolderEntity
+import com.melody.app.data.scanner.AlbumArtPriority
+import androidx.compose.animation.core.tween
+import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.MetroAccent
+import com.melody.app.ui.metro.MetroAnimationType
+import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroParallaxStrength
+import com.melody.app.ui.metro.MetroPivotEaseOut
+import com.melody.app.ui.metro.MetroPivotHeader
+import com.melody.app.ui.metro.MetroSlider
+import com.melody.app.ui.metro.MetroStartupTab
+import com.melody.app.ui.metro.MetroThemeMode
+import com.melody.app.ui.metro.MetroToggleSwitch
+import com.melody.app.ui.metro.MetroTurnstileEaseOut
+import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
+import com.melody.app.ui.metro.metroScreenBackground
+import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    themeMode: MetroThemeMode,
+    accent: MetroAccent,
+    amoledPureBlack: Boolean = true,
+    albumGradientEnabled: Boolean = true,
+    artistWatermarkEnabled: Boolean = true,
+    animationsEnabled: Boolean,
+    startupTab: MetroStartupTab = MetroStartupTab.NOW_PLAYING,
+    nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
+    showAudioQualityBadge: Boolean = true,
+    keepScreenOn: Boolean = false,
+    lockScreenAlbumArt: Boolean = true,
+    outputDevice: ActiveOutputDevice,
+    dspConfig: DspConfig,
+    gaplessPlayback: Boolean = true,
+    crossfadeSec: Int = 0,
+    audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
+    resumeOnLaunch: Boolean = true,
+    pauseOnDisconnect: Boolean = true,
+    autoPlayOnConnect: Boolean = false,
+    swipeMiniPlayerToSkip: Boolean = true,
+    volumeButtonSkip: Boolean = false,
+    isScanning: Boolean,
+    minTrackDurationSec: Int = 0,
+    excludedFolders: List<ExcludedFolderEntity> = emptyList(),
+    autoScanOnStartup: Boolean = true,
+    albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
+    splitMultiArtist: Boolean = false,
+    localLyrics: Boolean = true,
+    artworkCacheSizeBytes: Long = 0L,
+    libraryStatusMessage: String? = null,
+    onBack: () -> Unit,
+    onSetThemeMode: (MetroThemeMode) -> Unit,
+    onSetAccent: (MetroAccent) -> Unit,
+    onSetAmoledPureBlack: (Boolean) -> Unit = {},
+    onSetAlbumGradientEnabled: (Boolean) -> Unit = {},
+    onSetArtistWatermarkEnabled: (Boolean) -> Unit = {},
+    onSetAnimationsEnabled: (Boolean) -> Unit,
+    animationType: MetroAnimationType = MetroAnimationType.TURNSTILE,
+    parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.NORMAL,
+    onSetAnimationType: (MetroAnimationType) -> Unit = {},
+    onSetParallaxStrength: (MetroParallaxStrength) -> Unit = {},
+    onSetStartupTab: (MetroStartupTab) -> Unit = {},
+    onSetNowPlayingControlStyle: (NowPlayingControlStyle) -> Unit = {},
+    onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
+    onSetKeepScreenOn: (Boolean) -> Unit = {},
+    onSetLockScreenAlbumArt: (Boolean) -> Unit = {},
+    onToggleBitPerfect: (Boolean) -> Unit,
+    onSetGaplessPlayback: (Boolean) -> Unit = {},
+    onSetReplayGainMode: (ReplayGainMode) -> Unit = {},
+    onSetReplayGainPreAmpDb: (Float) -> Unit = {},
+    onSetCrossfadeSec: (Int) -> Unit = {},
+    onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
+    onSetResumeOnLaunch: (Boolean) -> Unit = {},
+    onSetPauseOnDisconnect: (Boolean) -> Unit = {},
+    onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
+    onSetSwipeMiniPlayerToSkip: (Boolean) -> Unit = {},
+    onSetVolumeButtonSkip: (Boolean) -> Unit = {},
+    onRescanLibrary: () -> Unit,
+    onPickSafFolder: () -> Unit,
+    onSetMinTrackDurationSec: (Int) -> Unit = {},
+    onPickExcludeFolder: () -> Unit = {},
+    onRemoveExcludedFolder: (String) -> Unit = {},
+    onSetAutoScanOnStartup: (Boolean) -> Unit = {},
+    onSetAlbumArtPriority: (AlbumArtPriority) -> Unit = {},
+    onSetSplitMultiArtist: (Boolean) -> Unit = {},
+    onSetLocalLyrics: (Boolean) -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onClearArtworkCache: () -> Unit = {},
+    onExportDebugLog: () -> String = { "" }
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val clipboardManager = LocalClipboardManager.current
+    var showLicensesDialog by remember { mutableStateOf(false) }
+    var aboutStatusMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(aboutStatusMessage) {
+        if (aboutStatusMessage != null) {
+            kotlinx.coroutines.delay(2500L)
+            aboutStatusMessage = null
+        }
+    }
+    val tabs = remember { listOf("appearance", "audio & playback", "library", "about") }
+    val pagerState = rememberPagerState(pageCount = { tabs.size })
+    val scope = rememberCoroutineScope()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .metroScreenBackground()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        MetroPivotHeader(
+            title = "SETTINGS",
+            tabs = tabs,
+            pagerState = pagerState,
+            onSelectTab = { idx ->
+                scope.launch {
+                    val durationMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
+                    if (durationMs <= 0) {
+                        pagerState.scrollToPage(idx)
+                    } else {
+                        pagerState.animateScrollToPage(
+                            idx,
+                            animationSpec = tween(durationMillis = durationMs, easing = MetroPivotEaseOut)
+                        )
+                    }
+                }
+            },
+            onBack = null
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
+            modifier = Modifier.weight(1f)
+        ) { page ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        MetroSectionHeader("APPEARANCE")
+
+                        MetroDropdownSelector(
+                            label = "background theme",
+                            selectedLabel = themeMode.label.lowercase(),
+                            options = MetroThemeMode.entries,
+                            optionLabel = { it.label.lowercase() },
+                            selectedOption = themeMode,
+                            onSelect = onSetThemeMode
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "amoled mode",
+                            subtitle = if (colors.isDark) {
+                                "Uses true black canvas in dark mode"
+                            } else {
+                                "Available in dark mode only"
+                            },
+                            checked = amoledPureBlack,
+                            enabled = colors.isDark,
+                            onCheckedChange = onSetAmoledPureBlack
+                        )
+
+                        Text("accent colour", style = metroSettingTitleStyle(), color = colors.onBackground)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MetroAccent.entries.forEach { item ->
+                                val selected = accent == item
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .background(item.color)
+                                        .then(
+                                            if (selected) Modifier.border(2.5.dp, colors.onBackground)
+                                            else Modifier
+                                        )
+                                        .clickable { onSetAccent(item) }
+                                )
+                            }
+                        }
+
+                        MetroToggleSettingRow(
+                            title = "album art gradient",
+                            subtitle = if (colors.isDark && amoledPureBlack) {
+                                "Overridden while amoled mode is on"
+                            } else {
+                                "Subtle background tint from current album art"
+                            },
+                            checked = albumGradientEnabled,
+                            onCheckedChange = onSetAlbumGradientEnabled
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "artist background watermark",
+                            subtitle = "Subtle faded artist name behind Home and Collection",
+                            checked = artistWatermarkEnabled,
+                            onCheckedChange = onSetArtistWatermarkEnabled
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "metro animations",
+                            subtitle = "Turnstile, 3D touch tilt, and feather list motion",
+                            checked = animationsEnabled,
+                            onCheckedChange = onSetAnimationsEnabled
+                        )
+
+                        MetroDropdownSelector(
+                            label = "animation type",
+                            selectedLabel = animationType.label,
+                            options = MetroAnimationType.entries,
+                            optionLabel = { it.label },
+                            selectedOption = animationType,
+                            onSelect = onSetAnimationType,
+                            enabled = animationsEnabled
+                        )
+
+                        MetroDropdownSelector(
+                            label = "parallax strength",
+                            selectedLabel = parallaxStrength.label,
+                            options = MetroParallaxStrength.entries,
+                            optionLabel = { it.label },
+                            selectedOption = parallaxStrength,
+                            onSelect = onSetParallaxStrength,
+                            enabled = animationsEnabled
+                        )
+
+                        Spacer(Modifier.height(6.dp))
+                        MetroSectionHeader("NOW PLAYING & LAYOUT")
+
+                        MetroDropdownSelector(
+                            label = "startup tab",
+                            selectedLabel = startupTab.label.lowercase(),
+                            options = MetroStartupTab.entries,
+                            optionLabel = { it.label.lowercase() },
+                            selectedOption = startupTab,
+                            onSelect = onSetStartupTab
+                        )
+
+                        MetroDropdownSelector(
+                            label = "now playing controls",
+                            selectedLabel = nowPlayingControlStyle.label,
+                            options = NowPlayingControlStyle.entries,
+                            optionLabel = { it.label },
+                            selectedOption = nowPlayingControlStyle,
+                            onSelect = onSetNowPlayingControlStyle
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "show audio quality badge",
+                            subtitle = "Show codec and sample rate on Now Playing and mini-player",
+                            checked = showAudioQualityBadge,
+                            onCheckedChange = onSetShowAudioQualityBadge
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "keep screen on",
+                            subtitle = "Prevent display sleep while viewing Now Playing",
+                            checked = keepScreenOn,
+                            onCheckedChange = onSetKeepScreenOn
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "lock screen album art",
+                            subtitle = "Expose cover artwork to system media notification",
+                            checked = lockScreenAlbumArt,
+                            onCheckedChange = onSetLockScreenAlbumArt
+                        )
+                    }
+
+                    1 -> {
+                        val bitPerfect = dspConfig.bitPerfectMode
+                        val replayGainActive = !bitPerfect && dspConfig.replayGainMode != ReplayGainMode.OFF
+
+                        Text("active output device", style = metroSettingTitleStyle(), color = colors.onBackground)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceElevated)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(outputDevice.name, style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                            Text("USB DAC: ${if (outputDevice.isUsbDac) "Connected" else "No"}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                            Text("Supported Rates: ${outputDevice.supportedSampleRates.joinToString { "${it / 1000f}kHz" }}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                            Text("Max Channels: ${outputDevice.maxChannelCount}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("AUDIO OUTPUT & ENGINE")
+
+                        MetroToggleSettingRow(
+                            title = "bit-perfect playback",
+                            subtitle = "Disable DSP/effects to output unmodified PCM to the DAC",
+                            checked = bitPerfect,
+                            onCheckedChange = onToggleBitPerfect
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "gapless playback",
+                            subtitle = "Seamless track-to-track transitions without silence gaps",
+                            checked = gaplessPlayback,
+                            onCheckedChange = onSetGaplessPlayback
+                        )
+
+                        MetroDropdownSelector(
+                            label = "replaygain",
+                            selectedLabel = dspConfig.replayGainMode.label,
+                            options = ReplayGainMode.entries,
+                            selectedOption = dspConfig.replayGainMode,
+                            optionLabel = { it.label },
+                            onSelect = onSetReplayGainMode,
+                            enabled = !bitPerfect
+                        )
+                        if (bitPerfect) {
+                            Text(
+                                text = "ReplayGain and Crossfade are disabled while bit-perfect playback is active",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+
+                        if (dspConfig.replayGainMode != ReplayGainMode.OFF) {
+                            MetroSliderSettingRow(
+                                title = "replaygain pre-amp",
+                                valueLabel = String.format("%+.1f dB", dspConfig.replayGainPreAmpDb),
+                                subtitle = "Adjust target loudness gain before limiting",
+                                value = dspConfig.replayGainPreAmpDb,
+                                onValueChange = { raw ->
+                                    val snapped = (raw * 2f).roundToInt() / 2f
+                                    onSetReplayGainPreAmpDb(snapped.coerceIn(-6f, 6f))
+                                },
+                                valueRange = -6f..6f,
+                                minLabel = "-6.0 dB",
+                                maxLabel = "+6.0 dB",
+                                enabled = replayGainActive
+                            )
+                        }
+
+                        MetroSliderSettingRow(
+                            title = "crossfade",
+                            valueLabel = if (crossfadeSec == 0) "0s (off)" else "${crossfadeSec}s",
+                            subtitle = "Smoothly fade out the ending track and fade in the next",
+                            value = crossfadeSec.toFloat(),
+                            onValueChange = { raw ->
+                                onSetCrossfadeSec(raw.roundToInt().coerceIn(0, 12))
+                            },
+                            valueRange = 0f..12f,
+                            minLabel = "0s (off)",
+                            maxLabel = "12s",
+                            enabled = !bitPerfect
+                        )
+
+                        MetroDropdownSelector(
+                            label = "audio focus & ducking",
+                            selectedLabel = audioFocusMode.label,
+                            options = AudioFocusMode.entries,
+                            selectedOption = audioFocusMode,
+                            optionLabel = { it.label },
+                            onSelect = onSetAudioFocusMode
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("PLAYBACK & CONTROLS")
+
+                        MetroToggleSettingRow(
+                            title = "resume on app launch",
+                            subtitle = "Restore last played track, queue, and exact position",
+                            checked = resumeOnLaunch,
+                            onCheckedChange = onSetResumeOnLaunch
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "pause on disconnect",
+                            subtitle = "Pause playback when headphones or Bluetooth disconnect",
+                            checked = pauseOnDisconnect,
+                            onCheckedChange = onSetPauseOnDisconnect
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "auto-play on connect",
+                            subtitle = "Resume playback when a wired headset or Bluetooth connects",
+                            checked = autoPlayOnConnect,
+                            onCheckedChange = onSetAutoPlayOnConnect
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "swipe mini-player to skip",
+                            subtitle = "Swipe left or right on the mini-player to change tracks",
+                            checked = swipeMiniPlayerToSkip,
+                            onCheckedChange = onSetSwipeMiniPlayerToSkip
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "volume button track skip",
+                            subtitle = "Long-press volume up/down to skip while screen is off or locked",
+                            checked = volumeButtonSkip,
+                            onCheckedChange = onSetVolumeButtonSkip
+                        )
+                    }
+
+                    2 -> {
+                        MetroSectionHeader("SCANNING & FOLDERS")
+
+                        MetroButton(
+                            text = if (isScanning) "scanning music library..." else "rescan media library",
+                            accent = true,
+                            enabled = !isScanning,
+                            onClick = onRescanLibrary,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MetroButton(
+                                text = "add music folder",
+                                onClick = onPickSafFolder,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "Grant folder access",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+
+                        MetroToggleSettingRow(
+                            title = "auto-scan on startup",
+                            subtitle = "Check for new or removed audio files when Melody launches",
+                            checked = autoScanOnStartup,
+                            onCheckedChange = onSetAutoScanOnStartup
+                        )
+
+                        MetroSliderSettingRow(
+                            title = "minimum song length",
+                            valueLabel = if (minTrackDurationSec == 0) "0s (off)" else "${minTrackDurationSec}s",
+                            subtitle = if (minTrackDurationSec == 0) {
+                                "Off (show all songs)"
+                            } else {
+                                "Hide songs shorter than ${minTrackDurationSec}s"
+                            },
+                            value = minTrackDurationSec.toFloat(),
+                            onValueChange = { onSetMinTrackDurationSec(it.roundToInt().coerceIn(0, 60)) },
+                            valueRange = 0f..60f,
+                            minLabel = "0s (off)",
+                            maxLabel = "60s max"
+                        )
+
+                        Text("excluded folders", style = metroSettingTitleStyle(), color = colors.onBackground)
+                        MetroButton(
+                            text = "pick folder to exclude",
+                            onClick = onPickExcludeFolder,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        excludedFolders.forEach { folder ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = folder.path,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { onRemoveExcludedFolder(folder.path) }) {
+                                    Icon(Icons.Default.Delete, "Remove excluded folder", tint = colors.onBackgroundMuted)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("METADATA & LYRICS")
+
+                        MetroDropdownSelector(
+                            label = "album art priority",
+                            selectedLabel = albumArtPriority.label,
+                            options = AlbumArtPriority.entries,
+                            optionLabel = { it.label },
+                            selectedOption = albumArtPriority,
+                            onSelect = onSetAlbumArtPriority
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "split multi-artist tags",
+                            subtitle = "Parse ,, ;, feat., and / delimiters to avoid duplicate Artists entries",
+                            checked = splitMultiArtist,
+                            onCheckedChange = onSetSplitMultiArtist
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "local lyrics",
+                            subtitle = "Read embedded lyrics tags and matching .lrc sidecar files",
+                            checked = localLyrics,
+                            onCheckedChange = onSetLocalLyrics
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("BACKUP & MAINTENANCE")
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("backup & restore", style = metroSettingTitleStyle(), color = colors.onBackground)
+                            Text(
+                                text = "Save or restore playlists, favourites, and play counts as JSON",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                MetroButton(
+                                    text = "export backup",
+                                    onClick = onExportBackup,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MetroButton(
+                                    text = "import backup",
+                                    onClick = onImportBackup,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        val cacheMb = artworkCacheSizeBytes / (1024.0 * 1024.0)
+                        MetroButton(
+                            text = String.format("clear artwork cache (%.1f MB)", cacheMb),
+                            onClick = onClearArtworkCache,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (!libraryStatusMessage.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.accent)
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = libraryStatusMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackground
+                                )
+                            }
+                        }
+                    }
+
+                    3 -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "melody",
+                                style = MaterialTheme.typography.displayMedium.copy(
+                                    fontSize = 36.sp,
+                                    fontWeight = FontWeight.Light,
+                                    letterSpacing = (-0.5).sp
+                                ),
+                                color = colors.onBackground
+                            )
+                            Text(
+                                text = "version 1.0",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                            Text(
+                                text = "metro hi-res music player",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onBackground
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("AUDIO ENGINE")
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceElevated)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Media3 / ExoPlayer", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                            Text("PCM Pipeline: 32-bit float / 16-bit PCM", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                            Text(
+                                text = "Bit-Perfect Mode: ${if (dspConfig.bitPerfectMode) "Enabled (DSP bypassed)" else "Disabled (DSP active)"}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("DIAGNOSTICS & CREDITS")
+
+                        MetroButton(
+                            text = "export debug log",
+                            onClick = {
+                                val logText = onExportDebugLog()
+                                if (logText.isNotBlank()) {
+                                    clipboardManager.setText(AnnotatedString(logText))
+                                    aboutStatusMessage = "debug log copied to clipboard"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        MetroButton(
+                            text = "open-source licenses",
+                            onClick = { showLicensesDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (!aboutStatusMessage.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.accent)
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = aboutStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackground
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showLicensesDialog) {
+        val licenses = remember {
+            listOf(
+                "AndroidX Media3 / ExoPlayer" to "Apache License 2.0",
+                "Jetpack Compose & Material 3" to "Apache License 2.0",
+                "AndroidX Room & DataStore" to "Apache License 2.0",
+                "Dagger / Hilt" to "Apache License 2.0",
+                "Coil Image Loading" to "Apache License 2.0",
+                "Kotlin & Coroutines" to "Apache License 2.0",
+                "Selawik Font Family" to "MIT License (Microsoft)"
+            )
+        }
+        Dialog(
+            onDismissRequest = { showLicensesDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .border(2.dp, colors.accent)
+                    .background(colors.background)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "open-source licenses",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.onBackground
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    licenses.forEach { (name, license) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceElevated)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(name, style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                            Text(license, style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                        }
+                    }
+                }
+                MetroButton(
+                    text = "close",
+                    accent = true,
+                    onClick = { showLicensesDialog = false },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetroSectionHeader(title: String) {
+    val colors = LocalMetroColors.current
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        color = colors.accent
+    )
+}
+
+@Composable
+private fun <T> MetroDropdownSelector(
+    label: String,
+    selectedLabel: String,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    selectedOption: T,
+    onSelect: (T) -> Unit,
+    enabled: Boolean = true
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    var expanded by remember { mutableStateOf(false) }
+    if (!enabled && expanded) expanded = false
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(motionConfig.scaleDuration(220), easing = MetroTurnstileEaseOut),
+        label = "dropdownArrow"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f },
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(label, style = metroSettingTitleStyle(), color = colors.onBackground)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(2.dp, if (expanded) colors.accent else colors.onBackground)
+                    .clickable(enabled = enabled) { expanded = !expanded }
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = selectedLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onBackground
+                )
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = colors.onBackground,
+                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(motionConfig.scaleDuration(220), easing = MetroTurnstileEaseOut)) + fadeIn(tween(motionConfig.scaleDuration(180))),
+                exit = shrinkVertically(tween(motionConfig.scaleDuration(180))) + fadeOut(tween(motionConfig.scaleDuration(140)))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(2.dp, colors.accent)
+                        .background(colors.surface)
+                ) {
+                    options.forEach { option ->
+                        val selected = option == selectedOption
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (selected) colors.accent else Color.Transparent)
+                                .clickable {
+                                    onSelect(option)
+                                    expanded = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = optionLabel(option),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (selected) colors.onAccent else colors.onBackground
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetroToggleSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
+) {
+    val colors = LocalMetroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = metroSettingTitleStyle(), color = colors.onBackground)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+        }
+        MetroToggleSwitch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun MetroSliderSettingRow(
+    title: String,
+    valueLabel: String,
+    subtitle: String,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    minLabel: String,
+    maxLabel: String,
+    enabled: Boolean = true
+) {
+    val colors = LocalMetroColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f },
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = metroSettingTitleStyle(), color = colors.onBackground)
+            Text(valueLabel, style = MaterialTheme.typography.labelLarge, color = colors.accent)
+        }
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+        MetroSlider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(minLabel, style = MaterialTheme.typography.labelMedium, color = colors.onBackgroundMuted)
+            Text(maxLabel, style = MaterialTheme.typography.labelMedium, color = colors.onBackgroundMuted)
+        }
+    }
+}
+
+@Composable
+private fun metroSettingTitleStyle() = MaterialTheme.typography.titleLarge.copy(
+    fontSize = 18.sp,
+    lineHeight = 24.sp,
+    fontWeight = FontWeight.Normal
+)

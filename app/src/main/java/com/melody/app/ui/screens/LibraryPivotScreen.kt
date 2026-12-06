@@ -1,0 +1,1499 @@
+package com.melody.app.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.melody.app.data.db.AlbumSummary
+import com.melody.app.data.db.ArtistSummary
+import com.melody.app.data.db.GenreSummary
+import com.melody.app.data.db.PlaylistEntity
+import com.melody.app.data.db.SafFolderEntity
+import com.melody.app.data.db.TrackEntity
+import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.MetroAddToPlaylistDialog
+import com.melody.app.ui.metro.MetroAlbumLiveTile
+import com.melody.app.ui.metro.MetroAlphabetJumpList
+import com.melody.app.ui.metro.MetroAnimationType
+import com.melody.app.ui.metro.MetroAppBar
+import com.melody.app.ui.metro.MetroAppBarAction
+import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroContextActionMenu
+import com.melody.app.ui.metro.MetroMenuOption
+import com.melody.app.ui.metro.MetroPivotEaseOut
+import com.melody.app.ui.metro.MetroPivotHeader
+import com.melody.app.ui.metro.MetroTrackInfoDialog
+import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
+import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
+import com.melody.app.ui.metro.MetroEaseIn
+import com.melody.app.ui.metro.MetroEaseOut
+import com.melody.app.ui.metro.metroListEntrance
+import com.melody.app.ui.metro.metroScreenBackground
+import com.melody.app.ui.metro.metroTilt
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun LibraryPivotScreen(
+    initialTab: Int,
+    initialSearchOpen: Boolean = false,
+    albums: List<AlbumSummary>,
+    artists: List<ArtistSummary>,
+    tracks: List<TrackEntity>,
+    genres: List<GenreSummary>,
+    playlists: List<PlaylistEntity>,
+    safFolders: List<SafFolderEntity>,
+    searchQuery: String,
+    animationsEnabled: Boolean,
+    watermarkArtist: String? = null,
+    albumsIsGrid: Boolean = true,
+    albumSort: AlbumSortOption = AlbumSortOption.NAME_ASC,
+    artistSort: ArtistSortOption = ArtistSortOption.NAME_ASC,
+    trackSort: TrackSortOption = TrackSortOption.TITLE_ASC,
+    genreSort: GenreSortOption = GenreSortOption.NAME_ASC,
+    playlistSort: PlaylistSortOption = PlaylistSortOption.NAME_ASC,
+    onToggleAlbumsGrid: (Boolean) -> Unit = {},
+    onSetAlbumSort: (AlbumSortOption) -> Unit = {},
+    onSetArtistSort: (ArtistSortOption) -> Unit = {},
+    onSetTrackSort: (TrackSortOption) -> Unit = {},
+    onSetGenreSort: (GenreSortOption) -> Unit = {},
+    onSetPlaylistSort: (PlaylistSortOption) -> Unit = {},
+    onSearchChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onPlayTracks: (List<TrackEntity>, Int) -> Unit,
+    onPlayNext: (List<TrackEntity>) -> Unit = {},
+    onAddToQueue: (List<TrackEntity>) -> Unit = {},
+    onOpenAlbum: (AlbumSummary) -> Unit = {},
+    onOpenAlbumByName: (String) -> Unit = {},
+    onOpenPlaylist: (PlaylistEntity) -> Unit = {},
+    onPickSafFolder: () -> Unit,
+    onRescanLibrary: () -> Unit = {},
+    onOpenQueue: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onCreatePlaylist: (String, List<Long>) -> Unit = { _, _ -> },
+    onDeletePlaylist: (Long) -> Unit = {},
+    playlistTracksFlow: (Long) -> Flow<List<TrackEntity>> = { flowOf(emptyList()) },
+    onAddTracksToPlaylist: (Long, List<Long>) -> Unit = { _, _ -> },
+    miniPlayer: (@Composable () -> Unit)? = null,
+    onTabChanged: (Int) -> Unit = {}
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
+    val featherEnabled = effectiveAnimationsEnabled &&
+        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+    val tabs = remember { listOf("albums", "artists", "tracks", "genres", "playlists", "folders") }
+    val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, tabs.lastIndex), pageCount = { tabs.size })
+    androidx.compose.runtime.LaunchedEffect(pagerState.currentPage) {
+        onTabChanged(pagerState.currentPage)
+    }
+    val scope = rememberCoroutineScope()
+
+    var showSearch by remember { mutableStateOf(initialSearchOpen) }
+    var showJumpList by remember { mutableStateOf(false) }
+    var showSortDialog by remember { mutableStateOf(false) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var appBarExpanded by remember { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
+    var tracksPendingPlaylist by remember { mutableStateOf<List<TrackEntity>?>(null) }
+    var trackInfoTarget by remember { mutableStateOf<TrackEntity?>(null) }
+    var actionFeedback by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(actionFeedback) {
+        if (actionFeedback != null) {
+            kotlinx.coroutines.delay(2500L)
+            actionFeedback = null
+        }
+    }
+    val albumListState = rememberLazyListState()
+    val artistListState = rememberLazyListState()
+    val trackListState = rememberLazyListState()
+
+    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, pagerState.currentPage) {
+        if (pagerState.currentPage == 0 && albumsIsGrid) {
+            showJumpList = false
+        }
+        if (pagerState.currentPage !in 0..2) {
+            showJumpList = false
+        }
+    }
+
+    val sortedAlbums = remember(albums, albumSort, searchQuery) {
+        val base = if (searchQuery.isBlank()) albums else albums.filter {
+            it.album.contains(searchQuery, ignoreCase = true) ||
+                it.albumArtist.contains(searchQuery, ignoreCase = true)
+        }
+        when (albumSort) {
+            AlbumSortOption.NAME_ASC -> base.sortedBy { it.album.lowercase() }
+            AlbumSortOption.NAME_DESC -> base.sortedByDescending { it.album.lowercase() }
+            AlbumSortOption.ARTIST -> base.sortedBy { it.albumArtist.lowercase() }
+            AlbumSortOption.YEAR -> base.sortedByDescending { it.year }
+            AlbumSortOption.TRACK_COUNT -> base.sortedByDescending { it.trackCount }
+        }
+    }
+
+    val sortedArtists = remember(artists, artistSort, searchQuery) {
+        val base = if (searchQuery.isBlank()) artists else artists.filter {
+            it.artist.contains(searchQuery, ignoreCase = true)
+        }
+        when (artistSort) {
+            ArtistSortOption.NAME_ASC -> base.sortedBy { it.artist.lowercase() }
+            ArtistSortOption.NAME_DESC -> base.sortedByDescending { it.artist.lowercase() }
+            ArtistSortOption.ALBUM_COUNT -> base.sortedByDescending { it.albumCount }
+            ArtistSortOption.TRACK_COUNT -> base.sortedByDescending { it.trackCount }
+        }
+    }
+
+    val sortedTracks = remember(tracks, trackSort) {
+        when (trackSort) {
+            TrackSortOption.TITLE_ASC -> tracks.sortedBy { it.title.lowercase() }
+            TrackSortOption.TITLE_DESC -> tracks.sortedByDescending { it.title.lowercase() }
+            TrackSortOption.ARTIST -> tracks.sortedBy { it.artist.lowercase() }
+            TrackSortOption.ALBUM -> tracks.sortedBy { it.album.lowercase() }
+            TrackSortOption.DATE_ADDED -> tracks.sortedByDescending { it.dateAddedSec }
+            TrackSortOption.DURATION -> tracks.sortedByDescending { it.durationMs }
+        }
+    }
+
+    val sortedGenres = remember(genres, genreSort, searchQuery) {
+        val base = if (searchQuery.isBlank()) genres else genres.filter {
+            it.genre.contains(searchQuery, ignoreCase = true)
+        }
+        when (genreSort) {
+            GenreSortOption.NAME_ASC -> base.sortedBy { it.genre.lowercase() }
+            GenreSortOption.NAME_DESC -> base.sortedByDescending { it.genre.lowercase() }
+            GenreSortOption.TRACK_COUNT -> base.sortedByDescending { it.trackCount }
+        }
+    }
+
+    val sortedPlaylists = remember(playlists, playlistSort, searchQuery) {
+        val base = if (searchQuery.isBlank()) playlists else playlists.filter {
+            it.name.contains(searchQuery, ignoreCase = true)
+        }
+        when (playlistSort) {
+            PlaylistSortOption.NAME_ASC -> base.sortedBy { it.name.lowercase() }
+            PlaylistSortOption.NAME_DESC -> base.sortedByDescending { it.name.lowercase() }
+            PlaylistSortOption.DATE_CREATED -> base.sortedByDescending { it.createdAtMs }
+            PlaylistSortOption.TRACK_COUNT -> base.sortedByDescending { it.id }
+        }
+    }
+
+    val albumsAlphabetical = !albumsIsGrid && (albumSort == AlbumSortOption.NAME_ASC || albumSort == AlbumSortOption.NAME_DESC)
+    val artistsAlphabetical = artistSort == ArtistSortOption.NAME_ASC || artistSort == ArtistSortOption.NAME_DESC
+    val tracksAlphabetical = trackSort == TrackSortOption.TITLE_ASC || trackSort == TrackSortOption.TITLE_DESC
+
+    val albumHeaderIndices = remember(sortedAlbums, albumsAlphabetical) {
+        if (!albumsAlphabetical) emptyMap()
+        else buildSectionHeaderIndexMap(sortedAlbums) { it.album }
+    }
+    val artistHeaderIndices = remember(sortedArtists, artistsAlphabetical) {
+        if (!artistsAlphabetical) emptyMap()
+        else buildSectionHeaderIndexMap(sortedArtists) { it.artist }
+    }
+    val trackHeaderIndices = remember(sortedTracks, tracksAlphabetical) {
+        if (!tracksAlphabetical) emptyMap()
+        else buildSectionHeaderIndexMap(sortedTracks) { it.title }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .metroScreenBackground()
+    ) {
+        if (!watermarkArtist.isNullOrBlank()) {
+            Text(
+                text = watermarkArtist.uppercase(),
+                style = MaterialTheme.typography.displayLarge,
+                color = colors.onBackground,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = 100.dp)
+                    .graphicsLayer {
+                        alpha = if (colors.isDark) 0.055f else 0.045f
+                        translationX = 16f * density
+                        scaleX = 2.1f
+                        scaleY = 2.1f
+                    }
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            MetroPivotHeader(
+                title = "COLLECTION",
+                tabs = tabs,
+                pagerState = pagerState,
+                onSelectTab = { idx ->
+                    scope.launch {
+                        val pageMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
+                        if (effectiveAnimationsEnabled && pageMs > 0) {
+                            pagerState.animateScrollToPage(
+                                idx,
+                                animationSpec = tween(durationMillis = pageMs, easing = MetroPivotEaseOut)
+                            )
+                        } else {
+                            pagerState.scrollToPage(idx)
+                        }
+                    }
+                },
+                onBack = null,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+
+            if (showSearch) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("search tracks, albums, artists") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                )
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 0,
+                flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
+                modifier = Modifier.weight(1f)
+            ) { page ->
+                when (page) {
+                    0 -> AlbumsPane(
+                        albums = sortedAlbums,
+                        isGrid = albumsIsGrid,
+                        listState = albumListState,
+                        showAlphabetHeaders = albumsAlphabetical,
+                        animationsEnabled = effectiveAnimationsEnabled,
+                        featherEnabled = featherEnabled,
+                        onOpenJumpList = { if (!albumsIsGrid) showJumpList = true },
+                        onLongClickAlbum = { album ->
+                            val albumTracks = tracks.filter { it.album == album.album }.sortedBy { it.trackNumber }
+                            if (albumTracks.isNotEmpty()) {
+                                contextMenuTarget = ContextMenuTarget.Group(
+                                    title = album.album,
+                                    subtitle = "${album.albumArtist} · ${albumTracks.size} tracks",
+                                    tracks = albumTracks
+                                )
+                            }
+                        },
+                        onSelectAlbum = { album -> onOpenAlbum(album) }
+                    )
+                    1 -> ArtistsPane(
+                        artists = sortedArtists,
+                        listState = artistListState,
+                        showAlphabetHeaders = artistsAlphabetical,
+                        animationsEnabled = featherEnabled,
+                        onOpenJumpList = { showJumpList = true },
+                        onLongClickArtist = { artist ->
+                            val artistTracks = tracks.filter { it.artist == artist.artist }
+                            if (artistTracks.isNotEmpty()) {
+                                contextMenuTarget = ContextMenuTarget.Group(
+                                    title = artist.artist,
+                                    subtitle = "${artist.albumCount} albums · ${artistTracks.size} tracks",
+                                    tracks = artistTracks
+                                )
+                            }
+                        },
+                        onSelectArtist = { artist ->
+                            val artistTracks = tracks.filter { it.artist == artist.artist }
+                            if (artistTracks.isNotEmpty()) onPlayTracks(artistTracks, 0)
+                        }
+                    )
+                    2 -> TracksPane(
+                        tracks = sortedTracks,
+                        listState = trackListState,
+                        showAlphabetHeaders = tracksAlphabetical,
+                        animationsEnabled = featherEnabled,
+                        onOpenJumpList = { showJumpList = true },
+                        onLongClickTrack = { track ->
+                            contextMenuTarget = ContextMenuTarget.Track(track)
+                        },
+                        onPlay = { idx -> onPlayTracks(sortedTracks, idx) }
+                    )
+                    3 -> GenresPane(
+                        genres = sortedGenres,
+                        animationsEnabled = featherEnabled,
+                        onLongClickGenre = { genre ->
+                            val gTracks = tracks.filter { it.genre.ifBlank { "Unknown Genre" } == genre.genre }
+                            if (gTracks.isNotEmpty()) {
+                                contextMenuTarget = ContextMenuTarget.Group(
+                                    title = genre.genre,
+                                    subtitle = "${gTracks.size} tracks",
+                                    tracks = gTracks
+                                )
+                            }
+                        }
+                    ) { genre ->
+                        val gTracks = tracks.filter { it.genre.ifBlank { "Unknown Genre" } == genre.genre }
+                        if (gTracks.isNotEmpty()) onPlayTracks(gTracks, 0)
+                    }
+                    4 -> PlaylistsPane(
+                        playlists = sortedPlaylists,
+                        tracks = tracks,
+                        animationsEnabled = featherEnabled,
+                        showCreateDialog = showCreatePlaylistDialog,
+                        onShowCreateDialogChange = { showCreatePlaylistDialog = it },
+                        playlistTracksFlow = playlistTracksFlow,
+                        onOpenPlaylist = onOpenPlaylist,
+                        onLongClickPlaylist = { pl ->
+                            contextMenuTarget = ContextMenuTarget.Playlist(pl)
+                        },
+                        onCreatePlaylist = onCreatePlaylist,
+                        onDeletePlaylist = onDeletePlaylist,
+                        onAddTracksToPlaylist = onAddTracksToPlaylist
+                    )
+                    5 -> FoldersPane(
+                        safFolders = safFolders,
+                        tracks = tracks,
+                        animationsEnabled = featherEnabled,
+                        onPickSafFolder = onPickSafFolder,
+                        onLongClickFolder = { folderName, folderTracks ->
+                            if (folderTracks.isNotEmpty()) {
+                                contextMenuTarget = ContextMenuTarget.Group(
+                                    title = folderName,
+                                    subtitle = "${folderTracks.size} tracks",
+                                    tracks = folderTracks
+                                )
+                            }
+                        }
+                    ) { folderTracks ->
+                        if (folderTracks.isNotEmpty()) onPlayTracks(folderTracks, 0)
+                    }
+                }
+            }
+
+            val appBarActions = remember(
+                pagerState.currentPage,
+                albumsIsGrid,
+                showSearch,
+                sortedTracks,
+                onPickSafFolder,
+                onRescanLibrary
+            ) {
+                val searchAction = MetroAppBarAction(
+                    icon = Icons.Default.Search,
+                    label = "search",
+                    active = showSearch,
+                    onClick = { showSearch = !showSearch }
+                )
+                val sortAction = MetroAppBarAction(
+                    icon = Icons.AutoMirrored.Filled.Sort,
+                    label = "sort",
+                    onClick = { showSortDialog = true }
+                )
+                val shuffleAction = MetroAppBarAction(
+                    icon = Icons.Default.Shuffle,
+                    label = "shuffle",
+                    onClick = {
+                        if (sortedTracks.isNotEmpty()) onPlayTracks(sortedTracks.shuffled(), 0)
+                    }
+                )
+                when (pagerState.currentPage) {
+                    0 -> listOf(
+                        MetroAppBarAction(
+                            icon = if (albumsIsGrid) Icons.Default.ViewList else Icons.Default.GridView,
+                            label = if (albumsIsGrid) "list" else "grid",
+                            onClick = { onToggleAlbumsGrid(!albumsIsGrid) }
+                        ),
+                        sortAction,
+                        searchAction
+                    )
+                    1 -> listOf(shuffleAction, sortAction, searchAction)
+                    2 -> listOf(shuffleAction, sortAction, searchAction)
+                    3 -> listOf(sortAction, searchAction, shuffleAction)
+                    4 -> listOf(
+                        MetroAppBarAction(
+                            icon = Icons.Default.Add,
+                            label = "new",
+                            onClick = { showCreatePlaylistDialog = true }
+                        ),
+                        sortAction,
+                        searchAction
+                    )
+                    else -> listOf(
+                        MetroAppBarAction(
+                            icon = Icons.Default.Add,
+                            label = "add folder",
+                            onClick = onPickSafFolder
+                        ),
+                        MetroAppBarAction(
+                            icon = Icons.Default.Refresh,
+                            label = "rescan",
+                            onClick = onRescanLibrary
+                        ),
+                        searchAction
+                    )
+                }
+            }
+            val secondaryActions = remember(onOpenQueue, onOpenEqualizer, onRescanLibrary, onOpenSettings) {
+                listOf(
+                    MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue),
+                    MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer),
+                    MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescanLibrary),
+                    MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
+                )
+            }
+
+            val feedbackFadeMs = motionConfig.scaleDuration(180)
+            AnimatedVisibility(
+                visible = !actionFeedback.isNullOrBlank(),
+                enter = if (!effectiveAnimationsEnabled || feedbackFadeMs <= 0) EnterTransition.None else fadeIn(tween(feedbackFadeMs)),
+                exit = if (!effectiveAnimationsEnabled || feedbackFadeMs <= 0) ExitTransition.None else fadeOut(tween(feedbackFadeMs))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.accent)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = actionFeedback.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
+            if (registerBottomBar != null) {
+                androidx.compose.runtime.LaunchedEffect(appBarActions, secondaryActions) {
+                    registerBottomBar(
+                        com.melody.app.ui.metro.MetroBottomBarConfig(
+                            primaryActions = appBarActions,
+                            secondaryActions = secondaryActions
+                        )
+                    )
+                }
+            } else {
+                val miniEnterMs = motionConfig.scaleDuration(240)
+                val miniEnterFadeMs = motionConfig.scaleDuration(200)
+                val miniExitMs = motionConfig.scaleDuration(200)
+                val miniExitFadeMs = motionConfig.scaleDuration(160)
+                AnimatedVisibility(
+                    visible = !appBarExpanded,
+                    enter = if (!effectiveAnimationsEnabled || miniEnterMs <= 0) {
+                        EnterTransition.None
+                    } else {
+                        expandVertically(tween(miniEnterMs, easing = MetroEaseOut)) + fadeIn(tween(miniEnterFadeMs))
+                    },
+                    exit = if (!effectiveAnimationsEnabled || miniExitMs <= 0) {
+                        ExitTransition.None
+                    } else {
+                        shrinkVertically(tween(miniExitMs, easing = MetroEaseIn)) + fadeOut(tween(miniExitFadeMs))
+                    }
+                ) {
+                    miniPlayer?.invoke()
+                }
+                MetroAppBar(
+                    primaryActions = appBarActions,
+                    secondaryActions = secondaryActions,
+                    onExpandedChange = { appBarExpanded = it }
+                )
+            }
+        }
+
+        if (showJumpList) {
+            val activeHeaderMap = when (pagerState.currentPage) {
+                0 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
+                1 -> artistHeaderIndices
+                2 -> trackHeaderIndices
+                else -> emptyMap()
+            }
+            val activeListState = when (pagerState.currentPage) {
+                0 -> albumListState
+                1 -> artistListState
+                else -> trackListState
+            }
+            MetroAlphabetJumpList(
+                availableLetters = activeHeaderMap.keys,
+                onSelectLetter = { letter ->
+                    val targetIdx = activeHeaderMap[letter]
+                    if (targetIdx != null) {
+                        scope.launch { activeListState.animateScrollToItem(targetIdx) }
+                    }
+                },
+                onDismiss = { showJumpList = false }
+            )
+        }
+
+        if (showSortDialog && pagerState.currentPage in 0..4) {
+            MetroSortDialog(
+                page = pagerState.currentPage,
+                albumSort = albumSort,
+                artistSort = artistSort,
+                trackSort = trackSort,
+                genreSort = genreSort,
+                playlistSort = playlistSort,
+                onSelectAlbumSort = { onSetAlbumSort(it); showSortDialog = false },
+                onSelectArtistSort = { onSetArtistSort(it); showSortDialog = false },
+                onSelectTrackSort = { onSetTrackSort(it); showSortDialog = false },
+                onSelectGenreSort = { onSetGenreSort(it); showSortDialog = false },
+                onSelectPlaylistSort = { onSetPlaylistSort(it); showSortDialog = false },
+                onDismiss = { showSortDialog = false }
+            )
+        }
+
+        when (val target = contextMenuTarget) {
+            is ContextMenuTarget.Track -> {
+                val tr = target.track
+                MetroContextActionMenu(
+                    title = tr.title,
+                    subtitle = "${tr.artist} · ${tr.album}",
+                    options = listOf(
+                        MetroMenuOption("play next") {
+                            onPlayNext(listOf(tr))
+                            actionFeedback = "playing next: ${tr.title.lowercase()}"
+                        },
+                        MetroMenuOption("add to queue") {
+                            onAddToQueue(listOf(tr))
+                            actionFeedback = "added to queue: ${tr.title.lowercase()}"
+                        },
+                        MetroMenuOption("add to playlist") {
+                            tracksPendingPlaylist = listOf(tr)
+                        },
+                        MetroMenuOption("go to album") {
+                            onOpenAlbumByName(tr.album)
+                        },
+                        MetroMenuOption("go to artist") {
+                            onSearchChange(tr.artist)
+                            showSearch = true
+                            scope.launch {
+                                val pageMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
+                                if (effectiveAnimationsEnabled && pageMs > 0) {
+                                    pagerState.animateScrollToPage(
+                                        1,
+                                        animationSpec = tween(durationMillis = pageMs, easing = MetroPivotEaseOut)
+                                    )
+                                } else {
+                                    pagerState.scrollToPage(1)
+                                }
+                            }
+                        },
+                        MetroMenuOption("track info") {
+                            trackInfoTarget = tr
+                        }
+                    ),
+                    onDismiss = { contextMenuTarget = null }
+                )
+            }
+            is ContextMenuTarget.Group -> {
+                MetroContextActionMenu(
+                    title = target.title,
+                    subtitle = target.subtitle,
+                    options = listOf(
+                        MetroMenuOption("play") {
+                            onPlayTracks(target.tracks, 0)
+                        },
+                        MetroMenuOption("shuffle") {
+                            onPlayTracks(target.tracks.shuffled(), 0)
+                        },
+                        MetroMenuOption("play next") {
+                            onPlayNext(target.tracks)
+                            actionFeedback = "playing next: ${target.title.lowercase()}"
+                        },
+                        MetroMenuOption("add to queue") {
+                            onAddToQueue(target.tracks)
+                            actionFeedback = "added ${target.tracks.size} tracks to queue"
+                        },
+                        MetroMenuOption("add to playlist") {
+                            tracksPendingPlaylist = target.tracks
+                        }
+                    ),
+                    onDismiss = { contextMenuTarget = null }
+                )
+            }
+            is ContextMenuTarget.Playlist -> {
+                val pl = target.playlist
+                val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
+                MetroContextActionMenu(
+                    title = pl.name,
+                    subtitle = "${plTracks.size} tracks",
+                    options = listOf(
+                        MetroMenuOption("play") {
+                            if (plTracks.isNotEmpty()) onPlayTracks(plTracks, 0)
+                        },
+                        MetroMenuOption("shuffle") {
+                            if (plTracks.isNotEmpty()) onPlayTracks(plTracks.shuffled(), 0)
+                        },
+                        MetroMenuOption("play next") {
+                            if (plTracks.isNotEmpty()) {
+                                onPlayNext(plTracks)
+                                actionFeedback = "playing next: ${pl.name.lowercase()}"
+                            }
+                        },
+                        MetroMenuOption("add to queue") {
+                            if (plTracks.isNotEmpty()) {
+                                onAddToQueue(plTracks)
+                                actionFeedback = "added ${plTracks.size} tracks to queue"
+                            }
+                        },
+                        MetroMenuOption("delete playlist") {
+                            onDeletePlaylist(pl.id)
+                            actionFeedback = "deleted ${pl.name.lowercase()}"
+                        }
+                    ),
+                    onDismiss = { contextMenuTarget = null }
+                )
+            }
+            null -> Unit
+        }
+
+        tracksPendingPlaylist?.let { pending ->
+            val countLabel = if (pending.size == 1) "1 track" else "${pending.size} tracks"
+            MetroAddToPlaylistDialog(
+                playlists = playlists,
+                trackCountLabel = countLabel,
+                onSelectPlaylist = { pl ->
+                    onAddTracksToPlaylist(pl.id, pending.map { it.id })
+                    actionFeedback = "added $countLabel to ${pl.name.lowercase()}"
+                },
+                onCreateNewPlaylist = { newName ->
+                    onCreatePlaylist(newName, pending.map { it.id })
+                    actionFeedback = "created ${newName.lowercase()}"
+                },
+                onDismiss = { tracksPendingPlaylist = null }
+            )
+        }
+
+        trackInfoTarget?.let { infoTrack ->
+            MetroTrackInfoDialog(
+                track = infoTrack,
+                onDismiss = { trackInfoTarget = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumsPane(
+    albums: List<AlbumSummary>,
+    isGrid: Boolean,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    showAlphabetHeaders: Boolean,
+    animationsEnabled: Boolean,
+    featherEnabled: Boolean,
+    onOpenJumpList: () -> Unit,
+    onLongClickAlbum: (AlbumSummary) -> Unit,
+    onSelectAlbum: (AlbumSummary) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    if (isGrid) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            itemsIndexed(
+                items = albums,
+                key = { idx, a -> "${a.album}_${a.albumArtist}_$idx" },
+                contentType = { _, _ -> "album_grid" }
+            ) { idx, album ->
+                MetroAlbumLiveTile(
+                    albumTitle = album.album,
+                    albumArtist = album.albumArtist,
+                    trackCount = album.trackCount,
+                    artUri = album.albumArtUri,
+                    animationsEnabled = animationsEnabled,
+                    onLongClick = { onLongClickAlbum(album) },
+                    onClick = { onSelectAlbum(album) },
+                    modifier = Modifier.metroListEntrance(idx, featherEnabled)
+                )
+            }
+        }
+    } else {
+        val rows = remember(albums, showAlphabetHeaders) {
+            buildGroupedRows(albums, showAlphabetHeaders) { it.album }
+        }
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            itemsIndexed(
+                items = rows,
+                key = { idx, row ->
+                    when (row) {
+                        is GroupedRow.Header -> "hdr_${row.letter}_$idx"
+                        is GroupedRow.Entry -> "alb_${row.item.album}_${row.item.albumArtist}_${row.flatIndex}"
+                    }
+                },
+                contentType = { _, row -> if (row is GroupedRow.Header) "alpha_header" else "album_list" }
+            ) { _, row ->
+                when (row) {
+                    is GroupedRow.Header -> MetroAlphabetSectionHeader(
+                        letter = row.letter,
+                        onClick = onOpenJumpList
+                    )
+                    is GroupedRow.Entry -> {
+                        val album = row.item
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .metroListEntrance(row.flatIndex, featherEnabled)
+                                .metroTilt(
+                                    onLongClick = { onLongClickAlbum(album) },
+                                    onClick = { onSelectAlbum(album) }
+                                )
+                        ) {
+                            val artReq = remember(album.albumArtUri, context) {
+                                ImageRequest.Builder(context).data(album.albumArtUri).size(180).crossfade(false).build()
+                            }
+                            AsyncImage(
+                                model = artReq,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(56.dp).background(colors.surfaceElevated)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(album.album, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${album.albumArtist} · ${album.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistsPane(
+    artists: List<ArtistSummary>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    showAlphabetHeaders: Boolean,
+    animationsEnabled: Boolean,
+    onOpenJumpList: () -> Unit,
+    onLongClickArtist: (ArtistSummary) -> Unit,
+    onSelectArtist: (ArtistSummary) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val rows = remember(artists, showAlphabetHeaders) {
+        buildGroupedRows(artists, showAlphabetHeaders) { it.artist }
+    }
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        itemsIndexed(
+            items = rows,
+            key = { idx, row ->
+                when (row) {
+                    is GroupedRow.Header -> "hdr_${row.letter}_$idx"
+                    is GroupedRow.Entry -> "art_${row.item.artist}_${row.flatIndex}"
+                }
+            },
+            contentType = { _, row -> if (row is GroupedRow.Header) "alpha_header" else "artist" }
+        ) { _, row ->
+            when (row) {
+                is GroupedRow.Header -> MetroAlphabetSectionHeader(
+                    letter = row.letter,
+                    onClick = onOpenJumpList
+                )
+                is GroupedRow.Entry -> {
+                    val artist = row.item
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(row.flatIndex, animationsEnabled)
+                            .metroTilt(
+                                onLongClick = { onLongClickArtist(artist) },
+                                onClick = { onSelectArtist(artist) }
+                            )
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(48.dp).background(colors.accent)
+                        ) {
+                            Text(
+                                text = artist.artist.firstOrNull()?.uppercase() ?: "?",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.onAccent
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text(artist.artist, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${artist.albumCount} albums · ${artist.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TracksPane(
+    tracks: List<TrackEntity>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    showAlphabetHeaders: Boolean,
+    animationsEnabled: Boolean,
+    onOpenJumpList: () -> Unit,
+    onLongClickTrack: (TrackEntity) -> Unit,
+    onPlay: (Int) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val rows = remember(tracks, showAlphabetHeaders) {
+        buildGroupedRows(tracks, showAlphabetHeaders) { it.title }
+    }
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        itemsIndexed(
+            items = rows,
+            key = { idx, row ->
+                when (row) {
+                    is GroupedRow.Header -> "hdr_${row.letter}_$idx"
+                    is GroupedRow.Entry -> "trk_${row.item.id}"
+                }
+            },
+            contentType = { _, row -> if (row is GroupedRow.Header) "alpha_header" else "track" }
+        ) { _, row ->
+            when (row) {
+                is GroupedRow.Header -> MetroAlphabetSectionHeader(
+                    letter = row.letter,
+                    onClick = onOpenJumpList
+                )
+                is GroupedRow.Entry -> {
+                    val track = row.item
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(row.flatIndex, animationsEnabled)
+                            .metroTilt(
+                                onLongClick = { onLongClickTrack(track) },
+                                onClick = { onPlay(row.flatIndex) }
+                            )
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(track.title, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${track.artist} · ${track.album}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (track.isHiRes) {
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.accent)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("HI-RES", style = MaterialTheme.typography.labelMedium, color = colors.onAccent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenresPane(
+    genres: List<GenreSummary>,
+    animationsEnabled: Boolean,
+    onLongClickGenre: (GenreSummary) -> Unit,
+    onSelect: (GenreSummary) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        itemsIndexed(
+            items = genres,
+            key = { _, g -> g.genre },
+            contentType = { _, _ -> "genre" }
+        ) { idx, g ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .metroListEntrance(idx, animationsEnabled)
+                    .metroTilt(
+                        onLongClick = { onLongClickGenre(g) },
+                        onClick = { onSelect(g) }
+                    )
+                    .padding(vertical = 6.dp)
+            ) {
+                Text(g.genre, style = MaterialTheme.typography.headlineMedium, color = colors.onBackground)
+                Text("${g.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistsPane(
+    playlists: List<PlaylistEntity>,
+    tracks: List<TrackEntity>,
+    animationsEnabled: Boolean,
+    showCreateDialog: Boolean,
+    onShowCreateDialogChange: (Boolean) -> Unit,
+    playlistTracksFlow: (Long) -> Flow<List<TrackEntity>>,
+    onOpenPlaylist: (PlaylistEntity) -> Unit,
+    onLongClickPlaylist: (PlaylistEntity) -> Unit,
+    onCreatePlaylist: (String, List<Long>) -> Unit,
+    onDeletePlaylist: (Long) -> Unit,
+    onAddTracksToPlaylist: (Long, List<Long>) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    var playlistName by remember { mutableStateOf("") }
+    var selectedTrackIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    var activePlaylistForAddTracks by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var addTrackSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(key = "create_playlist_btn") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .metroTilt(onClick = {
+                        playlistName = ""
+                        selectedTrackIds = emptySet()
+                        onShowCreateDialogChange(true)
+                    })
+                    .background(colors.accent)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "create playlist",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onAccent
+                    )
+                }
+            }
+        }
+
+        if (playlists.isEmpty()) {
+            item(key = "playlists_empty") {
+                Text(
+                    text = "No playlists yet. Tap 'create playlist' above or save your queue.",
+                    color = colors.onBackgroundMuted,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+
+        itemsIndexed(
+            items = playlists,
+            key = { _, pl -> pl.id },
+            contentType = { _, _ -> "playlist" }
+        ) { idx, pl ->
+            val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .metroListEntrance(idx, animationsEnabled)
+                    .metroTilt(
+                        onLongClick = { onLongClickPlaylist(pl) },
+                        onClick = { onOpenPlaylist(pl) }
+                    )
+                    .background(colors.surfaceElevated)
+                    .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp)
+            ) {
+                PlaylistCoverArt(
+                    title = pl.name,
+                    customArtUri = pl.coverArtUri,
+                    tracks = plTracks,
+                    imageSizePx = 180,
+                    placeholderIconSize = 20.dp,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = pl.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${plTracks.size} ${if (plTracks.size == 1) "track" else "tracks"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onBackgroundMuted,
+                        maxLines = 1
+                    )
+                }
+                IconButton(onClick = {
+                    addTrackSelectedIds = emptySet()
+                    activePlaylistForAddTracks = pl
+                }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = "add tracks",
+                        tint = colors.accent
+                    )
+                }
+                IconButton(onClick = { onDeletePlaylist(pl.id) }) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "delete playlist",
+                        tint = colors.onBackgroundMuted
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { onShowCreateDialogChange(false) },
+            shape = androidx.compose.ui.graphics.RectangleShape,
+            title = { Text("create playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = playlistName,
+                        onValueChange = { playlistName = it },
+                        placeholder = { Text("playlist name") },
+                        singleLine = true,
+                        shape = androidx.compose.ui.graphics.RectangleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (tracks.isNotEmpty()) {
+                        Text(
+                            text = "optional: select tracks (${selectedTrackIds.size} selected)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        TrackSelectionList(
+                            tracks = tracks,
+                            selectedTrackIds = selectedTrackIds,
+                            onToggleTrack = { id ->
+                                selectedTrackIds = if (id in selectedTrackIds) {
+                                    selectedTrackIds - id
+                                } else {
+                                    selectedTrackIds + id
+                                }
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                MetroButton(
+                    text = "create",
+                    accent = true,
+                    enabled = playlistName.isNotBlank(),
+                    onClick = {
+                        onCreatePlaylist(playlistName, selectedTrackIds.toList())
+                        playlistName = ""
+                        selectedTrackIds = emptySet()
+                        onShowCreateDialogChange(false)
+                    }
+                )
+            },
+            dismissButton = {
+                MetroButton(
+                    text = "cancel",
+                    onClick = { onShowCreateDialogChange(false) }
+                )
+            }
+        )
+    }
+
+    activePlaylistForAddTracks?.let { pl ->
+        val existingTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
+        val existingIds = remember(existingTracks) { existingTracks.map { it.id }.toSet() }
+        val availableTracks = remember(tracks, existingIds) { tracks.filter { it.id !in existingIds } }
+
+        AlertDialog(
+            onDismissRequest = { activePlaylistForAddTracks = null },
+            shape = androidx.compose.ui.graphics.RectangleShape,
+            title = { Text("add tracks to ${pl.name.lowercase()}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (availableTracks.isEmpty()) {
+                        Text(
+                            text = "all available tracks are already in this playlist.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                    } else {
+                        Text(
+                            text = "${addTrackSelectedIds.size} selected",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        TrackSelectionList(
+                            tracks = availableTracks,
+                            selectedTrackIds = addTrackSelectedIds,
+                            onToggleTrack = { id ->
+                                addTrackSelectedIds = if (id in addTrackSelectedIds) {
+                                    addTrackSelectedIds - id
+                                } else {
+                                    addTrackSelectedIds + id
+                                }
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                MetroButton(
+                    text = "add (${addTrackSelectedIds.size})",
+                    accent = true,
+                    enabled = addTrackSelectedIds.isNotEmpty(),
+                    onClick = {
+                        onAddTracksToPlaylist(pl.id, addTrackSelectedIds.toList())
+                        addTrackSelectedIds = emptySet()
+                        activePlaylistForAddTracks = null
+                    }
+                )
+            },
+            dismissButton = {
+                MetroButton(
+                    text = "cancel",
+                    onClick = { activePlaylistForAddTracks = null }
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun FoldersPane(
+    safFolders: List<SafFolderEntity>,
+    tracks: List<TrackEntity>,
+    animationsEnabled: Boolean,
+    onPickSafFolder: () -> Unit,
+    onLongClickFolder: (String, List<TrackEntity>) -> Unit,
+    onPlayFolder: (List<TrackEntity>) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val folderData by produceState(
+        initialValue = emptyMap<String, List<TrackEntity>>() to emptyList<String>(),
+        key1 = tracks
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val groupedMap = tracks.groupBy { it.folderPath }
+            val sorted = groupedMap.keys.sorted()
+            groupedMap to sorted
+        }
+    }
+    val grouped = folderData.first
+    val sortedFolders = folderData.second
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.accent)
+                    .clickable(onClick = onPickSafFolder)
+                    .padding(14.dp)
+            ) {
+                Text("+ add SAF folder (SD / USB / FLAC)", style = MaterialTheme.typography.titleMedium, color = colors.onAccent)
+            }
+        }
+        if (safFolders.isNotEmpty()) {
+            item {
+                Text("linked SAF roots: ${safFolders.joinToString { it.displayName }}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+            }
+        }
+        itemsIndexed(
+            items = sortedFolders,
+            key = { _, folder -> folder },
+            contentType = { _, _ -> "folder" }
+        ) { idx, folder ->
+            val list = grouped[folder].orEmpty()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .metroListEntrance(idx, animationsEnabled)
+                    .metroTilt(
+                        onLongClick = { onLongClickFolder(folder, list) },
+                        onClick = { onPlayFolder(list) }
+                    )
+                    .padding(vertical = 4.dp)
+            ) {
+                Text(folder, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${list.size} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetroSortDialog(
+    page: Int,
+    albumSort: AlbumSortOption,
+    artistSort: ArtistSortOption,
+    trackSort: TrackSortOption,
+    genreSort: GenreSortOption,
+    playlistSort: PlaylistSortOption,
+    onSelectAlbumSort: (AlbumSortOption) -> Unit,
+    onSelectArtistSort: (ArtistSortOption) -> Unit,
+    onSelectTrackSort: (TrackSortOption) -> Unit,
+    onSelectGenreSort: (GenreSortOption) -> Unit,
+    onSelectPlaylistSort: (PlaylistSortOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val title = when (page) {
+        0 -> "sort albums"
+        1 -> "sort artists"
+        2 -> "sort tracks"
+        3 -> "sort genres"
+        else -> "sort playlists"
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .border(2.dp, colors.accent)
+                .background(colors.background)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.onBackground
+            )
+
+            when (page) {
+                0 -> AlbumSortOption.entries.forEach { opt ->
+                    MetroSortOptionRow(
+                        label = opt.label,
+                        selected = opt == albumSort,
+                        onClick = { onSelectAlbumSort(opt) }
+                    )
+                }
+                1 -> ArtistSortOption.entries.forEach { opt ->
+                    MetroSortOptionRow(
+                        label = opt.label,
+                        selected = opt == artistSort,
+                        onClick = { onSelectArtistSort(opt) }
+                    )
+                }
+                2 -> TrackSortOption.entries.forEach { opt ->
+                    MetroSortOptionRow(
+                        label = opt.label,
+                        selected = opt == trackSort,
+                        onClick = { onSelectTrackSort(opt) }
+                    )
+                }
+                3 -> GenreSortOption.entries.forEach { opt ->
+                    MetroSortOptionRow(
+                        label = opt.label,
+                        selected = opt == genreSort,
+                        onClick = { onSelectGenreSort(opt) }
+                    )
+                }
+                4 -> PlaylistSortOption.entries.forEach { opt ->
+                    MetroSortOptionRow(
+                        label = opt.label,
+                        selected = opt == playlistSort,
+                        onClick = { onSelectPlaylistSort(opt) }
+                    )
+                }
+            }
+
+            MetroButton(
+                text = "close",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetroSortOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (selected) colors.accent else colors.surfaceElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (selected) colors.onAccent else colors.onBackground
+        )
+    }
+}
+
+private sealed interface GroupedRow<out T> {
+    data class Header(val letter: Char) : GroupedRow<Nothing>
+    data class Entry<T>(val item: T, val flatIndex: Int) : GroupedRow<T>
+}
+
+private fun jumpCharFor(name: String): Char {
+    val c = name.trimStart().firstOrNull()?.uppercaseChar()
+    return if (c != null && c in 'A'..'Z') c else '#'
+}
+
+private fun <T> buildSectionHeaderIndexMap(items: List<T>, keySelector: (T) -> String): Map<Char, Int> {
+    val map = LinkedHashMap<Char, Int>()
+    var rowIdx = 0
+    var lastLetter: Char? = null
+    for (item in items) {
+        val letter = jumpCharFor(keySelector(item))
+        if (letter != lastLetter) {
+            map.putIfAbsent(letter, rowIdx)
+            rowIdx++
+            lastLetter = letter
+        }
+        rowIdx++
+    }
+    return map
+}
+
+private fun <T> buildGroupedRows(
+    items: List<T>,
+    showHeaders: Boolean,
+    keySelector: (T) -> String
+): List<GroupedRow<T>> {
+    if (!showHeaders) {
+        return items.mapIndexed { idx, item -> GroupedRow.Entry(item, idx) }
+    }
+    val rows = ArrayList<GroupedRow<T>>(items.size + 27)
+    var lastLetter: Char? = null
+    items.forEachIndexed { idx, item ->
+        val letter = jumpCharFor(keySelector(item))
+        if (letter != lastLetter) {
+            rows.add(GroupedRow.Header(letter))
+            lastLetter = letter
+        }
+        rows.add(GroupedRow.Entry(item, idx))
+    }
+    return rows
+}
+
+@Composable
+private fun MetroAlphabetSectionHeader(
+    letter: Char,
+    onClick: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    Box(
+        contentAlignment = Alignment.BottomStart,
+        modifier = Modifier
+            .padding(top = 6.dp, bottom = 2.dp)
+            .size(38.dp)
+            .background(colors.accent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = letter.lowercaseChar().toString(),
+            style = MaterialTheme.typography.headlineMedium,
+            color = colors.onAccent
+        )
+    }
+}
+
+private sealed interface ContextMenuTarget {
+    data class Track(val track: TrackEntity) : ContextMenuTarget
+    data class Group(val title: String, val subtitle: String, val tracks: List<TrackEntity>) : ContextMenuTarget
+    data class Playlist(val playlist: PlaylistEntity) : ContextMenuTarget
+}

@@ -1,0 +1,1548 @@
+package com.melody.app.ui.metro
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.TargetedFlingBehavior
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+/**
+ * Windows Phone Panorama container with unified 3-layer parallax for both
+ * the two-stage WP8 launch entrance and interactive horizontal swiping:
+ * - Background artwork & watermark move at 0.25x swipe (0.18x launch glide)
+ * - Oversized lowercase Panorama title moves at 0.60x swipe (0.85x launch glide)
+ * - Pager panes move at 1.0x swipe (0.55x launch glide)
+ */
+@Composable
+fun MetroPanoramaScaffold(
+    title: String,
+    pagerState: PagerState,
+    backgroundArtUrl: String? = null,
+    watermarkText: String? = null,
+    modifier: Modifier = Modifier,
+    headerModifier: Modifier = Modifier,
+    entranceScaleAlpha: () -> Float = { 1f },
+    entranceGlide: () -> Float = { 1f },
+    realPageCount: Int = pagerState.pageCount,
+    circular: Boolean = false,
+    bottomOverlay: @Composable () -> Unit = {},
+    pageContent: @Composable (page: Int) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val effectiveRealPageCount = realPageCount.coerceAtLeast(1)
+    val parallaxMultiplier = motionConfig.parallaxStrength.multiplier
+    val swipeSettleMs = motionConfig.scaleDuration(WP8_PANORAMA_SWIPE_SETTLE_MS, isPage = true)
+    val panoramaFlingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        snapAnimationSpec = if (motionConfig.enabled && swipeSettleMs > 0) {
+            tween(
+                durationMillis = swipeSettleMs,
+                easing = CubicBezierEasing(0.16f, 1.0f, 0.3f, 1.0f)
+            )
+        } else {
+            snap()
+        }
+    )
+    val context = LocalContext.current
+    val localDensity = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val fallbackWidthPx = with(localDensity) { screenWidthDp.dp.toPx() }
+    val viewportWidthPx = remember(fallbackWidthPx) { floatArrayOf(fallbackWidthPx) }
+
+    val bgRequest = remember(backgroundArtUrl, context) {
+        backgroundArtUrl?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(512)
+                .crossfade(false)
+                .build()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { viewportWidthPx[0] = it.width.toFloat() }
+            .graphicsLayer {
+                val sa = entranceScaleAlpha()
+                val scale = WP8_ENTRANCE_INITIAL_SCALE + (1f - WP8_ENTRANCE_INITIAL_SCALE) * sa
+                scaleX = scale
+                scaleY = scale
+                alpha = sa
+                transformOrigin = TransformOrigin.Center
+            }
+            .metroScreenBackground()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+        ) {
+            if (bgRequest != null && colors.albumGradientEnabled) {
+                AsyncImage(
+                    model = bgRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .layout { measurable, constraints ->
+                            val extraWidth = (constraints.maxWidth * 2.6f).roundToInt()
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minWidth = extraWidth,
+                                    maxWidth = extraWidth
+                                )
+                            )
+                            layout(constraints.maxWidth, placeable.height) {
+                                placeable.placeRelative(
+                                    x = -(constraints.maxWidth * 0.35f).roundToInt(),
+                                    y = 0
+                                )
+                            }
+                        }
+                        .graphicsLayer {
+                            val containerW = viewportWidthPx[0].coerceAtLeast(1f)
+                            val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
+                            val pageOffset = if (circular && effectiveRealPageCount > 1) {
+                                computeCircularPanoramaPageOffset(
+                                    currentPage = pagerState.currentPage,
+                                    currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                    realPageCount = effectiveRealPageCount
+                                )
+                            } else {
+                                pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            }
+                            val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_BACKGROUND_GLIDE_RATIO * parallaxMultiplier)
+                            val swipeOffset = -pageOffset * (pageStride * WP8_PARALLAX_BACKGROUND_SWIPE_RATIO * parallaxMultiplier)
+                            alpha = if (colors.isDark) 0.16f else 0.10f
+                            translationX = glideOffset + swipeOffset
+                        }
+                )
+            }
+
+            if (!watermarkText.isNullOrBlank()) {
+                Text(
+                    text = watermarkText.uppercase(),
+                    style = MaterialTheme.typography.displayLarge,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(bottom = 84.dp)
+                        .graphicsLayer {
+                            val containerW = viewportWidthPx[0].coerceAtLeast(1f)
+                            val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
+                            val pageOffset = if (circular && effectiveRealPageCount > 1) {
+                                computeCircularPanoramaPageOffset(
+                                    currentPage = pagerState.currentPage,
+                                    currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                    realPageCount = effectiveRealPageCount
+                                )
+                            } else {
+                                pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            }
+                            val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_BACKGROUND_GLIDE_RATIO * parallaxMultiplier)
+                            val swipeOffset = -pageOffset * (pageStride * WP8_PARALLAX_BACKGROUND_SWIPE_RATIO * parallaxMultiplier)
+                            alpha = if (colors.isDark) 0.055f else 0.045f
+                            translationX = 16.dp.toPx() + glideOffset + swipeOffset
+                            scaleX = 2.1f
+                            scaleY = 2.1f
+                        }
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .statusBarsPadding()
+            ) {
+                // Panorama header with unified launch glide (0.85x) and slow WP8 swipe parallax
+                val lowerTitle = title.lowercase()
+                val titleStyle = MaterialTheme.typography.displayLarge.copy(
+                    fontSize = 78.sp,
+                    lineHeight = 82.sp,
+                    fontWeight = FontWeight.Light,
+                    letterSpacing = (-2.0).sp
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds()
+                ) {
+                    Text(
+                        text = lowerTitle,
+                        style = titleStyle,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = headerModifier
+                            .padding(start = 20.dp, top = 8.dp, bottom = 4.dp)
+                            .graphicsLayer {
+                                val containerW = viewportWidthPx[0].coerceAtLeast(1f)
+                                val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
+                                val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_TITLE_GLIDE_RATIO * parallaxMultiplier)
+                                val swipeOffset = if (circular && effectiveRealPageCount > 1) {
+                                    computeCircularPanoramaTitleOffsetsPx(
+                                        currentPage = pagerState.currentPage,
+                                        currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                        realPageCount = effectiveRealPageCount,
+                                        containerWidthPx = containerW,
+                                        pageStridePx = pageStride,
+                                        titleWidthPx = size.width,
+                                        startPaddingPx = 20.dp.toPx(),
+                                        titleLength = title.length,
+                                        parallaxMultiplier = parallaxMultiplier
+                                    ).primarySwipeOffsetPx
+                                } else {
+                                    val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                    computePanoramaTitleSwipeOffsetPx(
+                                        pageOffset = pageOffset,
+                                        lastPageIndex = (effectiveRealPageCount - 1).coerceAtLeast(0),
+                                        pageStridePx = pageStride,
+                                        titleWidthPx = size.width,
+                                        startPaddingPx = 20.dp.toPx(),
+                                        titleLength = title.length,
+                                        parallaxMultiplier = parallaxMultiplier
+                                    )
+                                }
+                                translationX = glideOffset + swipeOffset
+                            }
+                    )
+                    if (circular && effectiveRealPageCount > 1) {
+                        Text(
+                            text = lowerTitle,
+                            style = titleStyle,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .padding(start = 20.dp, top = 8.dp, bottom = 4.dp)
+                                .graphicsLayer {
+                                    val containerW = viewportWidthPx[0].coerceAtLeast(1f)
+                                    val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
+                                    val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_TITLE_GLIDE_RATIO * parallaxMultiplier)
+                                    val offsets = computeCircularPanoramaTitleOffsetsPx(
+                                        currentPage = pagerState.currentPage,
+                                        currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                        realPageCount = effectiveRealPageCount,
+                                        containerWidthPx = containerW,
+                                        pageStridePx = pageStride,
+                                        titleWidthPx = size.width,
+                                        startPaddingPx = 20.dp.toPx(),
+                                        titleLength = title.length,
+                                        parallaxMultiplier = parallaxMultiplier
+                                    )
+                                    alpha = if (offsets.showIncoming) 1f else 0f
+                                    translationX = glideOffset + offsets.incomingSwipeOffsetPx
+                                }
+                        )
+                    }
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    flingBehavior = panoramaFlingBehavior,
+                    contentPadding = PaddingValues(end = 36.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            val containerW = viewportWidthPx[0].coerceAtLeast(1f)
+                            translationX = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_FOREGROUND_GLIDE_RATIO)
+                        }
+                ) { page ->
+                    pageContent(page)
+                }
+            }
+
+            bottomOverlay()
+        }
+    }
+}
+
+internal const val PANORAMA_TITLE_MIN_VISIBLE_CHARS = 2.5f
+internal const val PANORAMA_TITLE_MIN_VISIBLE_FRACTION = 0.45f
+
+internal fun wrapPanoramaPageIndex(virtualPage: Int, realPageCount: Int): Int {
+    if (realPageCount <= 0) return 0
+    val mod = virtualPage % realPageCount
+    return if (mod < 0) mod + realPageCount else mod
+}
+
+internal fun computeCircularPanoramaPageOffset(
+    currentPage: Int,
+    currentPageOffsetFraction: Float,
+    realPageCount: Int
+): Float {
+    if (realPageCount <= 1) return 0f
+    val logicalPage = wrapPanoramaPageIndex(currentPage, realPageCount)
+    val raw = logicalPage.toFloat() + currentPageOffsetFraction
+    val n = realPageCount.toFloat()
+    val wrapped = ((raw % n) + n) % n
+    val lastPageIndex = (realPageCount - 1).toFloat()
+    if (wrapped <= lastPageIndex) return wrapped
+    val t = (wrapped - lastPageIndex).coerceIn(0f, 1f)
+    val smooth = t * t * (3f - 2f * t)
+    return lastPageIndex * (1f - smooth)
+}
+
+internal data class CircularPanoramaTitleOffsets(
+    val primarySwipeOffsetPx: Float,
+    val incomingSwipeOffsetPx: Float,
+    val showIncoming: Boolean
+)
+
+internal fun computeCircularPanoramaTitleOffsetsPx(
+    currentPage: Int,
+    currentPageOffsetFraction: Float,
+    realPageCount: Int,
+    containerWidthPx: Float,
+    pageStridePx: Float,
+    titleWidthPx: Float,
+    startPaddingPx: Float,
+    titleLength: Int,
+    parallaxMultiplier: Float
+): CircularPanoramaTitleOffsets {
+    val lastPageIndex = (realPageCount - 1).coerceAtLeast(0)
+    if (realPageCount <= 1 || containerWidthPx <= 0f) {
+        return CircularPanoramaTitleOffsets(0f, 0f, showIncoming = false)
+    }
+    val logicalPage = wrapPanoramaPageIndex(currentPage, realPageCount)
+    val raw = logicalPage.toFloat() + currentPageOffsetFraction
+    val n = realPageCount.toFloat()
+    val wrapped = ((raw % n) + n) % n
+    val lastPageFloat = lastPageIndex.toFloat()
+    if (wrapped <= lastPageFloat) {
+        val primary = computePanoramaTitleSwipeOffsetPx(
+            pageOffset = wrapped,
+            lastPageIndex = lastPageIndex,
+            pageStridePx = pageStridePx,
+            titleWidthPx = titleWidthPx,
+            startPaddingPx = startPaddingPx,
+            titleLength = titleLength,
+            parallaxMultiplier = parallaxMultiplier
+        )
+        return CircularPanoramaTitleOffsets(
+            primarySwipeOffsetPx = primary,
+            incomingSwipeOffsetPx = containerWidthPx,
+            showIncoming = false
+        )
+    }
+    val wrapFraction = (wrapped - lastPageFloat).coerceIn(0f, 1f)
+    val lastTabSwipeOffsetPx = computePanoramaTitleSwipeOffsetPx(
+        pageOffset = lastPageFloat,
+        lastPageIndex = lastPageIndex,
+        pageStridePx = pageStridePx,
+        titleWidthPx = titleWidthPx,
+        startPaddingPx = startPaddingPx,
+        titleLength = titleLength,
+        parallaxMultiplier = parallaxMultiplier
+    )
+    val exitTravelPx = maxOf(containerWidthPx, startPaddingPx + titleWidthPx + lastTabSwipeOffsetPx)
+    val primary = lastTabSwipeOffsetPx - wrapFraction * exitTravelPx
+    val incoming = (1f - wrapFraction) * containerWidthPx
+    return CircularPanoramaTitleOffsets(
+        primarySwipeOffsetPx = primary,
+        incomingSwipeOffsetPx = incoming,
+        showIncoming = true
+    )
+}
+
+/**
+ * Computes the horizontal swipe parallax offset for the Home Panorama title ("melody").
+ * Moves slowly left across panorama pages while mathematically guaranteeing that at least
+ * the last 2.5 characters (>= 45% of measured width) remain visible on the last panorama tab
+ * regardless of screen width or [MetroParallaxStrength].
+ */
+internal fun computePanoramaTitleSwipeOffsetPx(
+    pageOffset: Float,
+    lastPageIndex: Int,
+    pageStridePx: Float,
+    titleWidthPx: Float,
+    startPaddingPx: Float,
+    titleLength: Int,
+    parallaxMultiplier: Float
+): Float {
+    if (titleWidthPx <= 0f || lastPageIndex <= 0) return 0f
+    val charBasedFraction = if (titleLength > 0) {
+        (PANORAMA_TITLE_MIN_VISIBLE_CHARS / titleLength.toFloat()).coerceIn(0f, 1f)
+    } else {
+        PANORAMA_TITLE_MIN_VISIBLE_FRACTION
+    }
+    val minVisibleFraction = maxOf(charBasedFraction, PANORAMA_TITLE_MIN_VISIBLE_FRACTION)
+    val minVisibleWidthPx = titleWidthPx * minVisibleFraction
+    val maxLeftTravelPx = (startPaddingPx + titleWidthPx - minVisibleWidthPx).coerceAtLeast(0f)
+    val rawTravelPerPage = pageStridePx * WP8_PARALLAX_TITLE_SWIPE_RATIO * parallaxMultiplier.coerceAtLeast(0f)
+    val cappedTravelPerPage = (maxLeftTravelPx / lastPageIndex.toFloat()).coerceAtMost(rawTravelPerPage)
+    val clampedOffset = pageOffset.coerceIn(0f, lastPageIndex.toFloat())
+    return -clampedOffset * cappedTravelPerPage
+}
+
+internal fun computePivotScrollTarget(
+    tabPositions: FloatArray,
+    currentPage: Int,
+    currentPageOffsetFraction: Float,
+    maxScroll: Int
+): Int? {
+    if (tabPositions.isEmpty() || maxScroll == Int.MAX_VALUE || maxScroll < 0) return null
+    val baseX = tabPositions[0]
+    if (baseX < 0f) return null
+    val lastIdx = tabPositions.lastIndex
+    val offset = (currentPage + currentPageOffsetFraction).coerceIn(0f, lastIdx.toFloat())
+    val floorIdx = floor(offset).toInt().coerceIn(0, lastIdx)
+    val ceilIdx = ceil(offset).toInt().coerceIn(0, lastIdx)
+    val x0 = tabPositions[floorIdx]
+    val x1 = tabPositions[ceilIdx]
+    if (x0 < 0f || x1 < 0f) return null
+    val frac = offset - floorIdx
+    val targetX = x0 + (x1 - x0) * frac
+    return (targetX - baseX).roundToInt().coerceIn(0, maxScroll)
+}
+
+@Composable
+fun rememberMetroPivotFlingBehavior(
+    pagerState: PagerState,
+    motionConfig: MetroMotionConfig = LocalMetroMotionConfig.current
+): TargetedFlingBehavior {
+    val settleMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
+    return PagerDefaults.flingBehavior(
+        state = pagerState,
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        snapAnimationSpec = if (motionConfig.enabled && settleMs > 0) {
+            tween(durationMillis = settleMs, easing = MetroPivotEaseOut)
+        } else {
+            snap()
+        }
+    )
+}
+
+/**
+ * Windows Phone 8.1 Pivot header strip:
+ * - Optional small uppercase header label (11.sp SemiBold) above the tabs
+ * - Classic 48.sp Light lowercase typography
+ * - Finger-tracked opacity (100% active -> 40% inactive) in graphicsLayer phase
+ * - Smooth horizontal scroll glide synchronized with PagerState
+ * - Trailing spacer sized to at least viewport width so even the last tabs align cleanly to the left edge
+ */
+@Composable
+fun MetroPivotHeader(
+    tabs: List<String>,
+    pagerState: PagerState,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    onBack: (() -> Unit)? = null
+) {
+    val colors = LocalMetroColors.current
+    val scrollState = rememberScrollState()
+    val tabPositions = remember(tabs) { FloatArray(tabs.size) { -1f } }
+    var placedCount by remember(tabs) { mutableIntStateOf(0) }
+    var layoutVersion by remember(tabs) { mutableIntStateOf(0) }
+
+    LaunchedEffect(pagerState, tabs) {
+        snapshotFlow {
+            if (tabs.isEmpty() || placedCount < tabs.size) return@snapshotFlow null
+            @Suppress("UNUSED_VARIABLE")
+            val version = layoutVersion
+            computePivotScrollTarget(
+                tabPositions = tabPositions,
+                currentPage = pagerState.currentPage,
+                currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                maxScroll = scrollState.maxValue
+            )
+        }.collect { targetScroll ->
+            if (targetScroll != null && scrollState.value != targetScroll) {
+                scrollState.scrollTo(targetScroll)
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth()
+    ) {
+        if (title != null || onBack != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(
+                    start = if (onBack != null) 8.dp else 20.dp,
+                    top = 6.dp,
+                    bottom = 2.dp
+                )
+            ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.onBackgroundMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (title != null) {
+                    Text(
+                        text = title.uppercase(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onBackground
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState)
+                .padding(horizontal = 20.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                Text(
+                    text = tab.lowercase(),
+                    style = MetroPivotTabStyle,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .onPlaced { coords ->
+                            val x = coords.positionInParent().x
+                            if (tabPositions[index] != x) {
+                                val wasUnset = tabPositions[index] < 0f
+                                tabPositions[index] = x
+                                if (wasUnset) placedCount++
+                                layoutVersion++
+                            }
+                        }
+                        .graphicsLayer {
+                            val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            val distance = abs(pageOffset - index).coerceIn(0f, 1f)
+                            alpha = 1f - 0.62f * distance
+                        }
+                        .clickable { onSelectTab(index) }
+                        .padding(vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Classic Windows Phone 8.1 outlined button:
+ * Sharp 0dp corners, 2dp border, transparent background, 44dp min height,
+ * and dead-centered text with font padding trimmed for exact vertical alignment.
+ */
+@Composable
+fun MetroButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    selected: Boolean = false,
+    accent: Boolean = false,
+    uppercase: Boolean = false,
+    maxLines: Int = 2,
+    enabled: Boolean = true
+) {
+    val colors = LocalMetroColors.current
+    val borderColor = when {
+        !enabled -> colors.onBackgroundMuted.copy(alpha = 0.45f)
+        selected || accent -> colors.accent
+        else -> colors.onBackground
+    }
+    val contentColor = when {
+        !enabled -> colors.onBackgroundMuted
+        selected || accent -> colors.accent
+        else -> colors.onBackground
+    }
+    val bgColor = if (selected) colors.accent.copy(alpha = 0.14f) else Color.Transparent
+    val buttonTextStyle = if (uppercase) {
+        MaterialTheme.typography.labelLarge
+    } else {
+        MaterialTheme.typography.titleMedium
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .border(2.dp, borderColor, RectangleShape)
+            .background(bgColor)
+            .metroTilt(enabled = enabled, onClick = if (enabled) onClick else null)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = if (uppercase) text.uppercase() else text.lowercase(),
+                style = buttonTextStyle,
+                color = contentColor,
+                textAlign = TextAlign.Center,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+data class MetroAppBarAction(
+    val icon: ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+    val active: Boolean = false
+)
+
+data class MetroBottomBarConfig(
+    val primaryActions: List<MetroAppBarAction> = emptyList(),
+    val secondaryActions: List<MetroAppBarAction> = emptyList()
+)
+
+val LocalMetroBottomBarRegistrar = androidx.compose.runtime.staticCompositionLocalOf<((MetroBottomBarConfig) -> Unit)?> { null }
+
+/**
+ * Thin-stroke geometric Windows Phone Metro icons for AppBar circular buttons.
+ */
+object MetroIcons {
+    val Lyrics: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MetroLyrics",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                // Top short quote bar + 3 crisp lyric lines
+                moveTo(4f, 6f); lineTo(12f, 6f)
+                moveTo(4f, 10.5f); lineTo(20f, 10.5f)
+                moveTo(4f, 14.5f); lineTo(17f, 14.5f)
+                moveTo(4f, 18.5f); lineTo(13f, 18.5f)
+            }
+        }.build()
+    }
+
+    val SleepTimer: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MetroSleepTimer",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                // Minimal geometric crescent
+                moveTo(14.5f, 4.5f)
+                arcTo(7.5f, 7.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, x1 = 19.5f, y1 = 15.0f)
+                arcTo(6.0f, 6.0f, 0f, isMoreThanHalf = true, isPositiveArc = true, x1 = 14.5f, y1 = 4.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val TrackInfo: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MetroTrackInfo",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                // Crisp Metro 'i' dot
+                moveTo(11f, 5f)
+                lineTo(13f, 5f)
+                lineTo(13f, 7.2f)
+                lineTo(11f, 7.2f)
+                close()
+            }
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Butt
+            ) {
+                // Crisp Metro 'i' stem
+                moveTo(12f, 10f)
+                lineTo(12f, 19f)
+            }
+        }.build()
+    }
+
+    val Wp10Previous: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Wp10Previous",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                moveTo(5.5f, 5.5f)
+                lineTo(5.5f, 18.5f)
+                moveTo(18.5f, 5.5f)
+                lineTo(8.5f, 12f)
+                lineTo(18.5f, 18.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val Wp10Play: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Wp10Play",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                moveTo(7f, 4.5f)
+                lineTo(19.5f, 12f)
+                lineTo(7f, 19.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val Wp10Pause: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Wp10Pause",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Square
+            ) {
+                moveTo(7.5f, 5f)
+                lineTo(7.5f, 19f)
+                moveTo(16.5f, 5f)
+                lineTo(16.5f, 19f)
+            }
+        }.build()
+    }
+
+    val Wp10Next: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Wp10Next",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                moveTo(5.5f, 5.5f)
+                lineTo(15.5f, 12f)
+                lineTo(5.5f, 18.5f)
+                close()
+                moveTo(18.5f, 5.5f)
+                lineTo(18.5f, 18.5f)
+            }
+        }.build()
+    }
+}
+
+/**
+ * Classic Windows Phone 8.1 bottom Application Bar:
+ * - Circular 1.5dp outline icon buttons stay pinned at the top of the bar
+ * - "..." button is always visible on the right
+ * - Tapping "..." expands the bar cleanly downward to reveal centered lowercase labels and secondary actions
+ */
+@Composable
+fun MetroAppBar(
+    primaryActions: List<MetroAppBarAction>,
+    secondaryActions: List<MetroAppBarAction> = emptyList(),
+    iconAlpha: () -> Float = { 1f },
+    iconTranslationYDp: () -> Float = { 0f },
+    collapseSignal: Int = 0,
+    onExpandedChange: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val iconOutMs = motionConfig.scaleDuration(83, isPage = false)
+    val iconInMs = motionConfig.scaleDuration(32, isPage = false)
+    val labelExpandMs = motionConfig.scaleDuration(260, isPage = false)
+    val labelFadeInMs = motionConfig.scaleDuration(200, isPage = false)
+    val labelShrinkMs = motionConfig.scaleDuration(220, isPage = false)
+    val labelFadeOutMs = motionConfig.scaleDuration(160, isPage = false)
+    val drawerExpandMs = motionConfig.scaleDuration(260, isPage = false)
+    val drawerFadeInMs = motionConfig.scaleDuration(220, isPage = false)
+    val drawerShrinkMs = motionConfig.scaleDuration(220, isPage = false)
+    val drawerFadeOutMs = motionConfig.scaleDuration(180, isPage = false)
+    val dragThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
+    var expanded by remember { mutableStateOf(false) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(collapseSignal) {
+        if (collapseSignal > 0) {
+            expanded = false
+        }
+    }
+
+    LaunchedEffect(expanded) {
+        onExpandedChange(expanded)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.appBarBackground)
+            .pointerInput(dragThresholdPx) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragDeltaY = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragDeltaY += dragAmount
+                    },
+                    onDragEnd = {
+                        if (dragDeltaY < -dragThresholdPx) {
+                            expanded = true
+                        } else if (dragDeltaY > dragThresholdPx) {
+                            expanded = false
+                        }
+                        dragDeltaY = 0f
+                    },
+                    onDragCancel = { dragDeltaY = 0f }
+                )
+            }
+            .navigationBarsPadding()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Row(
+                modifier = Modifier
+                    .clipToBounds()
+                    .graphicsLayer {
+                        alpha = iconAlpha()
+                        translationY = iconTranslationYDp().dp.toPx()
+                    },
+                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.Top
+            ) {
+                primaryActions.take(4).forEachIndexed { idx, action ->
+                    Box(
+                        modifier = Modifier.width(64.dp),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        AnimatedContent(
+                            targetState = action,
+                            contentKey = { "${it.label}_${it.active}" },
+                            transitionSpec = {
+                                if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    fadeIn(tween(iconInMs, delayMillis = iconOutMs, easing = MetroEaseOut)) togetherWith
+                                        fadeOut(tween(iconOutMs, easing = MetroEaseIn))
+                                }
+                            },
+                            label = "appBarSlot_$idx"
+                        ) { item ->
+                            val tint = if (item.active) colors.accent else colors.onBackground
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        expanded = false
+                                        item.onClick()
+                                    }
+                                    .padding(horizontal = 4.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .border(1.5.dp, tint, CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.label,
+                                        tint = tint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = expanded,
+                                    enter = if (!animationsActive || labelExpandMs <= 0) {
+                                        EnterTransition.None
+                                    } else {
+                                        expandVertically(
+                                            animationSpec = tween(labelExpandMs, easing = MetroEaseOut),
+                                            expandFrom = Alignment.Top
+                                        ) + fadeIn(tween(labelFadeInMs, easing = MetroEaseOut))
+                                    },
+                                    exit = if (!animationsActive || labelShrinkMs <= 0) {
+                                        ExitTransition.None
+                                    } else {
+                                        shrinkVertically(
+                                            animationSpec = tween(labelShrinkMs, easing = MetroEaseIn),
+                                            shrinkTowards = Alignment.Top
+                                        ) + fadeOut(tween(labelFadeOutMs, easing = MetroEaseIn))
+                                    }
+                                ) {
+                                    Text(
+                                        text = item.label.lowercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tint.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded && secondaryActions.isNotEmpty(),
+            enter = if (!animationsActive || drawerExpandMs <= 0) {
+                EnterTransition.None
+            } else {
+                expandVertically(
+                    animationSpec = tween(drawerExpandMs, easing = MetroEaseOut),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(tween(drawerFadeInMs, easing = MetroEaseOut))
+            },
+            exit = if (!animationsActive || drawerShrinkMs <= 0) {
+                ExitTransition.None
+            } else {
+                shrinkVertically(
+                    animationSpec = tween(drawerShrinkMs, easing = MetroEaseIn),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(tween(drawerFadeOutMs, easing = MetroEaseIn))
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                secondaryActions.forEach { item ->
+                    Text(
+                        text = item.label.lowercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                expanded = false
+                                item.onClick()
+                            }
+                            .padding(vertical = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Windows Phone 8.1 Album Live Tile ("Peek" cycle):
+ * - Album Name sits cleanly below the square tile.
+ * - Inside the tile:
+ *   1. Full square album cover (0%)
+ *   2. Cover slides up slightly (~36%) to peek the Album Artist on the album-art accent face
+ *   3. Cover slides all the way up (100%) to reveal the full Album Artist & track count
+ *   4. Cover slides back down (0%) to show the full album cover
+ * Each tile uses an independent randomized schedule so tiles never synchronize.
+ */
+@Composable
+fun MetroAlbumLiveTile(
+    albumTitle: String,
+    albumArtist: String,
+    trackCount: Int,
+    artUri: String?,
+    animationsEnabled: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val activeAnimations = animationsEnabled && LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val context = LocalContext.current
+    val tileAccent by produceState(initialValue = colors.accent, key1 = artUri) {
+        val extracted = artUri?.let { extractAlbumAccentColor(context, it) }
+        value = (extracted ?: colors.accent).forMetroTileFace()
+    }
+
+    val slideProgress = remember(albumTitle, albumArtist, artUri) { Animatable(0f) }
+
+    LaunchedEffect(albumTitle, albumArtist, artUri, activeAnimations) {
+        if (!activeAnimations) {
+            slideProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val rng = Random(System.nanoTime() xor albumTitle.hashCode().toLong())
+        slideProgress.snapTo(0f)
+        // Randomize initial offset so neighboring tiles never animate together
+        delay(rng.nextLong(600L, 4800L))
+        while (true) {
+            // 1. Peek up (38%) to reveal album artist
+            val peekDurationMs = motionConfig.scaleDuration(610)
+            if (peekDurationMs > 0) {
+                slideProgress.animateTo(
+                    targetValue = 0.38f,
+                    animationSpec = tween(durationMillis = peekDurationMs, easing = MetroTurnstileEaseOut)
+                )
+            } else {
+                slideProgress.snapTo(0.38f)
+            }
+            delay(rng.nextLong(2000L, 3800L))
+
+            // 2. Slide back down (0%) to show full album cover
+            val resetDurationMs = motionConfig.scaleDuration(610)
+            if (resetDurationMs > 0) {
+                slideProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = resetDurationMs, easing = MetroTurnstileEaseOut)
+                )
+            } else {
+                slideProgress.snapTo(0f)
+            }
+            delay(rng.nextLong(2600L, 5800L))
+        }
+    }
+
+    val artReq = remember(artUri, context) {
+        ImageRequest.Builder(context).data(artUri).size(360).crossfade(false).build()
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .metroTilt(enabled = activeAnimations, onLongClick = onLongClick, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clipToBounds()
+                .background(tileAccent)
+        ) {
+            // Full-tile artist view (fades in as cover slides past 25% up)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+                    .graphicsLayer {
+                        alpha = ((slideProgress.value - 0.25f) / 0.35f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Text(
+                    text = albumArtist,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.onAccent,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$trackCount ${if (trackCount == 1) "track" else "tracks"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onAccent.copy(alpha = 0.85f),
+                    maxLines = 1
+                )
+            }
+
+            // Bottom peek band revealed smoothly across 0%..25% so artist stays crisp at 38% peek
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .graphicsLayer {
+                        alpha = (slideProgress.value / 0.25f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Text(
+                    text = albumArtist,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Sliding square album cover on top
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = -slideProgress.value * size.height
+                    }
+                    .background(colors.surfaceElevated)
+            ) {
+                AsyncImage(
+                    model = artReq,
+                    contentDescription = albumTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = albumTitle,
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.onBackground,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Windows Phone Live Tile that periodically cycles through artwork/headlines with a slide transition.
+ */
+@Composable
+fun MetroLiveTile(
+    title: String,
+    subtitle: String,
+    artUrls: List<String>,
+    accentBackground: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsEnabled = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val flipDurationMs = motionConfig.scaleDuration(610)
+    val fadeDurationMs = motionConfig.scaleDuration(420)
+    var artIndex by remember(artUrls) { mutableIntStateOf(0) }
+
+    LaunchedEffect(artUrls, animationsEnabled) {
+        if (animationsEnabled && artUrls.size > 1) {
+            while (true) {
+                delay(4200L)
+                artIndex = (artIndex + 1) % artUrls.size
+            }
+        }
+    }
+
+    val tileBg = if (accentBackground) colors.accent else colors.surfaceElevated
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .metroTilt(enabled = animationsEnabled, onClick = onClick)
+            .background(tileBg)
+    ) {
+        if (artUrls.isNotEmpty()) {
+            val currentUrl = artUrls[artIndex % artUrls.size]
+            if (animationsEnabled && flipDurationMs > 0) {
+                AnimatedContent(
+                    targetState = currentUrl,
+                    transitionSpec = {
+                        (slideInVertically(tween(flipDurationMs, easing = MetroEaseOut)) { it } + fadeIn(tween(fadeDurationMs))) togetherWith
+                            (slideOutVertically(tween(flipDurationMs, easing = MetroEaseIn)) { -it } + fadeOut(tween(fadeDurationMs)))
+                    },
+                    label = "liveTileArt"
+                ) { url ->
+                    val req = remember(url, context) {
+                        ImageRequest.Builder(context).data(url).size(360).crossfade(false).build()
+                    }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                val req = remember(currentUrl, context) {
+                    ImageRequest.Builder(context).data(currentUrl).size(360).crossfade(false).build()
+                }
+                AsyncImage(
+                    model = req,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xCC000000))
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onScrim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onScrim.copy(alpha = 0.80f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Classic Windows Phone 4x7 Alphabet Jump List overlay.
+ */
+@Composable
+fun MetroAlphabetJumpList(
+    availableLetters: Set<Char>,
+    onSelectLetter: (Char) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val alphabet = remember { listOf('#') + ('A'..'Z').toList() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background.copy(alpha = 0.94f))
+            .clickable { onDismiss() }
+            .statusBarsPadding()
+            .padding(24.dp)
+            .metroSwivelEntrance(),
+        contentAlignment = Alignment.Center
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(alphabet, key = { it.code }, contentType = { "jump_letter" }) { letter ->
+                val enabled = letter in availableLetters
+                Box(
+                    contentAlignment = Alignment.BottomStart,
+                    modifier = Modifier
+                        .aspectRatio(1f)
+                        .background(if (enabled) colors.accent else colors.surfaceElevated)
+                        .clickable(enabled = enabled) {
+                            onSelectLetter(letter)
+                            onDismiss()
+                        }
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = letter.lowercaseChar().toString(),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = if (enabled) colors.onAccent else colors.onBackgroundMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Sharp-cornered Windows Phone Metro slider with rectangular track and thumb.
+ */
+@Composable
+fun MetroSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true
+) {
+    val colors = LocalMetroColors.current
+    val density = LocalDensity.current
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    var widthPx by remember { mutableIntStateOf(0) }
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val thumbWidthDp = 10.dp
+    val thumbHeightDp = 22.dp
+    val thumbWidthPx = with(density) { thumbWidthDp.toPx() }
+    val usablePx = (widthPx.toFloat() - thumbWidthPx).coerceAtLeast(1f)
+    val thumbOffsetPx = (fraction * usablePx).roundToInt()
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(32.dp)
+            .onSizeChanged { widthPx = it.width }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    currentOnValueChange(valueRange.start + f * span)
+                }
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (change.position.x / w).coerceIn(0f, 1f)
+                    currentOnValueChange(valueRange.start + f * span)
+                }
+            }
+    ) {
+        // Background track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(colors.border)
+        )
+        // Active track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(4.dp)
+                .background(if (enabled) colors.accent else colors.onBackgroundMuted)
+        )
+        // Sharp rectangular thumb
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbOffsetPx, 0) }
+                .size(width = thumbWidthDp, height = thumbHeightDp)
+                .background(if (enabled) colors.onBackground else colors.onBackgroundMuted)
+        )
+    }
+}
+
+/**
+ * Sharp-cornered Windows Phone Metro toggle switch.
+ */
+@Composable
+fun MetroToggleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsEnabled = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val toggleDurationMs = if (animationsEnabled) motionConfig.scaleDuration(180) else 0
+    val density = LocalDensity.current
+    val targetTrackColor = when {
+        !enabled -> colors.surfaceElevated
+        checked -> colors.accent
+        else -> Color.Transparent
+    }
+    val trackColor by animateColorAsState(
+        targetValue = targetTrackColor,
+        animationSpec = tween(durationMillis = toggleDurationMs, easing = MetroEaseOut),
+        label = "toggleTrack"
+    )
+    val thumbProgress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = tween(durationMillis = toggleDurationMs, easing = MetroEaseOut),
+        label = "toggleThumb"
+    )
+    val borderColor = if (enabled) colors.onBackground else colors.onBackgroundMuted
+    val travelPx = with(density) { 30.dp.toPx() }
+
+    Box(
+        modifier = modifier
+            .size(width = 50.dp, height = 24.dp)
+            .border(2.dp, borderColor, RectangleShape)
+            .padding(3.dp)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(trackColor)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset { IntOffset((thumbProgress * travelPx).roundToInt(), 0) }
+                .size(width = 14.dp, height = 18.dp)
+                .background(if (enabled) colors.onBackground else colors.onBackgroundMuted)
+        )
+    }
+}

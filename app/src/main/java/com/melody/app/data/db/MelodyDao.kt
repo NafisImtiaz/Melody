@@ -1,0 +1,219 @@
+package com.melody.app.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface MelodyDao {
+
+    @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
+    fun observeAllTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE isFavourite = 1 ORDER BY title COLLATE NOCASE ASC")
+    fun observeFavourites(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks ORDER BY dateAddedSec DESC LIMIT 40")
+    fun observeRecentlyAdded(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC LIMIT 40")
+    fun observeMostPlayed(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE lastPlayedAtMs > 0 ORDER BY lastPlayedAtMs DESC LIMIT 100")
+    fun observePlayHistory(): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT album,
+               MIN(albumArtist) AS albumArtist,
+               MAX(year) AS year,
+               COUNT(*) AS trackCount,
+               MAX(albumArtUri) AS albumArtUri
+        FROM tracks
+        GROUP BY album
+        ORDER BY album COLLATE NOCASE ASC
+        """
+    )
+    fun observeAlbums(): Flow<List<AlbumSummary>>
+
+    @Query(
+        """
+        SELECT artist,
+               COUNT(DISTINCT album) AS albumCount,
+               COUNT(*) AS trackCount,
+               MAX(albumArtUri) AS albumArtUri
+        FROM tracks
+        GROUP BY artist
+        ORDER BY artist COLLATE NOCASE ASC
+        """
+    )
+    fun observeArtists(): Flow<List<ArtistSummary>>
+
+    @Query(
+        """
+        SELECT CASE WHEN genre = '' THEN 'Unknown Genre' ELSE genre END AS genre,
+               COUNT(*) AS trackCount
+        FROM tracks
+        GROUP BY CASE WHEN genre = '' THEN 'Unknown Genre' ELSE genre END
+        ORDER BY genre COLLATE NOCASE ASC
+        """
+    )
+    fun observeGenres(): Flow<List<GenreSummary>>
+
+    @Query("SELECT * FROM tracks WHERE album = :album ORDER BY discNumber ASC, trackNumber ASC, title COLLATE NOCASE ASC")
+    fun observeTracksByAlbum(album: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE artist = :artist ORDER BY album COLLATE NOCASE ASC, discNumber ASC, trackNumber ASC")
+    fun observeTracksByArtist(artist: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE (CASE WHEN genre = '' THEN 'Unknown Genre' ELSE genre END) = :genre ORDER BY title COLLATE NOCASE ASC")
+    fun observeTracksByGenre(genre: String): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE title LIKE '%' || :query || '%'
+           OR artist LIKE '%' || :query || '%'
+           OR album LIKE '%' || :query || '%'
+        ORDER BY title COLLATE NOCASE ASC
+        """
+    )
+    fun searchTracks(query: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracksOnce(): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
+    suspend fun getTrackByUri(uri: String): TrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTracksIgnore(tracks: List<TrackEntity>)
+
+    @Update
+    suspend fun updateTracks(tracks: List<TrackEntity>)
+
+    @Transaction
+    suspend fun upsertTracksPreservingState(scanned: List<TrackEntity>) {
+        val existingByUri = getAllTracksOnce().associateBy { it.uri }
+        val toInsert = ArrayList<TrackEntity>()
+        val toUpdate = ArrayList<TrackEntity>()
+        for (track in scanned) {
+            val existing = existingByUri[track.uri]
+            if (existing == null) {
+                toInsert.add(track)
+            } else {
+                toUpdate.add(
+                    track.copy(
+                        id = existing.id,
+                        isFavourite = existing.isFavourite,
+                        playCount = existing.playCount,
+                        lastPlayedAtMs = existing.lastPlayedAtMs
+                    )
+                )
+            }
+        }
+        if (toInsert.isNotEmpty()) insertTracksIgnore(toInsert)
+        if (toUpdate.isNotEmpty()) updateTracks(toUpdate)
+    }
+
+    @Query("UPDATE tracks SET isFavourite = :favourite WHERE id = :trackId")
+    suspend fun setFavourite(trackId: Long, favourite: Boolean)
+
+    @Query("UPDATE tracks SET lrcPath = :lrcPath WHERE id = :trackId")
+    suspend fun updateTrackLrcPath(trackId: Long, lrcPath: String?)
+
+    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAtMs = :playedAtMs WHERE id = :trackId")
+    suspend fun incrementPlayCount(trackId: Long, playedAtMs: Long)
+
+    @Query("DELETE FROM tracks")
+    suspend fun clearAllTracks()
+
+    // Playlists
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE ASC")
+    fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylist(playlistId: Long)
+
+    @Query("UPDATE playlists SET name = :name WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, name: String)
+
+    @Query("UPDATE playlists SET coverArtUri = :coverArtUri WHERE id = :playlistId")
+    suspend fun updatePlaylistCoverArt(playlistId: Long, coverArtUri: String?)
+
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN playlist_tracks pt ON t.id = pt.trackId
+        WHERE pt.playlistId = :playlistId
+        ORDER BY pt.position ASC
+        """
+    )
+    fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylistTracks(refs: List<PlaylistTrackCrossRef>)
+
+    @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun nextPlaylistPosition(playlistId: Long): Int
+
+    @Transaction
+    suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long) {
+        val pos = nextPlaylistPosition(playlistId)
+        insertPlaylistTracks(listOf(PlaylistTrackCrossRef(playlistId, trackId, pos)))
+    }
+
+    @Transaction
+    suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) {
+        var pos = nextPlaylistPosition(playlistId)
+        val refs = trackIds.map { trackId ->
+            PlaylistTrackCrossRef(playlistId, trackId, pos++)
+        }
+        if (refs.isNotEmpty()) {
+            insertPlaylistTracks(refs)
+        }
+    }
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+
+    // EQ Presets
+    @Query("SELECT * FROM eq_presets ORDER BY isBuiltIn DESC, name COLLATE NOCASE ASC")
+    fun observeEqPresets(): Flow<List<EqPresetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEqPreset(preset: EqPresetEntity): Long
+
+    @Query("DELETE FROM eq_presets WHERE id = :id AND isBuiltIn = 0")
+    suspend fun deleteEqPreset(id: Long)
+
+    // SAF Folders
+    @Query("SELECT * FROM saf_folders ORDER BY displayName COLLATE NOCASE ASC")
+    fun observeSafFolders(): Flow<List<SafFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSafFolder(folder: SafFolderEntity)
+
+    @Query("DELETE FROM saf_folders WHERE treeUri = :treeUri")
+    suspend fun deleteSafFolder(treeUri: String)
+
+    // Excluded Folders
+    @Query("SELECT * FROM excluded_folders ORDER BY path COLLATE NOCASE ASC")
+    fun observeExcludedFolders(): Flow<List<ExcludedFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExcludedFolder(folder: ExcludedFolderEntity)
+
+    @Query("DELETE FROM excluded_folders WHERE path = :path")
+    suspend fun deleteExcludedFolder(path: String)
+
+    @Query("DELETE FROM tracks WHERE folderPath LIKE :folderPrefix || '%'")
+    suspend fun deleteTracksByFolderPrefix(folderPrefix: String)
+}

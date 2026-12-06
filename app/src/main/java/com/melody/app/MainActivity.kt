@@ -1,0 +1,1036 @@
+package com.melody.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.provider.DocumentsContract
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.melody.app.ui.metro.LaunchEntranceTracker
+import com.melody.app.ui.metro.LocalMetroBackdropHosted
+import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
+import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.MetroAppBar
+import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroMiniPlayer
+import com.melody.app.ui.metro.MetroMotionConfig
+import com.melody.app.ui.metro.MetroTheme
+import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
+import com.melody.app.ui.metro.TurnstileAppBarState
+import com.melody.app.ui.metro.TurnstilePhase
+import com.melody.app.ui.metro.TurnstileTransition
+import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
+import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
+import com.melody.app.ui.metro.metroAppLaunchEntrance
+import kotlinx.coroutines.delay
+import com.melody.app.ui.screens.EqualizerDspScreen
+import com.melody.app.ui.screens.HomePanoramaScreen
+import com.melody.app.ui.screens.LibraryPivotScreen
+import com.melody.app.ui.screens.LyricsScreen
+import com.melody.app.ui.screens.NowPlayingScreen
+import com.melody.app.ui.screens.PlaylistDetailScreen
+import com.melody.app.ui.screens.QueueScreen
+import com.melody.app.ui.screens.SettingsScreen
+import com.melody.app.ui.screens.TrackCollectionScreen
+import com.melody.app.ui.viewmodel.MelodyViewModel
+import dagger.hilt.android.AndroidEntryPoint
+
+sealed class MelodyRoute {
+    data object Home : MelodyRoute()
+    data class Library(val tab: Int = 0, val openSearch: Boolean = false) : MelodyRoute()
+    data class AlbumDetail(val albumName: String) : MelodyRoute()
+    data class PlaylistDetail(val playlistId: Long) : MelodyRoute()
+    data object Favourites : MelodyRoute()
+    data object MostPlayed : MelodyRoute()
+    data object History : MelodyRoute()
+    data object NowPlaying : MelodyRoute()
+    data object Lyrics : MelodyRoute()
+    data object Equalizer : MelodyRoute()
+    data object Queue : MelodyRoute()
+    data object Settings : MelodyRoute()
+}
+
+private fun MelodyRoute.hasBottomAppBar(): Boolean = when (this) {
+    is MelodyRoute.Settings, is MelodyRoute.Lyrics -> false
+    else -> true
+}
+
+private fun MelodyRoute.allowsMiniPlayer(homePage: Int): Boolean = when (this) {
+    is MelodyRoute.Home -> homePage != 0
+    is MelodyRoute.Library,
+    is MelodyRoute.AlbumDetail,
+    is MelodyRoute.PlaylistDetail,
+    is MelodyRoute.Favourites,
+    is MelodyRoute.MostPlayed,
+    is MelodyRoute.History -> true
+    else -> false
+}
+
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MelodyViewModel by viewModels()
+
+    private var volumeButtonSkipActive = false
+    private var onVolumeSkipNext: (() -> Unit)? = null
+    private var onVolumeSkipPrevious: (() -> Unit)? = null
+    private var volumeLongPressed = false
+
+    private fun applyThemeEdgeToEdge(isDark: Boolean) {
+        if (isDark) {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK)
+            )
+        } else {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
+                ),
+                navigationBarStyle = SystemBarStyle.light(
+                    android.graphics.Color.WHITE,
+                    android.graphics.Color.WHITE
+                )
+            )
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (volumeButtonSkipActive && (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event?.repeatCount == 0) {
+                volumeLongPressed = false
+                event.startTracking()
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (volumeButtonSkipActive) {
+            when (keyCode) {
+                android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
+                    volumeLongPressed = true
+                    onVolumeSkipNext?.invoke()
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    volumeLongPressed = true
+                    onVolumeSkipPrevious?.invoke()
+                    return true
+                }
+            }
+        }
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (volumeButtonSkipActive && (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (!volumeLongPressed) {
+                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                val dir = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
+                    android.media.AudioManager.ADJUST_RAISE
+                } else {
+                    android.media.AudioManager.ADJUST_LOWER
+                }
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI)
+            }
+            volumeLongPressed = false
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        super.onCreate(savedInstanceState)
+        splashScreen.setKeepOnScreenCondition { !viewModel.uiReady.value }
+        val isSystemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        applyThemeEdgeToEdge(isDark = isSystemNight)
+
+        setContent {
+            val vm = viewModel
+            val uiReady by vm.uiReady.collectAsState()
+            val themeMode by vm.themeMode.collectAsState()
+            val accent by vm.accent.collectAsState()
+            val amoledPureBlack by vm.amoledPureBlack.collectAsState()
+            val albumGradientEnabled by vm.albumGradientEnabled.collectAsState()
+            val artistWatermarkEnabled by vm.artistWatermarkEnabled.collectAsState()
+            val animationsEnabled by vm.animationsEnabled.collectAsState()
+            val animationType by vm.animationType.collectAsState()
+            val parallaxStrength by vm.parallaxStrength.collectAsState()
+
+            var appOpenTrigger by rememberSaveable { mutableIntStateOf(0) }
+            var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
+            DisposableEffect(this) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            if (!isChangingConfigurations) {
+                                wasBackgrounded = true
+                            }
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            if (wasBackgrounded) {
+                                wasBackgrounded = false
+                                appOpenTrigger += 1
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycle.removeObserver(observer)
+                }
+            }
+
+            val motionConfig = remember(
+                animationsEnabled,
+                animationType,
+                parallaxStrength
+            ) {
+                MetroMotionConfig(
+                    enabled = animationsEnabled,
+                    animationType = animationType,
+                    parallaxStrength = parallaxStrength
+                )
+            }
+            val startupTab by vm.startupTab.collectAsState()
+            val nowPlayingControlStyle by vm.nowPlayingControlStyle.collectAsState()
+            val showAudioQualityBadge by vm.showAudioQualityBadge.collectAsState()
+            val keepScreenOn by vm.keepScreenOn.collectAsState()
+            val lockScreenAlbumArt by vm.lockScreenAlbumArt.collectAsState()
+            val gaplessPlayback by vm.gaplessPlayback.collectAsState()
+            val crossfadeSec by vm.crossfadeSec.collectAsState()
+            val audioFocusMode by vm.audioFocusMode.collectAsState()
+            val resumeOnLaunch by vm.resumeOnLaunch.collectAsState()
+            val pauseOnDisconnect by vm.pauseOnDisconnect.collectAsState()
+            val autoPlayOnConnect by vm.autoPlayOnConnect.collectAsState()
+            val swipeMiniPlayerToSkip by vm.swipeMiniPlayerToSkip.collectAsState()
+            val volumeButtonSkip by vm.volumeButtonSkip.collectAsState()
+            val autoScanOnStartup by vm.autoScanOnStartup.collectAsState()
+            val albumArtPriority by vm.albumArtPriority.collectAsState()
+            val splitMultiArtist by vm.splitMultiArtist.collectAsState()
+            val localLyrics by vm.localLyrics.collectAsState()
+            val artworkCacheSizeBytes by vm.artworkCacheSizeBytes.collectAsState()
+            val albumDominantColor by vm.albumDominantColor.collectAsState()
+
+            var libraryStatusMessage by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(libraryStatusMessage) {
+                if (libraryStatusMessage != null) {
+                    kotlinx.coroutines.delay(3000L)
+                    libraryStatusMessage = null
+                }
+            }
+
+            SideEffect {
+                volumeButtonSkipActive = volumeButtonSkip
+                onVolumeSkipNext = vm::skipNext
+                onVolumeSkipPrevious = vm::skipPrevious
+            }
+
+            var backStack by remember { mutableStateOf(listOf<MelodyRoute>(MelodyRoute.Home)) }
+            val route = backStack.last()
+            var forwardNav by remember { mutableStateOf(true) }
+
+            val shouldKeepScreenOn = keepScreenOn && (route is MelodyRoute.NowPlaying || route is MelodyRoute.Lyrics)
+            DisposableEffect(shouldKeepScreenOn) {
+                if (shouldKeepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            val audioPerm = if (Build.VERSION.SDK_INT >= 33) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+
+            val permLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) { results ->
+                if (results[audioPerm] == true) {
+                    vm.rescanLibrary()
+                }
+            }
+
+            val safLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                    val name = DocumentFile.fromTreeUri(this, uri)?.name ?: "Music Folder"
+                    vm.addSafFolder(uri, name)
+                }
+            }
+
+            val excludeFolderLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) {
+                    val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+                    val resolvedPath = when {
+                        docId == null -> DocumentFile.fromTreeUri(this, uri)?.name ?: uri.toString()
+                        docId.startsWith("primary:") -> "/storage/emulated/0/" + docId.removePrefix("primary:").trimStart('/')
+                        docId.contains(":") -> {
+                            val parts = docId.split(":", limit = 2)
+                            "/storage/${parts[0]}/${parts[1].trimStart('/')}"
+                        }
+                        else -> docId
+                    }
+                    vm.addExcludedFolder(resolvedPath)
+                }
+            }
+
+            var pendingPlaylistArtTargetId by remember { mutableStateOf<Long?>(null) }
+            val playlistArtLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.GetContent()
+            ) { uri ->
+                val targetId = pendingPlaylistArtTargetId
+                pendingPlaylistArtTargetId = null
+                if (uri != null && targetId != null) {
+                    vm.setPlaylistArtFromUri(targetId, uri)
+                }
+            }
+
+            val exportBackupLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri != null) {
+                    vm.exportBackupToUri(uri) { msg -> libraryStatusMessage = msg }
+                }
+            }
+
+            val importBackupLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    vm.importBackupFromUri(uri) { msg -> libraryStatusMessage = msg }
+                }
+            }
+
+            val importLrcLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    vm.importLrcForCurrentTrack(uri)
+                }
+            }
+
+            if (!uiReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (isSystemNight) Color.Black else Color.White)
+                )
+                return@setContent
+            }
+
+            var homePage by remember { mutableStateOf(startupTab.pageIndex) }
+            var hasUserSwipedHome by remember { mutableStateOf(false) }
+            LaunchedEffect(startupTab) {
+                if (!hasUserSwipedHome) {
+                    homePage = startupTab.pageIndex
+                }
+            }
+            var libraryTab by remember { mutableStateOf(0) }
+            val launchTracker = rememberSaveable(
+                saver = Saver(
+                    save = { it.lastConsumedTrigger },
+                    restore = { LaunchEntranceTracker(it) }
+                )
+            ) { LaunchEntranceTracker() }
+            var startupScanTriggered by rememberSaveable { mutableStateOf(false) }
+
+            var slideUpFromBottomNext by remember { mutableStateOf(false) }
+
+            fun navigateTo(target: MelodyRoute, fromMiniPlayer: Boolean = false) {
+                if (target == MelodyRoute.Home) {
+                    forwardNav = false
+                    slideUpFromBottomNext = false
+                    backStack = listOf(MelodyRoute.Home)
+                } else if (target != route) {
+                    forwardNav = true
+                    slideUpFromBottomNext = fromMiniPlayer && target is MelodyRoute.NowPlaying
+                    backStack = backStack + target
+                }
+            }
+
+            fun navigateBack() {
+                if (backStack.size > 1) {
+                    forwardNav = false
+                    slideUpFromBottomNext = false
+                    backStack = backStack.dropLast(1)
+                }
+            }
+
+            BackHandler(enabled = backStack.size > 1) {
+                navigateBack()
+            }
+
+            MetroTheme(
+                themeMode = themeMode,
+                accent = accent,
+                amoledPureBlack = amoledPureBlack,
+                albumDominantColor = albumDominantColor,
+                albumGradientEnabled = albumGradientEnabled,
+                animationsEnabled = animationsEnabled,
+                motionConfig = motionConfig
+            ) {
+                val onOpenNowPlaying = remember { { navigateTo(MelodyRoute.NowPlaying) } }
+                val onOpenNowPlayingFromMiniPlayer = remember { { navigateTo(MelodyRoute.NowPlaying, fromMiniPlayer = true) } }
+                val onOpenLibraryTab = remember {
+                    { tab: Int ->
+                        libraryTab = tab
+                        navigateTo(MelodyRoute.Library(tab))
+                    }
+                }
+                val onOpenPlaylist = remember { { id: Long -> navigateTo(MelodyRoute.PlaylistDetail(id)) } }
+                val onOpenFavourites = remember { { navigateTo(MelodyRoute.Favourites) } }
+                val onOpenMostPlayed = remember { { navigateTo(MelodyRoute.MostPlayed) } }
+                val onOpenHistory = remember { { navigateTo(MelodyRoute.History) } }
+                val onOpenEqualizer = remember { { navigateTo(MelodyRoute.Equalizer) } }
+                val onOpenQueue = remember { { navigateTo(MelodyRoute.Queue) } }
+                val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
+                val onPlayAndOpen = remember(vm) {
+                    { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
+                        vm.playTracks(list, idx)
+                        navigateTo(MelodyRoute.NowPlaying)
+                    }
+                }
+                val onPickSafFolder = remember { { safLauncher.launch(null) } }
+                val miniPlayerSlot: @Composable () -> Unit = {
+                    val currentPlayback by vm.playback.collectAsState()
+                    MetroMiniPlayer(
+                        visible = currentPlayback.currentTrack != null,
+                        playback = currentPlayback,
+                        positionMsFlow = vm.positionMs,
+                        showAudioQualityBadge = showAudioQualityBadge,
+                        swipeToSkipEnabled = swipeMiniPlayerToSkip,
+                        onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
+                        onTogglePlayPause = vm::togglePlayPause,
+                        onPrevious = vm::skipPrevious,
+                        onNext = vm::skipNext
+                    )
+                }
+
+                val metroColors = LocalMetroColors.current
+                LaunchedEffect(metroColors.isDark) {
+                    applyThemeEdgeToEdge(isDark = metroColors.isDark)
+                }
+
+                var displayedRoute by remember { mutableStateOf(route) }
+                var turnstilePhase by remember { mutableStateOf(TurnstilePhase.Idle) }
+                var appBarTurnstileState by remember { mutableStateOf(TurnstileAppBarState()) }
+                var bottomBarConfig by remember { mutableStateOf(MetroBottomBarConfig()) }
+                var appBarExpanded by remember { mutableStateOf(false) }
+                var collapseSignal by remember { mutableIntStateOf(0) }
+
+                LaunchedEffect(turnstilePhase) {
+                    if (turnstilePhase == TurnstilePhase.Exiting) {
+                        collapseSignal++
+                    }
+                }
+
+                CompositionLocalProvider(
+                    LocalMetroBottomBarRegistrar provides { bottomBarConfig = it },
+                    LocalMetroBackdropHosted provides true
+                ) {
+                    val shouldAnimateHostedBar = remember(appOpenTrigger) {
+                        route !is MelodyRoute.Home &&
+                            launchTracker.shouldPlay(appOpenTrigger, animationsEnabled)
+                    }
+                    val launchBarAnim = remember(appOpenTrigger, shouldAnimateHostedBar) {
+                        Animatable(if (shouldAnimateHostedBar) 0f else 1f)
+                    }
+                    LaunchedEffect(uiReady, appOpenTrigger, shouldAnimateHostedBar) {
+                        if (!uiReady || !shouldAnimateHostedBar || !animationsEnabled) {
+                            launchBarAnim.snapTo(1f)
+                            return@LaunchedEffect
+                        }
+                        val barDelayMs = motionConfig.scaleDelay(
+                            WP8_ENTRANCE_BAR_DELAY_MS,
+                            isLaunch = true
+                        )
+                        val barMs = motionConfig.scaleDuration(
+                            WP8_ENTRANCE_BAR_MS,
+                            isLaunch = true
+                        )
+                        withFrameNanos { }
+                        if (barDelayMs > 0L) delay(barDelayMs)
+                        if (barMs > 0) {
+                            launchBarAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = barMs,
+                                    easing = MetroWp8PanoramaEaseOut
+                                )
+                            )
+                        } else {
+                            launchBarAnim.snapTo(1f)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(metroColors.background)
+                            .background(metroColors.ambientGradient)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+
+                            TurnstileTransition(
+                                targetState = route,
+                                forward = forwardNav,
+                                enabled = animationsEnabled,
+                                slideUpFromBottom = slideUpFromBottomNext,
+                                animationType = animationType,
+                                motionConfig = motionConfig,
+                                backgroundColor = Color.Transparent,
+                                onPhaseChanged = { turnstilePhase = it },
+                                onAppBarStateChanged = { appBarTurnstileState = it },
+                                onDisplayedStateChanged = { displayedRoute = it },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .metroAppLaunchEntrance(
+                                        enabled = animationsEnabled,
+                                        trigger = appOpenTrigger,
+                                        shouldPlay = route !is MelodyRoute.Home &&
+                                            launchTracker.shouldPlay(appOpenTrigger, animationsEnabled),
+                                        skipColdBeat = appOpenTrigger > 0,
+                                        onConsumed = { launchTracker.markConsumed(it) }
+                                    )
+                            ) { screen ->
+                                when (screen) {
+                                    is MelodyRoute.Home -> {
+                                        val playback by vm.playback.collectAsState()
+                                        val albums by vm.albums.collectAsState()
+                                        val allTracks by vm.allTracks.collectAsState()
+                                        val recentlyAdded by vm.recentlyAdded.collectAsState()
+                                        val favourites by vm.favourites.collectAsState()
+                                        val mostPlayed by vm.mostPlayed.collectAsState()
+                                        val playlists by vm.playlists.collectAsState()
+                                        val sleepTimerRemainingSec by vm.sleepTimerRemainingSec.collectAsState()
+                                        HomePanoramaScreen(
+                                            playback = playback,
+                                            positionMsFlow = vm.positionMs,
+                                            albums = albums,
+                                            allTracks = allTracks,
+                                            recentlyAdded = recentlyAdded,
+                                            favourites = favourites,
+                                            mostPlayed = mostPlayed,
+                                            playlists = playlists,
+                                            animationsEnabled = animationsEnabled,
+                                            artistWatermarkEnabled = artistWatermarkEnabled,
+                                            sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                            onOpenNowPlaying = onOpenNowPlaying,
+                                            onOpenLibraryTab = onOpenLibraryTab,
+                                            onOpenSearch = {
+                                                libraryTab = 2
+                                                navigateTo(MelodyRoute.Library(tab = 2, openSearch = true))
+                                            },
+                                            onOpenPlaylist = onOpenPlaylist,
+                                            onOpenFavourites = onOpenFavourites,
+                                            onOpenMostPlayed = onOpenMostPlayed,
+                                            onOpenHistory = onOpenHistory,
+                                            onOpenEqualizer = onOpenEqualizer,
+                                            onOpenQueue = onOpenQueue,
+                                            onOpenSettings = onOpenSettings,
+                                            onPlayTracks = onPlayAndOpen,
+                                            onTogglePlayPause = vm::togglePlayPause,
+                                            onPrevious = vm::skipPrevious,
+                                            onNext = vm::skipNext,
+                                            onSeek = vm::seekTo,
+                                            onToggleShuffle = vm::toggleShuffle,
+                                            onCycleRepeat = vm::cycleRepeatMode,
+                                            onToggleFavourite = vm::toggleFavourite,
+                                            onRescan = vm::rescanLibrary,
+                                            onSetSleepTimer = vm::setSleepTimer,
+                                            initialPage = homePage,
+                                            onPageChanged = {
+                                                homePage = it
+                                                hasUserSwipedHome = true
+                                            },
+                                            uiReady = uiReady,
+                                            launchTrigger = appOpenTrigger,
+                                            playLaunchEntrance = launchTracker.shouldPlay(
+                                                appOpenTrigger,
+                                                animationsEnabled
+                                            ),
+                                            onLaunchEntranceConsumed = {
+                                                launchTracker.markConsumed(appOpenTrigger)
+                                            },
+                                            onEntranceComplete = {
+                                                vm.onHomeEntranceComplete()
+                                                if (!startupScanTriggered) {
+                                                    startupScanTriggered = true
+                                                    val needed = mutableListOf<String>()
+                                                    if (ContextCompat.checkSelfPermission(this@MainActivity, audioPerm) != PackageManager.PERMISSION_GRANTED) {
+                                                        needed.add(audioPerm)
+                                                    }
+                                                    if (Build.VERSION.SDK_INT >= 33 &&
+                                                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                                    ) {
+                                                        needed.add(Manifest.permission.POST_NOTIFICATIONS)
+                                                    }
+                                                    if (needed.isNotEmpty()) {
+                                                        permLauncher.launch(needed.toTypedArray())
+                                                    } else {
+                                                        vm.autoScanIfEnabled()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    is MelodyRoute.Library -> {
+                                        val playback by vm.playback.collectAsState()
+                                        val albums by vm.albums.collectAsState()
+                                        val artists by vm.artists.collectAsState()
+                                        val tracks by vm.filteredTracks.collectAsState()
+                                        val genres by vm.genres.collectAsState()
+                                        val playlists by vm.playlists.collectAsState()
+                                        val safFolders by vm.safFolders.collectAsState()
+                                        val searchQuery by vm.searchQuery.collectAsState()
+                                        val albumsIsGrid by vm.albumsIsGrid.collectAsState()
+                                        val albumSort by vm.albumSort.collectAsState()
+                                        val artistSort by vm.artistSort.collectAsState()
+                                        val trackSort by vm.trackSort.collectAsState()
+                                        val genreSort by vm.genreSort.collectAsState()
+                                        val playlistSort by vm.playlistSort.collectAsState()
+                                        LibraryPivotScreen(
+                                            initialTab = libraryTab,
+                                            initialSearchOpen = screen.openSearch,
+                                            albums = albums,
+                                            artists = artists,
+                                            tracks = tracks,
+                                            genres = genres,
+                                            playlists = playlists,
+                                            safFolders = safFolders,
+                                            searchQuery = searchQuery,
+                                            animationsEnabled = animationsEnabled,
+                                            watermarkArtist = if (artistWatermarkEnabled) playback.currentTrack?.artist else null,
+                                            albumsIsGrid = albumsIsGrid,
+                                            albumSort = albumSort,
+                                            artistSort = artistSort,
+                                            trackSort = trackSort,
+                                            genreSort = genreSort,
+                                            playlistSort = playlistSort,
+                                            onToggleAlbumsGrid = vm::setAlbumsIsGrid,
+                                            onSetAlbumSort = vm::setAlbumSort,
+                                            onSetArtistSort = vm::setArtistSort,
+                                            onSetTrackSort = vm::setTrackSort,
+                                            onSetGenreSort = vm::setGenreSort,
+                                            onSetPlaylistSort = vm::setPlaylistSort,
+                                            onSearchChange = vm::setSearchQuery,
+                                            onBack = ::navigateBack,
+                                            onPlayTracks = onPlayAndOpen,
+                                            onPlayNext = vm::playNext,
+                                            onAddToQueue = vm::addToQueue,
+                                            onOpenAlbum = { album -> navigateTo(MelodyRoute.AlbumDetail(album.album)) },
+                                            onOpenAlbumByName = { albumName -> navigateTo(MelodyRoute.AlbumDetail(albumName)) },
+                                            onOpenPlaylist = { playlist -> navigateTo(MelodyRoute.PlaylistDetail(playlist.id)) },
+                                            onPickSafFolder = onPickSafFolder,
+                                            onRescanLibrary = vm::rescanLibrary,
+                                            onOpenQueue = onOpenQueue,
+                                            onOpenEqualizer = onOpenEqualizer,
+                                            onOpenSettings = onOpenSettings,
+                                            onCreatePlaylist = vm::createPlaylist,
+                                            onDeletePlaylist = vm::deletePlaylist,
+                                            playlistTracksFlow = vm::playlistTracks,
+                                            onAddTracksToPlaylist = vm::addTracksToPlaylist,
+                                            miniPlayer = miniPlayerSlot,
+                                            onTabChanged = { libraryTab = it }
+                                        )
+                                    }
+
+                                    is MelodyRoute.PlaylistDetail -> {
+                                        val playlists by vm.playlists.collectAsState()
+                                        val allTracks by vm.allTracks.collectAsState()
+                                        val playlist = remember(playlists, screen.playlistId) {
+                                            playlists.find { it.id == screen.playlistId }
+                                        }
+                                        val playlistTracks by remember(screen.playlistId) {
+                                            vm.playlistTracks(screen.playlistId)
+                                        }.collectAsState(initial = emptyList())
+                                        if (playlist != null) {
+                                            PlaylistDetailScreen(
+                                                playlist = playlist,
+                                                playlistTracks = playlistTracks,
+                                                allTracks = allTracks,
+                                                animationsEnabled = animationsEnabled,
+                                                onBack = ::navigateBack,
+                                                onPlayAt = { idx -> onPlayAndOpen(playlistTracks, idx) },
+                                                onPlayAll = { onPlayAndOpen(playlistTracks, 0) },
+                                                onShuffleAll = { onPlayAndOpen(playlistTracks.shuffled(), 0) },
+                                                onAddTracks = { ids -> vm.addTracksToPlaylist(playlist.id, ids) },
+                                                onRemoveTrack = { track -> vm.removeTrackFromPlaylist(playlist.id, track.id) },
+                                                onChangeArt = {
+                                                    pendingPlaylistArtTargetId = playlist.id
+                                                    playlistArtLauncher.launch("image/*")
+                                                },
+                                                onResetArt = { vm.clearPlaylistArt(playlist.id) },
+                                                onDeletePlaylist = {
+                                                    vm.deletePlaylist(playlist.id)
+                                                    navigateBack()
+                                                },
+                                                miniPlayer = miniPlayerSlot
+                                            )
+                                        } else {
+                                            LaunchedEffect(screen.playlistId) {
+                                                navigateBack()
+                                            }
+                                        }
+                                    }
+
+                                    is MelodyRoute.AlbumDetail -> {
+                                        val allTracks by vm.allTracks.collectAsState()
+                                        val albumTracks = remember(allTracks, screen.albumName) {
+                                            allTracks
+                                                .filter { it.album == screen.albumName }
+                                                .sortedBy { it.trackNumber }
+                                        }
+                                        val firstTrack = albumTracks.firstOrNull()
+                                        val albumArtist = firstTrack?.albumArtist?.ifBlank { firstTrack.artist }
+                                        val subtitle = if (albumTracks.isNotEmpty()) {
+                                            listOfNotNull(albumArtist, "${albumTracks.size} tracks").joinToString(" · ")
+                                        } else null
+                                        TrackCollectionScreen(
+                                            title = screen.albumName,
+                                            emptyMessage = "no tracks found in this album",
+                                            tracks = albumTracks,
+                                            animationsEnabled = animationsEnabled,
+                                            showAlbumHeader = true,
+                                            headerArtUri = firstTrack?.albumArtUri,
+                                            headerSubtitle = subtitle,
+                                            miniPlayer = miniPlayerSlot,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(albumTracks, idx) },
+                                            onPlayAll = { onPlayAndOpen(albumTracks, 0) },
+                                            onShuffleAll = { onPlayAndOpen(albumTracks.shuffled(), 0) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.Favourites -> {
+                                        val favourites by vm.favourites.collectAsState()
+                                        TrackCollectionScreen(
+                                            title = "favourites",
+                                            emptyMessage = "no favourite tracks yet\ntap the heart icon in now playing",
+                                            tracks = favourites,
+                                            animationsEnabled = animationsEnabled,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(favourites, idx) },
+                                            onPlayAll = { onPlayAndOpen(favourites, 0) },
+                                            onShuffleAll = { onPlayAndOpen(favourites.shuffled(), 0) },
+                                            miniPlayer = miniPlayerSlot
+                                        )
+                                    }
+
+                                    is MelodyRoute.MostPlayed -> {
+                                        val mostPlayed by vm.mostPlayed.collectAsState()
+                                        TrackCollectionScreen(
+                                            title = "most played",
+                                            emptyMessage = "no played tracks yet\nstart listening to build your rotation",
+                                            tracks = mostPlayed,
+                                            animationsEnabled = animationsEnabled,
+                                            showPlayCount = true,
+                                            miniPlayer = miniPlayerSlot,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(mostPlayed, idx) },
+                                            onPlayAll = { onPlayAndOpen(mostPlayed, 0) },
+                                            onShuffleAll = { onPlayAndOpen(mostPlayed.shuffled(), 0) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.History -> {
+                                        val playHistory by vm.playHistory.collectAsState()
+                                        TrackCollectionScreen(
+                                            title = "play history",
+                                            emptyMessage = "no play history yet\nstart playing tracks to see them here",
+                                            tracks = playHistory,
+                                            animationsEnabled = animationsEnabled,
+                                            miniPlayer = miniPlayerSlot,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(playHistory, idx) },
+                                            onPlayAll = { onPlayAndOpen(playHistory, 0) },
+                                            onShuffleAll = { onPlayAndOpen(playHistory.shuffled(), 0) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.NowPlaying -> {
+                                        val playback by vm.playback.collectAsState()
+                                        val outputDevice by vm.outputDevice.collectAsState()
+                                        val dspConfig by vm.dspConfig.collectAsState()
+                                        NowPlayingScreen(
+                                            playback = playback,
+                                            positionMsFlow = vm.positionMs,
+                                            sleepTimerRemainingSecFlow = vm.sleepTimerRemainingSec,
+                                            outputDevice = outputDevice,
+                                            dspConfig = dspConfig,
+                                            showAudioQualityBadge = showAudioQualityBadge,
+                                            controlStyle = nowPlayingControlStyle,
+                                            onBack = ::navigateBack,
+                                            onTogglePlayPause = vm::togglePlayPause,
+                                            onNext = vm::skipNext,
+                                            onPrevious = vm::skipPrevious,
+                                            onSeek = vm::seekTo,
+                                            onToggleShuffle = vm::toggleShuffle,
+                                            onCycleRepeat = vm::cycleRepeatMode,
+                                            onToggleFavourite = vm::toggleFavourite,
+                                            onOpenQueue = onOpenQueue,
+                                            onOpenEqualizer = onOpenEqualizer,
+                                            onOpenLyrics = { navigateTo(MelodyRoute.Lyrics) },
+                                            onImportLrc = { importLrcLauncher.launch(arrayOf("*/*")) },
+                                            onSetSleepTimer = vm::setSleepTimer,
+                                            onSelectQueueIndex = vm::skipToQueueIndex
+                                        )
+                                    }
+
+                                    is MelodyRoute.Lyrics -> {
+                                        val playback by vm.playback.collectAsState()
+                                        LyricsScreen(
+                                            playback = playback,
+                                            positionMsFlow = vm.positionMs,
+                                            onBack = ::navigateBack,
+                                            onSeek = vm::seekTo,
+                                            onImportLrc = { importLrcLauncher.launch(arrayOf("*/*")) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.Equalizer -> {
+                                        val dspConfig by vm.dspConfig.collectAsState()
+                                        val spectrumBars by vm.spectrumBars.collectAsState()
+                                        val presets by vm.eqPresets.collectAsState()
+                                        val outputDevice by vm.outputDevice.collectAsState()
+                                        val autoSwitchDsp by vm.autoSwitchDsp.collectAsState()
+                                        val deviceProfiles by vm.deviceProfiles.collectAsState()
+                                        val activePresetName by vm.activePresetName.collectAsState()
+                                        val dspBannerMessage by vm.dspBannerMessage.collectAsState()
+                                        EqualizerDspScreen(
+                                            dspConfig = dspConfig,
+                                            spectrumBars = spectrumBars,
+                                            presets = presets,
+                                            outputDevice = outputDevice,
+                                            autoSwitchDsp = autoSwitchDsp,
+                                            linkedProfile = deviceProfiles[outputDevice.deviceKey],
+                                            activePresetName = activePresetName,
+                                            dspBannerMessage = dspBannerMessage,
+                                            onBack = ::navigateBack,
+                                            onUpdateConfig = vm::updateDspConfig,
+                                            onBandGainChange = vm::setEqBandGain,
+                                            onBandTypeChange = vm::setEqBandType,
+                                            onResetEq = vm::resetEq,
+                                            onSavePreset = vm::saveEqPreset,
+                                            onApplyPreset = vm::applyEqPreset,
+                                            onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
+                                            onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice
+                                        )
+                                    }
+
+                                    is MelodyRoute.Queue -> {
+                                        val playback by vm.playback.collectAsState()
+                                        QueueScreen(
+                                            queue = playback.queue,
+                                            currentIndex = playback.currentIndex,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> vm.playTracks(playback.queue, idx) },
+                                            onRemoveAt = vm::removeFromQueue,
+                                            onMoveItem = vm::moveQueueItem,
+                                            onUndoRemove = vm::insertQueueItem,
+                                            onClearAfterCurrent = vm::clearQueueAfterCurrent,
+                                            onClearQueue = vm::clearQueue,
+                                            onSaveAsPlaylist = vm::saveQueueAsPlaylist
+                                        )
+                                    }
+
+                                    is MelodyRoute.Settings -> {
+                                        val outputDevice by vm.outputDevice.collectAsState()
+                                        val dspConfig by vm.dspConfig.collectAsState()
+                                        val isScanning by vm.isScanning.collectAsState()
+                                        val minTrackDurationSec by vm.minTrackDurationSec.collectAsState()
+                                        val excludedFolders by vm.excludedFolders.collectAsState()
+                                        SettingsScreen(
+                                            themeMode = themeMode,
+                                            accent = accent,
+                                            amoledPureBlack = amoledPureBlack,
+                                            albumGradientEnabled = albumGradientEnabled,
+                                            artistWatermarkEnabled = artistWatermarkEnabled,
+                                            animationsEnabled = animationsEnabled,
+                                            animationType = animationType,
+                                            parallaxStrength = parallaxStrength,
+                                            startupTab = startupTab,
+                                            nowPlayingControlStyle = nowPlayingControlStyle,
+                                            showAudioQualityBadge = showAudioQualityBadge,
+                                            keepScreenOn = keepScreenOn,
+                                            lockScreenAlbumArt = lockScreenAlbumArt,
+                                            outputDevice = outputDevice,
+                                            dspConfig = dspConfig,
+                                            gaplessPlayback = gaplessPlayback,
+                                            crossfadeSec = crossfadeSec,
+                                            audioFocusMode = audioFocusMode,
+                                            resumeOnLaunch = resumeOnLaunch,
+                                            pauseOnDisconnect = pauseOnDisconnect,
+                                            autoPlayOnConnect = autoPlayOnConnect,
+                                            swipeMiniPlayerToSkip = swipeMiniPlayerToSkip,
+                                            volumeButtonSkip = volumeButtonSkip,
+                                            isScanning = isScanning,
+                                            minTrackDurationSec = minTrackDurationSec,
+                                            excludedFolders = excludedFolders,
+                                            autoScanOnStartup = autoScanOnStartup,
+                                            albumArtPriority = albumArtPriority,
+                                            splitMultiArtist = splitMultiArtist,
+                                            localLyrics = localLyrics,
+                                            artworkCacheSizeBytes = artworkCacheSizeBytes,
+                                            libraryStatusMessage = libraryStatusMessage,
+                                            onBack = ::navigateBack,
+                                            onSetThemeMode = vm::setThemeMode,
+                                            onSetAccent = vm::setAccent,
+                                            onSetAmoledPureBlack = vm::setAmoledPureBlack,
+                                            onSetAlbumGradientEnabled = vm::setAlbumGradientEnabled,
+                                            onSetArtistWatermarkEnabled = vm::setArtistWatermarkEnabled,
+                                            onSetAnimationsEnabled = vm::setAnimationsEnabled,
+                                            onSetAnimationType = vm::setAnimationType,
+                                            onSetParallaxStrength = vm::setParallaxStrength,
+                                            onSetStartupTab = vm::setStartupTab,
+                                            onSetNowPlayingControlStyle = vm::setNowPlayingControlStyle,
+                                            onSetShowAudioQualityBadge = vm::setShowAudioQualityBadge,
+                                            onSetKeepScreenOn = vm::setKeepScreenOn,
+                                            onSetLockScreenAlbumArt = vm::setLockScreenAlbumArt,
+                                            onToggleBitPerfect = vm::setBitPerfectMode,
+                                            onSetGaplessPlayback = vm::setGaplessPlayback,
+                                            onSetReplayGainMode = vm::setReplayGainMode,
+                                            onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
+                                            onSetCrossfadeSec = vm::setCrossfadeSec,
+                                            onSetAudioFocusMode = vm::setAudioFocusMode,
+                                            onSetResumeOnLaunch = vm::setResumeOnLaunch,
+                                            onSetPauseOnDisconnect = vm::setPauseOnDisconnect,
+                                            onSetAutoPlayOnConnect = vm::setAutoPlayOnConnect,
+                                            onSetSwipeMiniPlayerToSkip = vm::setSwipeMiniPlayerToSkip,
+                                            onSetVolumeButtonSkip = vm::setVolumeButtonSkip,
+                                            onRescanLibrary = vm::rescanLibrary,
+                                            onPickSafFolder = onPickSafFolder,
+                                            onSetMinTrackDurationSec = vm::setMinTrackDurationSec,
+                                            onPickExcludeFolder = { excludeFolderLauncher.launch(null) },
+                                            onRemoveExcludedFolder = vm::removeExcludedFolder,
+                                            onSetAutoScanOnStartup = vm::setAutoScanOnStartup,
+                                            onSetAlbumArtPriority = vm::setAlbumArtPriority,
+                                            onSetSplitMultiArtist = vm::setSplitMultiArtist,
+                                            onSetLocalLyrics = vm::setLocalLyrics,
+                                            onExportBackup = { exportBackupLauncher.launch("melody_backup.json") },
+                                            onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                                            onClearArtworkCache = {
+                                                vm.clearArtworkCache { msg -> libraryStatusMessage = msg }
+                                            },
+                                            onExportDebugLog = vm::buildDebugLog
+                                        )
+                                    }
+                                }
+                            }
+
+                            val currentPlayback by vm.playback.collectAsState()
+                            val showMini = currentPlayback.currentTrack != null &&
+                                displayedRoute.allowsMiniPlayer(homePage) &&
+                                !appBarExpanded
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.BottomCenter)
+                                    .graphicsLayer {
+                                        val barP = launchBarAnim.value
+                                        alpha = appBarTurnstileState.alpha * barP
+                                        translationY = (
+                                            appBarTurnstileState.translationYDp +
+                                                (1f - barP) * 18f
+                                            ).dp.toPx()
+                                    }
+                            ) {
+                                MetroMiniPlayer(
+                                    visible = showMini,
+                                    playback = currentPlayback,
+                                    positionMsFlow = vm.positionMs,
+                                    showAudioQualityBadge = showAudioQualityBadge,
+                                    swipeToSkipEnabled = swipeMiniPlayerToSkip,
+                                    onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
+                                    onTogglePlayPause = vm::togglePlayPause,
+                                    onPrevious = vm::skipPrevious,
+                                    onNext = vm::skipNext
+                                )
+                            }
+                        }
+
+                        if (displayedRoute.hasBottomAppBar()) {
+                            MetroAppBar(
+                                primaryActions = bottomBarConfig.primaryActions,
+                                secondaryActions = bottomBarConfig.secondaryActions,
+                                iconAlpha = { appBarTurnstileState.alpha * launchBarAnim.value },
+                                iconTranslationYDp = {
+                                    appBarTurnstileState.translationYDp +
+                                        (1f - launchBarAnim.value) * 18f
+                                },
+                                collapseSignal = collapseSignal,
+                                onExpandedChange = { appBarExpanded = it }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

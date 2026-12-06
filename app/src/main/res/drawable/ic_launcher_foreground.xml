@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Centered strictly inside the 66dp x 66dp safe zone (at least 21dp padding on all sides) -->
+    <group
+        android:pivotX="53.75"
+        android:pivotY="53.55"
+        android:scaleX="1.15"
+        android:scaleY="1.15"
+        android:translateX="0.25"
+        android:translateY="0.45">
+
+        <!-- Pure white lowercase 'm' left stem, first arch, middle stem, and second arch -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M33,44.5H37V47.1C38.4,45.1 40.5,44 43,44C45.6,44 47.6,45.2 48.6,47.4C50.1,45.2 52.4,44 55.2,44C57.1,44 58.5,44.5 59.5,45.3V50.4C58.6,48.6 56.9,47.6 54.6,47.6C51.4,47.6 49.2,50.1 49.2,53.8V70H45.2V53.3C45.2,49.8 43.5,47.6 41.1,47.6C38.6,47.6 37,49.9 37,53.5V70H33V44.5Z" />
+
+        <!-- Crimson-red eighth-note right stem, sharp-cut flag, and flat oval notehead -->
+        <path
+            android:fillColor="#A61C2E"
+            android:pathData="M59,35H63L74.5,43.2L72.8,47.8L63,41.4V66.8C63,69.7 60.1,72.1 56.4,72.1C52.9,72.1 50.5,70 50.5,67.3C50.5,64.4 53.4,62 57.1,62C57.8,62 58.4,62.1 59,62.3V35Z" />
+    </group>
+</vector>

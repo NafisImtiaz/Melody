@@ -1,0 +1,498 @@
+package com.melody.app.ui.metro
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.Coil
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import com.melody.app.R
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+enum class MetroAccent(val label: String, val color: Color) {
+    COBALT("Cobalt", Color(0xFF0050EF)),
+    CYAN("Cyan", Color(0xFF1BA1E2)),
+    EMERALD("Emerald", Color(0xFF008A00)),
+    CRIMSON("Crimson", Color(0xFFA20025)),
+    AMBER("Amber", Color(0xFFF0A30A)),
+    VIOLET("Violet", Color(0xFFAA00FF)),
+    TEAL("Teal", Color(0xFF00ABA9)),
+    MAGENTA("Magenta", Color(0xFFD80073))
+}
+
+enum class MetroThemeMode(val label: String) {
+    LIGHT("Light"),
+    DARK("Dark"),
+    SYSTEM("Follow System")
+}
+
+enum class MetroStartupTab(val pageIndex: Int, val label: String) {
+    NOW_PLAYING(0, "now playing"),
+    COLLECTION(1, "collection"),
+    RECENT(2, "recent")
+}
+
+enum class NowPlayingControlStyle(val label: String) {
+    WINDOWS_PHONE_8_1("windows phone 8.1"),
+    WINDOWS_PHONE_10("windows phone 10")
+}
+
+@Immutable
+data class MetroColors(
+    val background: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val onBackground: Color,
+    val onBackgroundMuted: Color,
+    val onAccent: Color,
+    val onScrim: Color,
+    val accent: Color,
+    val border: Color,
+    val appBarBackground: Color,
+    val miniPlayerSurface: Color,
+    val miniPlayerProgressTrack: Color,
+    val miniPlayerHairline: Color,
+    val miniPlayerTitle: Color,
+    val miniPlayerSubtitle: Color,
+    val isDark: Boolean,
+    val albumGradientEnabled: Boolean,
+    val ambientGradient: Brush
+)
+
+val LocalMetroColors = compositionLocalOf {
+    MetroColors(
+        background = Color.Black,
+        surface = Color(0xFF111111),
+        surfaceElevated = Color(0xFF1C1C1C),
+        onBackground = Color.White,
+        onBackgroundMuted = Color(0xA6FFFFFF),
+        onAccent = Color.White,
+        onScrim = Color.White,
+        accent = MetroAccent.CYAN.color,
+        border = Color(0x33FFFFFF),
+        appBarBackground = Color(0xFF1F1F1F),
+        miniPlayerSurface = Color(0xFF121212),
+        miniPlayerProgressTrack = Color(0xFF2A2A2A),
+        miniPlayerHairline = Color(0xFF242424),
+        miniPlayerTitle = Color.White,
+        miniPlayerSubtitle = Color(0xA6FFFFFF),
+        isDark = true,
+        albumGradientEnabled = true,
+        ambientGradient = Brush.verticalGradient(listOf(Color.Black, Color.Black))
+    )
+}
+
+val LocalMetroAnimationsEnabled = staticCompositionLocalOf { true }
+val LocalMetroBackdropHosted = staticCompositionLocalOf { false }
+
+@Composable
+fun Modifier.metroScreenBackground(): Modifier {
+    if (LocalMetroBackdropHosted.current) return this
+    val colors = LocalMetroColors.current
+    return this
+        .background(colors.background)
+        .background(colors.ambientGradient)
+}
+
+val MetroShapes = Shapes(
+    extraSmall = RoundedCornerShape(0.dp),
+    small = RoundedCornerShape(0.dp),
+    medium = RoundedCornerShape(0.dp),
+    large = RoundedCornerShape(0.dp),
+    extraLarge = RoundedCornerShape(0.dp)
+)
+
+val MetroFontFamily = FontFamily(
+    Font(R.font.selawik_light, FontWeight.Light),
+    Font(R.font.selawik_semilight, FontWeight(350)),
+    Font(R.font.selawik_regular, FontWeight.Normal),
+    Font(R.font.selawik_regular, FontWeight.Medium),
+    Font(R.font.selawik_semibold, FontWeight.SemiBold),
+    Font(R.font.selawik_bold, FontWeight.Bold)
+)
+
+private val MetroPlatformStyle = PlatformTextStyle(includeFontPadding = false)
+
+val MetroTypography = Typography(
+    // Panorama App Title (e.g., melody)
+    displayLarge = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 78.sp,
+        lineHeight = 82.sp,
+        letterSpacing = (-1.2).sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Panorama Section Headers (now playing, collection, recently added, playlists)
+    displayMedium = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 38.sp,
+        lineHeight = 42.sp,
+        letterSpacing = (-0.6).sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Sub-screen Page Titles (e.g., playlist name, settings, favourites, now playing)
+    headlineLarge = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 32.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.5).sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Primary Navigation List Items (albums, artists, tracks, genres, playlists, folders)
+    headlineMedium = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.2).sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Now Playing Track Title
+    headlineSmall = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Bottom App Bar Expanded "..." Drawer Items & Section Subheadings
+    titleLarge = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // List Item Title (tracks, albums, artists, playlists in lists)
+    titleMedium = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 21.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Mini-Player Track Title
+    titleSmall = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Body Copy / Dialog Body / Empty States
+    bodyLarge = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Subtitles & Secondary Metadata (65% opacity via onBackgroundMuted)
+    bodyMedium = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    bodySmall = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Outlined Tile / Action Buttons (e.g., FAVOURITES, MOST PLAYED, FOLDERS)
+    labelLarge = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.8.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Audio / Codec Badges (ALL CAPS, accent color)
+    labelMedium = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.8.sp,
+        platformStyle = MetroPlatformStyle
+    ),
+    // Bottom App Bar Icon Labels (lowercase, Normal weight, 85% opacity)
+    labelSmall = TextStyle(
+        fontFamily = MetroFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp,
+        platformStyle = MetroPlatformStyle
+    )
+)
+
+// WP8.1 Pivot Tab Headers (albums, artists, tracks, settings tabs)
+val MetroPivotTabStyle = TextStyle(
+    fontFamily = MetroFontFamily,
+    fontWeight = FontWeight.Light,
+    fontSize = 56.sp,
+    lineHeight = 60.sp,
+    letterSpacing = (-1.0).sp,
+    platformStyle = MetroPlatformStyle
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MetroTheme(
+    themeMode: MetroThemeMode = MetroThemeMode.SYSTEM,
+    accent: MetroAccent = MetroAccent.CYAN,
+    amoledPureBlack: Boolean = true,
+    albumDominantColor: Color? = null,
+    albumGradientEnabled: Boolean = true,
+    animationsEnabled: Boolean = true,
+    motionConfig: MetroMotionConfig = MetroMotionConfig(enabled = animationsEnabled),
+    content: @Composable () -> Unit
+) {
+    val effectiveMotionConfig = remember(motionConfig, animationsEnabled) {
+        motionConfig.copy(enabled = motionConfig.enabled && animationsEnabled)
+    }
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (themeMode) {
+        MetroThemeMode.DARK -> true
+        MetroThemeMode.LIGHT -> false
+        MetroThemeMode.SYSTEM -> systemDark
+    }
+    val accentDurationMs = effectiveMotionConfig.scaleDuration(300)
+    val animatedAccent by animateColorAsState(
+        targetValue = accent.color,
+        animationSpec = if (accentDurationMs <= 0) snap() else tween(accentDurationMs),
+        label = "metroAccent"
+    )
+    val bg = when {
+        !isDark -> Color.White
+        amoledPureBlack -> Color.Black
+        else -> Color(0xFF121212)
+    }
+    val isAmoledActive = isDark && amoledPureBlack
+    val effectiveAlbumGradientEnabled = albumGradientEnabled && !isAmoledActive
+    val targetTopTint = if (effectiveAlbumGradientEnabled && albumDominantColor != null) {
+        if (isDark) {
+            albumDominantColor.copy(alpha = 0.52f)
+        } else {
+            albumDominantColor.copy(alpha = 0.34f).compositeOver(Color.White)
+        }
+    } else {
+        bg
+    }
+    val targetMidTint = if (effectiveAlbumGradientEnabled && albumDominantColor != null) {
+        if (isDark) {
+            albumDominantColor.copy(alpha = 0.18f)
+        } else {
+            albumDominantColor.copy(alpha = 0.12f).compositeOver(Color.White)
+        }
+    } else {
+        bg
+    }
+    val tintDurationMs = effectiveMotionConfig.scaleDuration(450)
+    val topTintColor by animateColorAsState(
+        targetValue = targetTopTint,
+        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs),
+        label = "albumTopTint"
+    )
+    val midTintColor by animateColorAsState(
+        targetValue = targetMidTint,
+        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs),
+        label = "albumMidTint"
+    )
+
+    val metroColors = remember(isDark, bg, animatedAccent, topTintColor, midTintColor, effectiveAlbumGradientEnabled) {
+        MetroColors(
+            background = bg,
+            surface = if (isDark) Color(0xFF101010) else Color(0xFFF3F3F3),
+            surfaceElevated = if (isDark) Color(0xFF1A1A1A) else Color(0xFFE6E6E6),
+            onBackground = if (isDark) Color.White else Color(0xFF111111),
+            onBackgroundMuted = if (isDark) Color(0xA6FFFFFF) else Color(0xA6111111),
+            onAccent = Color.White,
+            onScrim = Color.White,
+            accent = animatedAccent,
+            border = if (isDark) Color(0x33FFFFFF) else Color(0x33111111),
+            appBarBackground = if (isDark) Color(0xFF1F1F1F) else Color(0xFFEAEAEA),
+            miniPlayerSurface = if (isDark) Color(0xFF121212) else Color(0xFFF4F4F4),
+            miniPlayerProgressTrack = if (isDark) Color(0xFF2A2A2A) else Color(0xFFD6D6D6),
+            miniPlayerHairline = if (isDark) Color(0xFF242424) else Color(0xFFE0E0E0),
+            miniPlayerTitle = if (isDark) Color.White else Color(0xFF111111),
+            miniPlayerSubtitle = if (isDark) Color(0xA6FFFFFF) else Color(0xA6111111),
+            isDark = isDark,
+            albumGradientEnabled = effectiveAlbumGradientEnabled,
+            ambientGradient = Brush.verticalGradient(
+                colors = listOf(
+                    topTintColor,
+                    midTintColor,
+                    bg
+                )
+            )
+        )
+    }
+
+    val m3Scheme = remember(isDark, bg, animatedAccent, metroColors.surface) {
+        if (isDark) {
+            darkColorScheme(
+                primary = animatedAccent,
+                background = bg,
+                surface = metroColors.surface,
+                onPrimary = Color.White,
+                onBackground = Color.White,
+                onSurface = Color.White
+            )
+        } else {
+            lightColorScheme(
+                primary = animatedAccent,
+                background = bg,
+                surface = metroColors.surface,
+                onPrimary = Color.White,
+                onBackground = Color(0xFF111111),
+                onSurface = Color(0xFF111111)
+            )
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalMetroColors provides metroColors,
+        LocalMetroAnimationsEnabled provides (motionConfig.enabled && animationsEnabled),
+        LocalMetroMotionConfig provides effectiveMotionConfig,
+        LocalTextStyle provides MetroTypography.bodyLarge,
+        LocalOverscrollConfiguration provides null
+    ) {
+        MaterialTheme(
+            colorScheme = m3Scheme,
+            shapes = MetroShapes,
+            typography = MetroTypography,
+            content = content
+        )
+    }
+}
+
+private val albumColorCache = ConcurrentHashMap<String, Color>()
+
+/**
+ * Extracts and caches the dominant accent color from an album art URI off the main thread.
+ */
+suspend fun extractAlbumAccentColor(context: Context, artUri: String): Color? {
+    albumColorCache[artUri]?.let { return it }
+    return withContext(Dispatchers.IO) {
+        try {
+            val request = ImageRequest.Builder(context)
+                .data(artUri)
+                .size(48, 48)
+                .allowHardware(false)
+                .build()
+            val result = Coil.imageLoader(context).execute(request) as? SuccessResult ?: return@withContext null
+            val bitmap = (result.drawable as? BitmapDrawable)?.bitmap ?: return@withContext null
+            val color = computeDominantBitmapColor(bitmap)
+            albumColorCache[artUri] = color
+            color
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+/**
+ * Clamps brightness so white Metro typography remains legible on bright album accents.
+ */
+fun Color.forMetroTileFace(): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(this.toArgb(), hsv)
+    hsv[2] = hsv[2].coerceIn(0.22f, 0.62f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+private fun computeDominantBitmapColor(bitmap: Bitmap): Color {
+    val pixels = IntArray(bitmap.width * bitmap.height)
+    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    val hsv = FloatArray(3)
+    var rSum = 0f
+    var gSum = 0f
+    var bSum = 0f
+    var weightSum = 0f
+    var fallbackR = 0L
+    var fallbackG = 0L
+    var fallbackB = 0L
+    var count = 0L
+
+    for (px in pixels) {
+        val a = (px ushr 24) and 0xFF
+        if (a < 128) continue
+        val r = (px ushr 16) and 0xFF
+        val g = (px ushr 8) and 0xFF
+        val b = px and 0xFF
+        fallbackR += r
+        fallbackG += g
+        fallbackB += b
+        count++
+
+        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+        val sat = hsv[1]
+        val value = hsv[2]
+        if (value in 0.12f..0.92f && sat >= 0.18f) {
+            val weight = sat * (1f - kotlin.math.abs(value - 0.55f))
+            rSum += r * weight
+            gSum += g * weight
+            bSum += b * weight
+            weightSum += weight
+        }
+    }
+
+    if (weightSum > 0f) {
+        return Color(
+            red = (rSum / weightSum / 255f).coerceIn(0f, 1f),
+            green = (gSum / weightSum / 255f).coerceIn(0f, 1f),
+            blue = (bSum / weightSum / 255f).coerceIn(0f, 1f)
+        )
+    }
+
+    if (count == 0L) return Color(0xFF1BA1E2)
+    return Color(
+        red = (fallbackR / count / 255f).coerceIn(0f, 1f),
+        green = (fallbackG / count / 255f).coerceIn(0f, 1f),
+        blue = (fallbackB / count / 255f).coerceIn(0f, 1f)
+    )
+}
