@@ -98,6 +98,7 @@ import com.melody.app.ui.metro.MetroEaseOut
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +133,7 @@ fun LibraryPivotScreen(
     onSetGenreSort: (GenreSortOption) -> Unit = {},
     onSetPlaylistSort: (PlaylistSortOption) -> Unit = {},
     onSearchChange: (String) -> Unit,
+    onOpenSearch: () -> Unit = {},
     onBack: () -> Unit,
     onPlayTracks: (List<TrackEntity>, Int) -> Unit,
     onPlayNext: (List<TrackEntity>) -> Unit = {},
@@ -157,13 +159,43 @@ fun LibraryPivotScreen(
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
     val tabs = remember { listOf("albums", "artists", "tracks", "genres", "playlists", "folders") }
-    val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, tabs.lastIndex), pageCount = { tabs.size })
-    androidx.compose.runtime.LaunchedEffect(pagerState.currentPage) {
-        onTabChanged(pagerState.currentPage)
+    val virtualCycles = 2000
+    val startCycle = virtualCycles / 2
+    val virtualPageCount = tabs.size * virtualCycles
+    val initialLogicalTab = initialTab.coerceIn(0, tabs.lastIndex)
+    val pagerState = rememberPagerState(
+        initialPage = startCycle * tabs.size + initialLogicalTab,
+        pageCount = { virtualPageCount }
+    )
+    val currentLogicalTab = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+    androidx.compose.runtime.LaunchedEffect(currentLogicalTab) {
+        onTabChanged(currentLogicalTab)
     }
     val scope = rememberCoroutineScope()
 
-    var showSearch by remember { mutableStateOf(initialSearchOpen) }
+    fun scrollToLogicalTab(targetLogical: Int) {
+        val safeTarget = targetLogical.coerceIn(0, tabs.lastIndex)
+        val rawDelta = safeTarget - currentLogicalTab
+        val half = tabs.size / 2
+        val shortestDelta = when {
+            rawDelta > half -> rawDelta - tabs.size
+            rawDelta < -half -> rawDelta + tabs.size
+            else -> rawDelta
+        }
+        val destVirtual = (pagerState.currentPage + shortestDelta).coerceIn(0, virtualPageCount - 1)
+        scope.launch {
+            val pageMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
+            if (effectiveAnimationsEnabled && pageMs > 0) {
+                pagerState.animateScrollToPage(
+                    destVirtual,
+                    animationSpec = tween(durationMillis = pageMs, easing = MetroPivotEaseOut)
+                )
+            } else {
+                pagerState.scrollToPage(destVirtual)
+            }
+        }
+    }
+
     var showJumpList by remember { mutableStateOf(false) }
     var showSortDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -182,11 +214,11 @@ fun LibraryPivotScreen(
     val artistListState = rememberLazyListState()
     val trackListState = rememberLazyListState()
 
-    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, pagerState.currentPage) {
-        if (pagerState.currentPage == 0 && albumsIsGrid) {
+    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, currentLogicalTab) {
+        if (currentLogicalTab == 0 && albumsIsGrid) {
             showJumpList = false
         }
-        if (pagerState.currentPage !in 0..2) {
+        if (currentLogicalTab !in 0..2) {
             showJumpList = false
         }
     }
@@ -300,42 +332,20 @@ fun LibraryPivotScreen(
                 title = "COLLECTION",
                 tabs = tabs,
                 pagerState = pagerState,
-                onSelectTab = { idx ->
-                    scope.launch {
-                        val pageMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
-                        if (effectiveAnimationsEnabled && pageMs > 0) {
-                            pagerState.animateScrollToPage(
-                                idx,
-                                animationSpec = tween(durationMillis = pageMs, easing = MetroPivotEaseOut)
-                            )
-                        } else {
-                            pagerState.scrollToPage(idx)
-                        }
-                    }
-                },
+                onSelectTab = ::scrollToLogicalTab,
                 onBack = null,
+                circular = true,
                 modifier = Modifier.padding(top = 6.dp)
             )
 
-            if (showSearch) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("search tracks, albums, artists") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                )
-            }
-
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 0,
+                beyondViewportPageCount = 1,
+                contentPadding = PaddingValues(end = 32.dp),
                 flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
                 modifier = Modifier.weight(1f)
             ) { page ->
-                when (page) {
+                when (wrapPanoramaPageIndex(page, tabs.size)) {
                     0 -> AlbumsPane(
                         albums = sortedAlbums,
                         isGrid = albumsIsGrid,
@@ -441,18 +451,17 @@ fun LibraryPivotScreen(
             }
 
             val appBarActions = remember(
-                pagerState.currentPage,
+                currentLogicalTab,
                 albumsIsGrid,
-                showSearch,
                 sortedTracks,
+                onOpenSearch,
                 onPickSafFolder,
                 onRescanLibrary
             ) {
                 val searchAction = MetroAppBarAction(
                     icon = Icons.Default.Search,
                     label = "search",
-                    active = showSearch,
-                    onClick = { showSearch = !showSearch }
+                    onClick = onOpenSearch
                 )
                 val sortAction = MetroAppBarAction(
                     icon = Icons.AutoMirrored.Filled.Sort,
@@ -466,27 +475,27 @@ fun LibraryPivotScreen(
                         if (sortedTracks.isNotEmpty()) onPlayTracks(sortedTracks.shuffled(), 0)
                     }
                 )
-                when (pagerState.currentPage) {
+                when (currentLogicalTab) {
                     0 -> listOf(
                         MetroAppBarAction(
                             icon = if (albumsIsGrid) Icons.Default.ViewList else Icons.Default.GridView,
                             label = if (albumsIsGrid) "list" else "grid",
                             onClick = { onToggleAlbumsGrid(!albumsIsGrid) }
                         ),
-                        sortAction,
-                        searchAction
+                        searchAction,
+                        sortAction
                     )
-                    1 -> listOf(shuffleAction, sortAction, searchAction)
-                    2 -> listOf(shuffleAction, sortAction, searchAction)
-                    3 -> listOf(sortAction, searchAction, shuffleAction)
+                    1 -> listOf(shuffleAction, searchAction, sortAction)
+                    2 -> listOf(shuffleAction, searchAction, sortAction)
+                    3 -> listOf(shuffleAction, searchAction, sortAction)
                     4 -> listOf(
                         MetroAppBarAction(
                             icon = Icons.Default.Add,
                             label = "new",
                             onClick = { showCreatePlaylistDialog = true }
                         ),
-                        sortAction,
-                        searchAction
+                        searchAction,
+                        sortAction
                     )
                     else -> listOf(
                         MetroAppBarAction(
@@ -494,12 +503,12 @@ fun LibraryPivotScreen(
                             label = "add folder",
                             onClick = onPickSafFolder
                         ),
+                        searchAction,
                         MetroAppBarAction(
                             icon = Icons.Default.Refresh,
                             label = "rescan",
                             onClick = onRescanLibrary
-                        ),
-                        searchAction
+                        )
                     )
                 }
             }
@@ -573,13 +582,13 @@ fun LibraryPivotScreen(
         }
 
         if (showJumpList) {
-            val activeHeaderMap = when (pagerState.currentPage) {
+            val activeHeaderMap = when (currentLogicalTab) {
                 0 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
                 1 -> artistHeaderIndices
                 2 -> trackHeaderIndices
                 else -> emptyMap()
             }
-            val activeListState = when (pagerState.currentPage) {
+            val activeListState = when (currentLogicalTab) {
                 0 -> albumListState
                 1 -> artistListState
                 else -> trackListState
@@ -596,9 +605,9 @@ fun LibraryPivotScreen(
             )
         }
 
-        if (showSortDialog && pagerState.currentPage in 0..4) {
+        if (showSortDialog && currentLogicalTab in 0..4) {
             MetroSortDialog(
-                page = pagerState.currentPage,
+                page = currentLogicalTab,
                 albumSort = albumSort,
                 artistSort = artistSort,
                 trackSort = trackSort,
@@ -635,19 +644,7 @@ fun LibraryPivotScreen(
                             onOpenAlbumByName(tr.album)
                         },
                         MetroMenuOption("go to artist") {
-                            onSearchChange(tr.artist)
-                            showSearch = true
-                            scope.launch {
-                                val pageMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
-                                if (effectiveAnimationsEnabled && pageMs > 0) {
-                                    pagerState.animateScrollToPage(
-                                        1,
-                                        animationSpec = tween(durationMillis = pageMs, easing = MetroPivotEaseOut)
-                                    )
-                                } else {
-                                    pagerState.scrollToPage(1)
-                                }
-                            }
+                            scrollToLogicalTab(1)
                         },
                         MetroMenuOption("track info") {
                             trackInfoTarget = tr
@@ -761,7 +758,7 @@ private fun AlbumsPane(
     if (isGrid) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -788,7 +785,7 @@ private fun AlbumsPane(
         }
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             itemsIndexed(
@@ -856,7 +853,7 @@ private fun ArtistsPane(
     }
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         itemsIndexed(
@@ -925,7 +922,7 @@ private fun TracksPane(
     }
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         itemsIndexed(
@@ -984,7 +981,7 @@ private fun GenresPane(
     onSelect: (GenreSummary) -> Unit
 ) {
     val colors = LocalMetroColors.current
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         itemsIndexed(
             items = genres,
             key = { _, g -> g.genre },
@@ -1028,7 +1025,7 @@ private fun PlaylistsPane(
     var activePlaylistForAddTracks by remember { mutableStateOf<PlaylistEntity?>(null) }
     var addTrackSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
 
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "create_playlist_btn") {
             Box(
                 modifier = Modifier
@@ -1269,7 +1266,7 @@ private fun FoldersPane(
     }
     val grouped = folderData.first
     val sortedFolders = folderData.second
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Box(
                 modifier = Modifier

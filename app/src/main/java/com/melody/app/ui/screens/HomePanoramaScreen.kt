@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -19,20 +20,29 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -61,19 +71,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -86,6 +103,7 @@ import coil.request.ImageRequest
 import com.melody.app.data.db.AlbumSummary
 import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.TrackEntity
+import com.melody.app.ui.metro.LocalMetroAnimationsEnabled
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAnimationType
@@ -94,11 +112,14 @@ import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroMiniPlayer
 import com.melody.app.ui.metro.MetroPanoramaScaffold
+import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_GLIDE_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_SCALE_ALPHA_MS
+import com.melody.app.ui.metro.extractAlbumAccentColor
+import com.melody.app.ui.metro.forMetroTileFace
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
@@ -109,6 +130,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 private const val HOME_PANORAMA_PAGE_COUNT = 3
 private const val HOME_PANORAMA_VIRTUAL_CYCLES = 2000
@@ -269,42 +291,94 @@ fun HomePanoramaScreen(
     var appBarExpanded by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
-    val primaryActions = remember(allTracks, onOpenSearch, onOpenQueue, onOpenEqualizer) {
-        listOf(
-            MetroAppBarAction(
-                icon = Icons.Default.Search,
-                label = "search",
-                onClick = onOpenSearch
-            ),
-            MetroAppBarAction(
-                icon = Icons.Default.Shuffle,
-                label = "shuffle",
-                onClick = {
-                    if (allTracks.isNotEmpty()) onPlayTracks(allTracks.shuffled(), 0)
-                }
-            ),
-            MetroAppBarAction(
-                icon = Icons.Default.QueueMusic,
-                label = "queue",
-                onClick = onOpenQueue
-            ),
-            MetroAppBarAction(
-                icon = Icons.Default.Equalizer,
-                label = "dsp",
-                onClick = onOpenEqualizer
+    val primaryActions = remember(
+        currentLogicalPage,
+        allTracks,
+        recentlyAdded,
+        sleepTimerRemainingSec,
+        onOpenSearch,
+        onOpenEqualizer,
+        onRescan,
+        onPlayTracks
+    ) {
+        when (currentLogicalPage) {
+            0 -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Equalizer,
+                    label = "dsp",
+                    onClick = onOpenEqualizer
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Search,
+                    label = "search",
+                    onClick = onOpenSearch
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Timer,
+                    label = "sleep timer",
+                    active = sleepTimerRemainingSec > 0,
+                    onClick = { showSleepTimerDialog = true }
+                )
             )
-        )
+            1 -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Shuffle,
+                    label = "shuffle all",
+                    onClick = {
+                        if (allTracks.isNotEmpty()) onPlayTracks(allTracks.shuffled(), 0)
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Search,
+                    label = "search",
+                    onClick = onOpenSearch
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Refresh,
+                    label = "rescan",
+                    onClick = onRescan
+                )
+            )
+            else -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.PlayArrow,
+                    label = "play all",
+                    onClick = {
+                        if (recentlyAdded.isNotEmpty()) onPlayTracks(recentlyAdded, 0)
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Search,
+                    label = "search",
+                    onClick = onOpenSearch
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Shuffle,
+                    label = "shuffle recent",
+                    onClick = {
+                        if (recentlyAdded.isNotEmpty()) onPlayTracks(recentlyAdded.shuffled(), 0)
+                    }
+                )
+            )
+        }
     }
-    val secondaryActions = remember(onRescan, onOpenSettings) {
-        listOf(
-            MetroAppBarAction(
-                icon = Icons.Default.Timer,
-                label = "sleep timer",
-                onClick = { showSleepTimerDialog = true }
-            ),
-            MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescan),
-            MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
-        )
+    val secondaryActions = remember(currentLogicalPage, onOpenQueue, onRescan, onOpenSettings) {
+        buildList {
+            add(MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue))
+            if (currentLogicalPage != 0) {
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.Timer,
+                        label = "sleep timer",
+                        onClick = { showSleepTimerDialog = true }
+                    )
+                )
+            }
+            if (currentLogicalPage != 1) {
+                add(MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescan))
+            }
+            add(MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings))
+        }
     }
 
     val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
@@ -385,7 +459,8 @@ fun HomePanoramaScreen(
                 // Pane 2: Recently Added / History
                 2 -> PanoramaRecentPane(
                     recentTracks = recentlyAdded,
-                    animationsEnabled = featherEnabled,
+                    animationsEnabled = effectiveAnimationsEnabled,
+                    featherEnabled = featherEnabled,
                     onPlayTrack = { idx -> onPlayTracks(recentlyAdded, idx) }
                 )
             }
@@ -863,11 +938,11 @@ private fun PanoramaCollectionPane(
 private fun PanoramaRecentPane(
     recentTracks: List<TrackEntity>,
     animationsEnabled: Boolean,
+    featherEnabled: Boolean,
     onPlayTrack: (Int) -> Unit
 ) {
     val colors = LocalMetroColors.current
-    val context = LocalContext.current
-    val recent = remember(recentTracks) { recentTracks.take(12) }
+    val recent = remember(recentTracks) { recentTracks.take(16) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -877,51 +952,132 @@ private fun PanoramaRecentPane(
             text = "recently added",
             style = MaterialTheme.typography.displayMedium,
             color = colors.onBackground,
-            modifier = Modifier.padding(bottom = 10.dp)
+            modifier = Modifier.padding(bottom = 12.dp)
         )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            itemsIndexed(
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 84.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            gridItemsIndexed(
                 items = recent,
                 key = { _, t -> t.id },
-                contentType = { _, _ -> "recent_track" }
+                contentType = { _, _ -> "recent_tile" }
             ) { idx, track ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .metroListEntrance(idx, animationsEnabled)
-                        .metroTilt { onPlayTrack(idx) }
-                        .padding(vertical = 4.dp)
-                ) {
-                    val thumbReq = remember(track.albumArtUri, context) {
-                        ImageRequest.Builder(context).data(track.albumArtUri).size(160).crossfade(false).build()
-                    }
-                    AsyncImage(
-                        model = thumbReq,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(colors.surfaceElevated)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${track.artist} · ${track.format}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackgroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                MetroRecentLiveTile(
+                    track = track,
+                    animationsEnabled = animationsEnabled,
+                    onClick = { onPlayTrack(idx) },
+                    modifier = Modifier.metroListEntrance(idx, featherEnabled)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetroRecentLiveTile(
+    track: TrackEntity,
+    animationsEnabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val activeAnimations = animationsEnabled && LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val context = LocalContext.current
+    val tileAccent by produceState(initialValue = colors.accent, key1 = track.albumArtUri) {
+        val extracted = track.albumArtUri?.let { extractAlbumAccentColor(context, it) }
+        value = (extracted ?: colors.accent).forMetroTileFace()
+    }
+    val slideProgress = remember(track.id, track.albumArtUri) { Animatable(0f) }
+
+    LaunchedEffect(track.id, track.albumArtUri, activeAnimations) {
+        if (!activeAnimations || track.albumArtUri == null) {
+            slideProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val rng = Random(System.nanoTime() xor track.id)
+        slideProgress.snapTo(0f)
+        delay(rng.nextLong(600L, 4800L))
+        while (true) {
+            val peekDurationMs = motionConfig.scaleDuration(610)
+            if (peekDurationMs > 0) {
+                slideProgress.animateTo(
+                    targetValue = 0.38f,
+                    animationSpec = tween(durationMillis = peekDurationMs, easing = MetroTurnstileEaseOut)
+                )
+            } else {
+                slideProgress.snapTo(0.38f)
+            }
+            delay(rng.nextLong(2000L, 3800L))
+
+            val resetDurationMs = motionConfig.scaleDuration(610)
+            if (resetDurationMs > 0) {
+                slideProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = resetDurationMs, easing = MetroTurnstileEaseOut)
+                )
+            } else {
+                slideProgress.snapTo(0f)
+            }
+            delay(rng.nextLong(2600L, 5800L))
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .metroTilt(enabled = activeAnimations, onClick = onClick)
+            .clipToBounds()
+            .background(tileAccent)
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .graphicsLayer {
+                    alpha = if (track.albumArtUri == null) 1f else (slideProgress.value / 0.25f).coerceIn(0f, 1f)
                 }
+        ) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onAccent.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (track.albumArtUri != null) {
+            val artReq = remember(track.albumArtUri, context) {
+                ImageRequest.Builder(context).data(track.albumArtUri).size(360).crossfade(false).build()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = -slideProgress.value * size.height
+                    }
+                    .background(colors.surfaceElevated)
+            ) {
+                AsyncImage(
+                    model = artReq,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }
@@ -1025,6 +1181,205 @@ private fun PanoramaPlaylistsPane(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeInstantSearchOverlay(
+    allTracks: List<TrackEntity>,
+    onPlayTrack: (List<TrackEntity>, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    var query by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    val results = remember(allTracks, query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            allTracks.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.album.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .background(colors.ambientGradient)
+            .pointerInput(Unit) {}
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = "search",
+                style = MaterialTheme.typography.headlineLarge,
+                color = colors.onBackground,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    keyboardController?.hide()
+                    onDismiss()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close search",
+                    tint = colors.onBackground
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .border(1.5.dp, colors.accent)
+                .background(colors.surface)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = colors.onBackgroundMuted,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Box(modifier = Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "search tracks, artists, albums",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onBackgroundMuted
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
+                    cursorBrush = SolidColor(colors.accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                )
+            }
+            if (query.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Clear",
+                    tint = colors.onBackgroundMuted,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { query = "" }
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when {
+                query.isBlank() -> {
+                    Text(
+                        text = "type to search tracks...",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onBackgroundMuted,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                results.isEmpty() -> {
+                    Text(
+                        text = "no matching tracks",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onBackgroundMuted,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(
+                            items = results,
+                            key = { _, track -> track.id },
+                            contentType = { _, _ -> "search_track" }
+                        ) { idx, track ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .metroTilt(
+                                        onClick = {
+                                            keyboardController?.hide()
+                                            onPlayTrack(results, idx)
+                                            onDismiss()
+                                        }
+                                    )
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${track.artist} · ${track.album}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackgroundMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (track.isHiRes) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .background(colors.accent)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "HI-RES",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onAccent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

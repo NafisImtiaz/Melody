@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -54,6 +56,7 @@ import com.melody.app.ui.metro.LocalMetroBackdropHosted
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBar
+import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
 import com.melody.app.ui.metro.MetroMiniPlayer
 import com.melody.app.ui.metro.MetroMotionConfig
@@ -67,6 +70,7 @@ import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.metroAppLaunchEntrance
 import kotlinx.coroutines.delay
 import com.melody.app.ui.screens.EqualizerDspScreen
+import com.melody.app.ui.screens.HomeInstantSearchOverlay
 import com.melody.app.ui.screens.HomePanoramaScreen
 import com.melody.app.ui.screens.LibraryPivotScreen
 import com.melody.app.ui.screens.LyricsScreen
@@ -478,6 +482,11 @@ class MainActivity : ComponentActivity() {
                 var bottomBarConfig by remember { mutableStateOf(MetroBottomBarConfig()) }
                 var appBarExpanded by remember { mutableStateOf(false) }
                 var collapseSignal by remember { mutableIntStateOf(0) }
+                var showHomeSearch by remember { mutableStateOf(false) }
+
+                BackHandler(enabled = showHomeSearch) {
+                    showHomeSearch = false
+                }
 
                 LaunchedEffect(turnstilePhase) {
                     if (turnstilePhase == TurnstilePhase.Exiting) {
@@ -524,12 +533,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(metroColors.background)
-                            .background(metroColors.ambientGradient)
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(metroColors.background)
+                                .background(metroColors.ambientGradient)
+                        ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -582,10 +592,7 @@ class MainActivity : ComponentActivity() {
                                             sleepTimerRemainingSec = sleepTimerRemainingSec,
                                             onOpenNowPlaying = onOpenNowPlaying,
                                             onOpenLibraryTab = onOpenLibraryTab,
-                                            onOpenSearch = {
-                                                libraryTab = 2
-                                                navigateTo(MelodyRoute.Library(tab = 2, openSearch = true))
-                                            },
+                                            onOpenSearch = { showHomeSearch = true },
                                             onOpenPlaylist = onOpenPlaylist,
                                             onOpenFavourites = onOpenFavourites,
                                             onOpenMostPlayed = onOpenMostPlayed,
@@ -680,6 +687,7 @@ class MainActivity : ComponentActivity() {
                                             onSetGenreSort = vm::setGenreSort,
                                             onSetPlaylistSort = vm::setPlaylistSort,
                                             onSearchChange = vm::setSearchQuery,
+                                            onOpenSearch = { showHomeSearch = true },
                                             onBack = ::navigateBack,
                                             onPlayTracks = onPlayAndOpen,
                                             onPlayNext = vm::playNext,
@@ -1016,9 +1024,20 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (displayedRoute.hasBottomAppBar()) {
+                            val effectiveSecondaryActions = remember(bottomBarConfig.secondaryActions, onOpenSettings) {
+                                if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
+                                    bottomBarConfig.secondaryActions
+                                } else {
+                                    bottomBarConfig.secondaryActions + MetroAppBarAction(
+                                        icon = Icons.Default.Settings,
+                                        label = "settings",
+                                        onClick = onOpenSettings
+                                    )
+                                }
+                            }
                             MetroAppBar(
                                 primaryActions = bottomBarConfig.primaryActions,
-                                secondaryActions = bottomBarConfig.secondaryActions,
+                                secondaryActions = effectiveSecondaryActions,
                                 iconAlpha = { appBarTurnstileState.alpha * launchBarAnim.value },
                                 iconTranslationYDp = {
                                     appBarTurnstileState.translationYDp +
@@ -1026,6 +1045,16 @@ class MainActivity : ComponentActivity() {
                                 },
                                 collapseSignal = collapseSignal,
                                 onExpandedChange = { appBarExpanded = it }
+                            )
+                        }
+                        }
+
+                        if (showHomeSearch) {
+                            val allTracks by vm.allTracks.collectAsState()
+                            HomeInstantSearchOverlay(
+                                allTracks = allTracks,
+                                onPlayTrack = { list, idx -> vm.playTracks(list, idx) },
+                                onDismiss = { showHomeSearch = false }
                             )
                         }
                     }

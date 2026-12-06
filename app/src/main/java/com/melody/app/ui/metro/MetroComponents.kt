@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -545,25 +546,45 @@ fun MetroPivotHeader(
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier,
     title: String? = null,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    circular: Boolean = false
 ) {
     val colors = LocalMetroColors.current
     val scrollState = rememberScrollState()
-    val tabPositions = remember(tabs) { FloatArray(tabs.size) { -1f } }
-    var placedCount by remember(tabs) { mutableIntStateOf(0) }
-    var layoutVersion by remember(tabs) { mutableIntStateOf(0) }
+    val isCircular = circular && tabs.size > 1
+    val totalSlots = if (isCircular) tabs.size * 3 else tabs.size
+    val tabPositions = remember(tabs, isCircular) { FloatArray(totalSlots) { -1f } }
+    var placedCount by remember(tabs, isCircular) { mutableIntStateOf(0) }
+    var layoutVersion by remember(tabs, isCircular) { mutableIntStateOf(0) }
 
-    LaunchedEffect(pagerState, tabs) {
+    LaunchedEffect(pagerState, tabs, isCircular) {
         snapshotFlow {
-            if (tabs.isEmpty() || placedCount < tabs.size) return@snapshotFlow null
+            if (tabs.isEmpty() || placedCount < totalSlots) return@snapshotFlow null
             @Suppress("UNUSED_VARIABLE")
             val version = layoutVersion
-            computePivotScrollTarget(
-                tabPositions = tabPositions,
-                currentPage = pagerState.currentPage,
-                currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
-                maxScroll = scrollState.maxValue
-            )
+            if (isCircular) {
+                val logicalBase = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+                val raw = logicalBase.toFloat() + pagerState.currentPageOffsetFraction
+                val n = tabs.size.toFloat()
+                val wrapped = ((raw % n) + n) % n
+                val targetIndex = tabs.size.toFloat() + wrapped
+                val floorIdx = floor(targetIndex).toInt().coerceIn(0, totalSlots - 1)
+                val ceilIdx = ceil(targetIndex).toInt().coerceIn(0, totalSlots - 1)
+                val x0 = tabPositions[floorIdx]
+                val x1 = tabPositions[ceilIdx]
+                val baseX = tabPositions[0]
+                if (x0 < 0f || x1 < 0f || baseX < 0f) return@snapshotFlow null
+                val frac = targetIndex - floorIdx
+                val targetX = x0 + (x1 - x0) * frac
+                (targetX - baseX).roundToInt().coerceIn(0, scrollState.maxValue)
+            } else {
+                computePivotScrollTarget(
+                    tabPositions = tabPositions,
+                    currentPage = pagerState.currentPage,
+                    currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                    maxScroll = scrollState.maxValue
+                )
+            }
         }.collect { targetScroll ->
             if (targetScroll != null && scrollState.value != targetScroll) {
                 scrollState.scrollTo(targetScroll)
@@ -614,7 +635,9 @@ fun MetroPivotHeader(
             horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            tabs.forEachIndexed { index, tab ->
+            for (slotIndex in 0 until totalSlots) {
+                val logicalIndex = if (isCircular) slotIndex % tabs.size else slotIndex
+                val tab = tabs[logicalIndex]
                 Text(
                     text = tab.lowercase(),
                     style = MetroPivotTabStyle,
@@ -624,19 +647,31 @@ fun MetroPivotHeader(
                     modifier = Modifier
                         .onPlaced { coords ->
                             val x = coords.positionInParent().x
-                            if (tabPositions[index] != x) {
-                                val wasUnset = tabPositions[index] < 0f
-                                tabPositions[index] = x
+                            if (tabPositions[slotIndex] != x) {
+                                val wasUnset = tabPositions[slotIndex] < 0f
+                                tabPositions[slotIndex] = x
                                 if (wasUnset) placedCount++
                                 layoutVersion++
                             }
                         }
                         .graphicsLayer {
-                            val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                            val distance = abs(pageOffset - index).coerceIn(0f, 1f)
+                            val distance = if (isCircular) {
+                                val logicalBase = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+                                val raw = logicalBase.toFloat() + pagerState.currentPageOffsetFraction
+                                val n = tabs.size.toFloat()
+                                val wrapped = ((raw % n) + n) % n
+                                val targetIndex = tabs.size.toFloat() + wrapped
+                                minOf(
+                                    abs(targetIndex - slotIndex),
+                                    abs((targetIndex - tabs.size) - slotIndex)
+                                ).coerceIn(0f, 1f)
+                            } else {
+                                val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                abs(pageOffset - slotIndex).coerceIn(0f, 1f)
+                            }
                             alpha = 1f - 0.62f * distance
                         }
-                        .clickable { onSelectTab(index) }
+                        .clickable { onSelectTab(logicalIndex) }
                         .padding(vertical = 2.dp)
                 )
             }
@@ -919,8 +954,11 @@ fun MetroAppBar(
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
-    val iconOutMs = motionConfig.scaleDuration(83, isPage = false)
-    val iconInMs = motionConfig.scaleDuration(32, isPage = false)
+    val iconOutMs = motionConfig.scaleDuration(140, isPage = false)
+    val iconInDelayMs = motionConfig.scaleDelay(70L, isPage = false)
+    val iconInMs = motionConfig.scaleDuration(230, isPage = false)
+    val iconFadeInMs = motionConfig.scaleDuration(130, isPage = false)
+    val iconBounceEasing = remember { MetroSlowBackEasing(anticipation = 0f, overshoot = 0.16f) }
     val labelExpandMs = motionConfig.scaleDuration(260, isPage = false)
     val labelFadeInMs = motionConfig.scaleDuration(200, isPage = false)
     val labelShrinkMs = motionConfig.scaleDuration(220, isPage = false)
@@ -970,6 +1008,7 @@ fun MetroAppBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .clipToBounds()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -979,7 +1018,6 @@ fun MetroAppBar(
         ) {
             Row(
                 modifier = Modifier
-                    .clipToBounds()
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
@@ -994,13 +1032,36 @@ fun MetroAppBar(
                     ) {
                         AnimatedContent(
                             targetState = action,
-                            contentKey = { "${it.label}_${it.active}" },
+                            contentKey = { it.label },
                             transitionSpec = {
                                 if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
-                                    fadeIn(tween(iconInMs, delayMillis = iconOutMs, easing = MetroEaseOut)) togetherWith
-                                        fadeOut(tween(iconOutMs, easing = MetroEaseIn))
+                                    (slideInVertically(
+                                        animationSpec = tween(
+                                            durationMillis = iconInMs,
+                                            delayMillis = iconInDelayMs.toInt(),
+                                            easing = iconBounceEasing
+                                        ),
+                                        initialOffsetY = { (it * 1.15f).roundToInt() }
+                                    ) + fadeIn(
+                                        animationSpec = tween(
+                                            durationMillis = iconFadeInMs,
+                                            delayMillis = iconInDelayMs.toInt(),
+                                            easing = MetroEaseOut
+                                        )
+                                    )) togetherWith (slideOutVertically(
+                                        animationSpec = tween(
+                                            durationMillis = iconOutMs,
+                                            easing = MetroEaseIn
+                                        ),
+                                        targetOffsetY = { -(it * 0.85f).roundToInt() }
+                                    ) + fadeOut(
+                                        animationSpec = tween(
+                                            durationMillis = iconOutMs,
+                                            easing = MetroEaseIn
+                                        )
+                                    )) using SizeTransform(clip = false)
                                 }
                             },
                             label = "appBarSlot_$idx"
@@ -1209,12 +1270,6 @@ fun MetroAlbumLiveTile(
                     color = colors.onAccent,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "$trackCount ${if (trackCount == 1) "track" else "tracks"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onAccent.copy(alpha = 0.85f),
-                    maxLines = 1
                 )
             }
 
