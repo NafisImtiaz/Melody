@@ -27,3 +27,6 @@ Thumbs.db
 # Reference APKs
 MtroV/
 UAPP/
+
+# Local AI rules
+AGENTS.md
