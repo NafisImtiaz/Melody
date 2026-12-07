@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,17 @@ plugins {
     alias(libs.plugins.hilt.android)
     alias(libs.plugins.ksp)
 }
+
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(vararg envNames: String, propName: String): String? =
+    envNames.firstNotNullOfOrNull { System.getenv(it)?.takeIf(String::isNotBlank) }
+        ?: keystoreProperties.getProperty(propName)?.takeIf(String::isNotBlank)
 
 android {
     namespace = "com.melody.app"
@@ -25,13 +38,17 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            val keystorePath = System.getenv("MELODY_KEYSTORE_PATH")
-            if (!keystorePath.isNullOrBlank()) {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("MELODY_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("MELODY_KEY_ALIAS")
-                keyPassword = System.getenv("MELODY_KEY_PASSWORD")
+        val keystorePath = signingValue("MELODY_KEYSTORE_PATH", "KEYSTORE_FILE", propName = "storeFile")
+        val keystorePassword = signingValue("MELODY_KEYSTORE_PASSWORD", "KEYSTORE_PASSWORD", propName = "storePassword")
+        val releaseKeyAlias = signingValue("MELODY_KEY_ALIAS", "KEY_ALIAS", propName = "keyAlias")
+        val releaseKeyPassword = signingValue("MELODY_KEY_PASSWORD", "KEY_PASSWORD", propName = "keyPassword")
+
+        if (keystorePath != null && keystorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null) {
+            create("release") {
+                storeFile = rootProject.file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -40,12 +57,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            val hasReleaseKeystore = !System.getenv("MELODY_KEYSTORE_PATH").isNullOrBlank()
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
