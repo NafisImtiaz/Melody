@@ -273,14 +273,14 @@ fun NowPlayingScreen(
                 .padding(horizontal = 20.dp)
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val artworkSize = minOf(maxWidth, (maxHeight - 250.dp).coerceAtLeast(180.dp))
+                val artworkSize = minOf(maxWidth, (maxHeight - 280.dp).coerceAtLeast(180.dp))
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Simple left-aligned WP8.1 title header
                     Text(
                         text = "now playing",
                         style = MaterialTheme.typography.headlineLarge,
                         color = colors.onBackground,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
                     )
 
                     // Artwork Carousel OR Synced LRC Lyrics
@@ -300,6 +300,8 @@ fun NowPlayingScreen(
                             )
                         }
                     } else {
+                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.weight(0.40f))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -340,6 +342,9 @@ fun NowPlayingScreen(
                     }
 
                     Spacer(Modifier.height(10.dp))
+                    if (!showLyrics) {
+                        Spacer(Modifier.weight(0.40f))
+                    }
 
                     // Technical Audio Signal Path Badge (UAPP-inspired)
                     if (playback.playbackError != null) {
@@ -425,6 +430,11 @@ fun NowPlayingScreen(
                         }
                     }
 
+                    if (!showLyrics) {
+                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.weight(0.30f))
+                    }
+
                     if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
                         Wp10NowPlayingSeekBar(
                             positionMsFlow = positionMsFlow,
@@ -433,12 +443,15 @@ fun NowPlayingScreen(
                             onSeek = onSeek
                         )
 
+                        Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
+                        if (!showLyrics) {
+                            Spacer(Modifier.weight(0.35f))
+                        }
+
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 8.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
                                 Icon(
@@ -502,13 +515,16 @@ fun NowPlayingScreen(
                             onSeek = onSeek
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
+                        if (!showLyrics) {
+                            Spacer(Modifier.weight(0.35f))
+                        }
 
                         // Transport controls (WP8.1 circular outline style matching reference video)
                         Row(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             IconButton(onClick = onToggleShuffle) {
                                 Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
@@ -555,8 +571,9 @@ fun NowPlayingScreen(
                         }
                     }
 
+                    Spacer(Modifier.height(14.dp))
                     if (!showLyrics) {
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.weight(0.55f))
                     }
                 }
             }

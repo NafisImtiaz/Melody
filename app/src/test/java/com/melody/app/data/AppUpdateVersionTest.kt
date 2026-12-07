@@ -26,6 +26,12 @@ class AppUpdateVersionTest {
         assertThat(AppUpdateManager.isNewerVersion("1.0.1-hf1", "1.0.1")).isTrue()
         assertThat(AppUpdateManager.isNewerVersion("1.0.1-fix10", "1.0.1-fix2")).isTrue()
         assertThat(AppUpdateManager.isNewerVersion("1.0.1-fix2", "1.0.1-fix10")).isFalse()
+        assertThat(AppUpdateManager.isNewerVersion("v1.0.2-2", "1.0.2")).isTrue()
+        assertThat(AppUpdateManager.isNewerVersion("v1.0.2-2", "1.0.2(2)")).isFalse()
+        assertThat(AppUpdateManager.isNewerVersion("1.0.2-2", "1.0.2(2)")).isFalse()
+        assertThat(AppUpdateManager.isNewerVersion("v1.0.2-2", "1.0.2 (2)")).isFalse()
+        assertThat(AppUpdateManager.isNewerVersion("1.0.2(2)", "1.0.2")).isTrue()
+        assertThat(AppUpdateManager.isNewerVersion("v1.0.2-3", "1.0.2(2)")).isTrue()
     }
 
     @Test

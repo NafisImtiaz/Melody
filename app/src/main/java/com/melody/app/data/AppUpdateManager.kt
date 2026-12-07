@@ -386,7 +386,9 @@ class AppUpdateManager @Inject constructor(
         )
 
         private fun parseVersion(normalized: String): ParsedVersion {
-            val withoutBuild = normalized.substringBefore('+').trim()
+            val withoutBuild = normalized.substringBefore('+')
+                .trim()
+                .replace(Regex("\\s*\\((\\d+)\\)$"), "-$1")
             val dashIdx = withoutBuild.indexOf('-')
             val corePart = if (dashIdx >= 0) withoutBuild.substring(0, dashIdx) else withoutBuild
             val suffixPart = if (dashIdx >= 0) withoutBuild.substring(dashIdx + 1).trim().lowercase() else ""
@@ -403,7 +405,8 @@ class AppUpdateManager @Inject constructor(
                     tier = 0
                     subRank = 0
                 }
-                POST_RELEASE_PREFIXES.any { prefix -> suffixPart.startsWith(prefix) } -> {
+                suffixPart.all { it.isDigit() } ||
+                    POST_RELEASE_PREFIXES.any { prefix -> suffixPart.startsWith(prefix) } -> {
                     tier = 1
                     subRank = 0
                 }
