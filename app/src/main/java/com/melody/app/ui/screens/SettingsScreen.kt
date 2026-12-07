@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
+import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.DspConfig
@@ -113,6 +114,8 @@ fun SettingsScreen(
     localLyrics: Boolean = true,
     artworkCacheSizeBytes: Long = 0L,
     libraryStatusMessage: String? = null,
+    isCheckingForUpdate: Boolean = false,
+    updateAboutStatusMessage: String? = null,
     onBack: () -> Unit,
     onSetThemeMode: (MetroThemeMode) -> Unit,
     onSetAccent: (MetroAccent) -> Unit,
@@ -152,7 +155,8 @@ fun SettingsScreen(
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onClearArtworkCache: () -> Unit = {},
-    onExportDebugLog: () -> String = { "" }
+    onExportDebugLog: () -> String = { "" },
+    onCheckForUpdate: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -639,7 +643,7 @@ fun SettingsScreen(
                                 color = colors.onBackground
                             )
                             Text(
-                                text = "version 1.0",
+                                text = "version ${BuildConfig.VERSION_NAME}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onBackgroundMuted
                             )
@@ -648,6 +652,34 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.onBackground
                             )
+                        }
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetroButton(
+                                text = if (isCheckingForUpdate) "checking for updates..." else "check for update",
+                                enabled = !isCheckingForUpdate,
+                                onClick = onCheckForUpdate,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (!updateAboutStatusMessage.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, colors.accent)
+                                        .background(colors.surfaceElevated)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = updateAboutStatusMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackground
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(Modifier.height(8.dp))

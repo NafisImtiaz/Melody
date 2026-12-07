@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -20,12 +22,24 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -44,13 +58,21 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.melody.app.data.AppUpdateManager
+import com.melody.app.data.ReleaseInfo
 import com.melody.app.ui.metro.LaunchEntranceTracker
 import com.melody.app.ui.metro.LocalMetroBackdropHosted
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
@@ -68,6 +90,8 @@ import com.melody.app.ui.metro.TurnstileTransition
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.metroAppLaunchEntrance
+import com.melody.app.ui.metro.metroSwivelEntrance
+import com.melody.app.ui.metro.metroTilt
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -81,8 +105,10 @@ import com.melody.app.ui.screens.PlaylistDetailScreen
 import com.melody.app.ui.screens.QueueScreen
 import com.melody.app.ui.screens.SettingsScreen
 import com.melody.app.ui.screens.TrackCollectionScreen
+import com.melody.app.ui.viewmodel.AppUpdateUiState
 import com.melody.app.ui.viewmodel.MelodyViewModel
 import dagger.hilt.android.AndroidEntryPoint
+import java.io.File
 
 sealed class MelodyRoute {
     data object Home : MelodyRoute()
@@ -373,6 +399,65 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) {
                     vm.importLrcForCurrentTrack(uri)
+                }
+            }
+
+            val updateState by vm.updateState.collectAsState()
+            var pendingInstallApkPath by rememberSaveable { mutableStateOf<String?>(null) }
+            var lastHandledInstallTrigger by rememberSaveable { mutableIntStateOf(0) }
+
+            val unknownSourcesLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) {
+                val path = pendingInstallApkPath
+                pendingInstallApkPath = null
+                if (path != null) {
+                    val file = File(path)
+                    if (!file.exists()) {
+                        vm.setUpdateErrorMessage("downloaded installer not found — tap DOWNLOAD again")
+                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                        vm.setUpdateErrorMessage(null)
+                        AppUpdateManager.installApk(this@MainActivity, file).onFailure {
+                            vm.setUpdateErrorMessage("unable to launch package installer")
+                        }
+                    } else {
+                        vm.setUpdateErrorMessage("allow 'install unknown apps' permission, then tap INSTALL")
+                    }
+                }
+            }
+
+            fun attemptApkInstall(apkPath: String) {
+                val apkFile = File(apkPath)
+                if (!apkFile.exists()) {
+                    vm.onDownloadUpdate()
+                    return
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    pendingInstallApkPath = apkPath
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    runCatching {
+                        unknownSourcesLauncher.launch(permIntent)
+                    }.onFailure {
+                        pendingInstallApkPath = null
+                        vm.setUpdateErrorMessage("allow 'install unknown apps' permission, then tap INSTALL")
+                    }
+                } else {
+                    vm.setUpdateErrorMessage(null)
+                    AppUpdateManager.installApk(this@MainActivity, apkFile).onFailure {
+                        vm.setUpdateErrorMessage("unable to launch package installer")
+                    }
+                }
+            }
+
+            LaunchedEffect(updateState.installTrigger) {
+                val trigger = updateState.installTrigger
+                val path = updateState.downloadedApkPath
+                if (trigger > lastHandledInstallTrigger && path != null) {
+                    lastHandledInstallTrigger = trigger
+                    attemptApkInstall(path)
                 }
             }
 
@@ -949,6 +1034,8 @@ class MainActivity : ComponentActivity() {
                                             localLyrics = localLyrics,
                                             artworkCacheSizeBytes = artworkCacheSizeBytes,
                                             libraryStatusMessage = libraryStatusMessage,
+                                            isCheckingForUpdate = updateState.isChecking,
+                                            updateAboutStatusMessage = updateState.aboutStatusMessage,
                                             onBack = ::navigateBack,
                                             onSetThemeMode = vm::setThemeMode,
                                             onSetAccent = vm::setAccent,
@@ -988,7 +1075,8 @@ class MainActivity : ComponentActivity() {
                                             onClearArtworkCache = {
                                                 vm.clearArtworkCache { msg -> libraryStatusMessage = msg }
                                             },
-                                            onExportDebugLog = vm::buildDebugLog
+                                            onExportDebugLog = vm::buildDebugLog,
+                                            onCheckForUpdate = vm::checkForUpdatesManually
                                         )
                                     }
                                 }
@@ -1059,7 +1147,237 @@ class MainActivity : ComponentActivity() {
                                 onDismiss = { showHomeSearch = false }
                             )
                         }
+
+                        val activeRelease = updateState.release
+                        if (updateState.showOverlay && activeRelease != null) {
+                            MetroUpdateOverlayDialog(
+                                release = activeRelease,
+                                updateState = updateState,
+                                animationsEnabled = animationsEnabled,
+                                onCancel = vm::onCancelUpdate,
+                                onIgnoreVersion = vm::onIgnoreUpdateVersion,
+                                onPrimaryAction = {
+                                    val readyPath = updateState.downloadedApkPath
+                                    if (readyPath != null && File(readyPath).exists()) {
+                                        attemptApkInstall(readyPath)
+                                    } else if (activeRelease.apkDownloadUrl.isNullOrBlank()) {
+                                        AppUpdateManager.openReleasePage(this@MainActivity, activeRelease.htmlUrl)
+                                            .onFailure {
+                                                vm.setUpdateErrorMessage("unable to open release page")
+                                            }
+                                    } else {
+                                        vm.onDownloadUpdate()
+                                    }
+                                }
+                            )
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetroUpdateOverlayDialog(
+    release: ReleaseInfo,
+    updateState: AppUpdateUiState,
+    animationsEnabled: Boolean,
+    onCancel: () -> Unit,
+    onIgnoreVersion: () -> Unit,
+    onPrimaryAction: () -> Unit
+) {
+    val metroColors = LocalMetroColors.current
+    val formattedChangelog = remember(release.changelog) {
+        AppUpdateManager.formatChangelog(release.changelog)
+    }
+    val readyFileExists = remember(updateState.downloadedApkPath) {
+        updateState.downloadedApkPath?.let { File(it).exists() } == true
+    }
+    val primaryLabel = when {
+        updateState.isDownloading -> "DOWNLOADING..."
+        readyFileExists -> "INSTALL"
+        else -> "DOWNLOAD"
+    }
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .metroSwivelEntrance(enabled = animationsEnabled)
+                .border(2.dp, metroColors.accent, RectangleShape)
+                .background(metroColors.background, RectangleShape)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "update available",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = metroColors.onBackground
+                )
+                Text(
+                    text = "version ${BuildConfig.VERSION_NAME} to ${release.displayVersion}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = metroColors.accent
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(metroColors.surfaceElevated, RectangleShape)
+                    .border(1.dp, metroColors.onBackgroundMuted.copy(alpha = 0.25f), RectangleShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "changelog",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = metroColors.accent
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = formattedChangelog,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = metroColors.onBackground
+                    )
+                }
+            }
+
+            if (updateState.isDownloading) {
+                val totalBytes = updateState.totalBytes.coerceAtLeast(0L)
+                val downloadedBytes = updateState.downloadedBytes.coerceAtLeast(0L)
+                val fraction = if (totalBytes > 0L) {
+                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    updateState.downloadProgress.coerceIn(0f, 1f)
+                }
+                val downloadedMb = downloadedBytes / (1024.0 * 1024.0)
+                val totalMb = totalBytes / (1024.0 * 1024.0)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .background(metroColors.onBackgroundMuted.copy(alpha = 0.22f), RectangleShape)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .fillMaxHeight()
+                                .background(metroColors.accent, RectangleShape)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (totalBytes > 0L) "${(fraction * 100f).toInt()}%" else "downloading...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = metroColors.accent
+                        )
+                        Text(
+                            text = if (totalBytes > 0L) {
+                                String.format("%.1f / %.1f MB", downloadedMb, totalMb)
+                            } else {
+                                String.format("%.1f MB", downloadedMb)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = metroColors.onBackgroundMuted
+                        )
+                    }
+                }
+            }
+
+            if (!updateState.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = updateState.errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = metroColors.accent
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .border(2.dp, metroColors.onBackground, RectangleShape)
+                            .metroTilt(enabled = animationsEnabled, onClick = onCancel)
+                            .padding(horizontal = 10.dp)
+                    ) {
+                        Text(
+                            text = "cancel",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            color = metroColors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .border(2.dp, metroColors.onBackground, RectangleShape)
+                            .metroTilt(enabled = animationsEnabled, onClick = onIgnoreVersion)
+                            .padding(horizontal = 10.dp)
+                    ) {
+                        Text(
+                            text = "ignore this version",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            color = metroColors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(metroColors.accent, RectangleShape)
+                        .metroTilt(
+                            enabled = animationsEnabled && !updateState.isDownloading,
+                            onClick = if (!updateState.isDownloading) onPrimaryAction else null
+                        )
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Text(
+                        text = primaryLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            letterSpacing = 1.sp
+                        ),
+                        color = metroColors.onAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

@@ -27,6 +27,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
 import com.google.common.util.concurrent.ListenableFuture
+import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.AudiophileDspProcessor
@@ -37,7 +38,9 @@ import com.melody.app.audio.MelodyPlaybackService
 import com.melody.app.audio.PlaybackSettingsManager
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.audio.UsbDacManager
+import com.melody.app.data.AppUpdateManager
 import com.melody.app.data.LibraryRepository
+import com.melody.app.data.ReleaseInfo
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.screens.AlbumSortOption
 import com.melody.app.ui.screens.ArtistSortOption
@@ -65,6 +68,7 @@ import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.extractAlbumAccentColor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -88,6 +92,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 private val Context.playbackDataStore by preferencesDataStore(name = "playback_prefs")
@@ -131,6 +138,23 @@ private val KEY_GENRE_SORT = stringPreferencesKey("genre_sort_option")
 private val KEY_PLAYLIST_SORT = stringPreferencesKey("playlist_sort_option")
 private val KEY_AUTO_SWITCH_DSP = booleanPreferencesKey("auto_switch_dsp_by_device")
 private val KEY_DEVICE_DSP_PROFILES = stringPreferencesKey("device_dsp_profiles_json")
+private val KEY_UPDATE_SNOOZE_UNTIL_MS = longPreferencesKey("update_snooze_until_ms")
+private val KEY_IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
+private const val UPDATE_SNOOZE_DURATION_MS = 24L * 60L * 60L * 1000L
+
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val release: ReleaseInfo? = null,
+    val showOverlay: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadedApkPath: String? = null,
+    val installTrigger: Int = 0,
+    val aboutStatusMessage: String? = null,
+    val errorMessage: String? = null
+)
 
 data class DeviceDspProfile(
     val deviceKey: String,
@@ -164,7 +188,8 @@ class MelodyViewModel @Inject constructor(
     private val repository: LibraryRepository,
     private val dspProcessor: AudiophileDspProcessor,
     private val playbackSettingsManager: PlaybackSettingsManager,
-    private val usbDacManager: UsbDacManager
+    private val usbDacManager: UsbDacManager,
+    private val appUpdateManager: AppUpdateManager
 ) : ViewModel() {
 
     // Theme & Motion
@@ -296,6 +321,11 @@ class MelodyViewModel @Inject constructor(
 
     private val _entranceCompleted = MutableStateFlow(false)
     private val pendingControllerActions = mutableListOf<(MediaController) -> Unit>()
+    private val _updateState = MutableStateFlow(AppUpdateUiState())
+    val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
+    private var startupScanJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private data class InitialPreloadResult(
         val prefs: androidx.datastore.preferences.core.Preferences,
@@ -630,6 +660,7 @@ class MelodyViewModel @Inject constructor(
                 loadLyricsForTrack(track)
             }
         }
+        schedulePostStartupUpdateCheck()
     }
 
     private fun observeOutputDeviceProfileSwitch() {
@@ -1274,27 +1305,32 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun autoScanIfEnabled() {
-        viewModelScope.launch {
+        if (startupScanJob?.isActive == true) return
+        startupScanJob = viewModelScope.launch {
             delay(450L)
             val enabled = withContext(Dispatchers.IO) {
                 context.playbackDataStore.data.first()[KEY_AUTO_SCAN_ON_STARTUP] ?: true
             }
             if (enabled) {
-                rescanLibrary()
+                performRescanLibrary()
             }
         }
     }
 
     fun rescanLibrary() {
         viewModelScope.launch {
-            _isScanning.value = true
-            try {
-                withContext(Dispatchers.IO) {
-                    repository.rescanLibrary(_albumArtPriority.value)
-                }
-            } finally {
-                _isScanning.value = false
+            performRescanLibrary()
+        }
+    }
+
+    private suspend fun performRescanLibrary() {
+        _isScanning.value = true
+        try {
+            withContext(Dispatchers.IO) {
+                repository.rescanLibrary(_albumArtPriority.value)
             }
+        } finally {
+            _isScanning.value = false
         }
     }
 
@@ -1842,9 +1878,201 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    private fun schedulePostStartupUpdateCheck() {
+        if (!hasAutoCheckedThisProcess.compareAndSet(false, true)) return
+        checkForUpdatesAfterStartup()
+    }
+
+    private fun checkForUpdatesAfterStartup() {
+        updateCheckJob = viewModelScope.launch {
+            delay(600L)
+            startupScanJob?.join()
+            _isScanning.filter { !it }.first()
+            withTimeoutOrNull(1500L) {
+                controllerReady.filter { it }.first()
+            }
+            delay(800L)
+
+            if (_updateState.value.isChecking || _updateState.value.showOverlay) return@launch
+
+            val (snoozeUntilMs, ignoredTag) = withContext(Dispatchers.IO) {
+                val prefs = context.playbackDataStore.data.first()
+                (prefs[KEY_UPDATE_SNOOZE_UNTIL_MS] ?: 0L) to prefs[KEY_IGNORED_UPDATE_TAG].orEmpty()
+            }
+            if (System.currentTimeMillis() < snoozeUntilMs) return@launch
+
+            val result = appUpdateManager.fetchLatestRelease()
+            val release = result.getOrNull() ?: return@launch
+            if (
+                AppUpdateManager.isNewerVersion(release.tagName, BuildConfig.VERSION_NAME) &&
+                !release.displayVersion.equals(ignoredTag, ignoreCase = true) &&
+                !_updateState.value.showOverlay
+            ) {
+                val existingPath = _updateState.value.downloadedApkPath?.takeIf {
+                    _updateState.value.release?.tagName == release.tagName && File(it).exists()
+                }
+                _updateState.value = _updateState.value.copy(
+                    release = release,
+                    showOverlay = true,
+                    downloadedApkPath = existingPath,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        hasAutoCheckedThisProcess.set(true)
+        if (_updateState.value.isChecking) return
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                isChecking = true,
+                aboutStatusMessage = "checking for updates...",
+                errorMessage = null
+            )
+            val result = appUpdateManager.fetchLatestRelease()
+            result.onSuccess { release ->
+                if (AppUpdateManager.isNewerVersion(release.tagName, BuildConfig.VERSION_NAME)) {
+                    val prev = _updateState.value
+                    val preservedPath = prev.downloadedApkPath?.takeIf {
+                        prev.release?.tagName == release.tagName && File(it).exists()
+                    }
+                    _updateState.value = prev.copy(
+                        isChecking = false,
+                        release = release,
+                        showOverlay = true,
+                        isDownloading = false,
+                        downloadProgress = if (preservedPath != null) 1f else 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
+                        downloadedApkPath = preservedPath,
+                        aboutStatusMessage = null,
+                        errorMessage = null
+                    )
+                } else {
+                    _updateState.value = _updateState.value.copy(
+                        isChecking = false,
+                        aboutStatusMessage = "you're up to date (v${BuildConfig.VERSION_NAME})",
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _updateState.value = _updateState.value.copy(
+                    isChecking = false,
+                    aboutStatusMessage = formatUpdateError(err)
+                )
+            }
+        }
+    }
+
+    fun onCancelUpdate() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateState.value = _updateState.value.copy(
+            showOverlay = false,
+            isDownloading = false,
+            downloadProgress = 0f,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            errorMessage = null
+        )
+        val snoozeUntil = System.currentTimeMillis() + UPDATE_SNOOZE_DURATION_MS
+        persistScope.launch {
+            context.playbackDataStore.edit { prefs ->
+                prefs[KEY_UPDATE_SNOOZE_UNTIL_MS] = snoozeUntil
+            }
+        }
+    }
+
+    fun onIgnoreUpdateVersion() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        val ignoredTag = _updateState.value.release?.displayVersion.orEmpty()
+        _updateState.value = _updateState.value.copy(
+            showOverlay = false,
+            isDownloading = false,
+            downloadProgress = 0f,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            errorMessage = null
+        )
+        if (ignoredTag.isNotBlank()) {
+            persistScope.launch {
+                context.playbackDataStore.edit { prefs ->
+                    prefs[KEY_IGNORED_UPDATE_TAG] = ignoredTag
+                }
+            }
+        }
+    }
+
+    fun onDownloadUpdate() {
+        val current = _updateState.value
+        val release = current.release ?: return
+        if (current.isDownloading) return
+
+        if (release.apkDownloadUrl.isNullOrBlank()) {
+            AppUpdateManager.openReleasePage(context, release.htmlUrl).onFailure { err ->
+                _updateState.value = _updateState.value.copy(errorMessage = formatUpdateError(err))
+            }
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                isDownloading = true,
+                downloadProgress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
+                downloadedApkPath = null,
+                errorMessage = null
+            )
+            val result = appUpdateManager.downloadApk(release) { prog ->
+                _updateState.value = _updateState.value.copy(
+                    downloadProgress = prog.progress,
+                    downloadedBytes = prog.downloadedBytes,
+                    totalBytes = prog.totalBytes
+                )
+            }
+            result.onSuccess { file ->
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    downloadProgress = 1f,
+                    downloadedApkPath = file.absolutePath,
+                    installTrigger = _updateState.value.installTrigger + 1,
+                    errorMessage = null
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    errorMessage = formatUpdateError(err)
+                )
+            }
+        }
+    }
+
+    fun setUpdateErrorMessage(message: String?) {
+        _updateState.value = _updateState.value.copy(errorMessage = message)
+    }
+
+    private fun formatUpdateError(err: Throwable): String = when (err) {
+        is UnknownHostException -> "unable to reach github — check your internet connection"
+        is SocketTimeoutException -> "connection timed out — try again"
+        else -> (err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "update failed — try again")
+    }
+
     override fun onCleared() {
+        updateCheckJob?.cancel()
+        updateDownloadJob?.cancel()
         mediaController?.let { persistPlaybackState(it.currentPosition.coerceAtLeast(0L)) }
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()
+    }
+
+    companion object {
+        private val hasAutoCheckedThisProcess = AtomicBoolean(false)
     }
 }
