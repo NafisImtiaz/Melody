@@ -21,8 +21,30 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/melody-release.jks"
+
       - name: Build release APK
+        env:
+          MELODY_KEYSTORE_PATH: ${{ runner.temp }}/melody-release.jks
+          MELODY_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          MELODY_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          MELODY_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: chmod +x gradlew && ./gradlew assembleRelease
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/melody-release.jks"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
