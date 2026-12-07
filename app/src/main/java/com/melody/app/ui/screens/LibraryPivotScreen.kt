@@ -34,24 +34,23 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.ViewList
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -63,14 +62,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.melody.app.data.db.AlbumSummary
@@ -145,7 +150,9 @@ fun LibraryPivotScreen(
     onOpenAlbum: (AlbumSummary) -> Unit = {},
     onOpenAlbumByName: (String) -> Unit = {},
     onOpenPlaylist: (PlaylistEntity) -> Unit = {},
+    onOpenFolder: (folderPath: String, displayName: String, safTreeUri: String?) -> Unit = { _, _, _ -> },
     onPickSafFolder: () -> Unit,
+    onRemoveSafFolder: (String) -> Unit = {},
     onRescanLibrary: () -> Unit = {},
     onOpenQueue: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
@@ -548,19 +555,18 @@ fun LibraryPivotScreen(
                         safFolders = safFolders,
                         tracks = tracks,
                         animationsEnabled = featherEnabled,
-                        onPickSafFolder = onPickSafFolder,
-                        onLongClickFolder = { folderName, folderTracks ->
-                            if (folderTracks.isNotEmpty()) {
-                                contextMenuTarget = ContextMenuTarget.Group(
-                                    title = folderName,
-                                    subtitle = "${folderTracks.size} tracks",
-                                    tracks = folderTracks
-                                )
-                            }
+                        onLongClickFolder = { folderInfo ->
+                            contextMenuTarget = ContextMenuTarget.Folder(
+                                title = folderInfo.leafName,
+                                subtitle = folderInfo.subtitle,
+                                tracks = folderInfo.tracks,
+                                safTreeUri = folderInfo.safTreeUri
+                            )
+                        },
+                        onOpenFolder = { folderInfo ->
+                            onOpenFolder(folderInfo.rawPath, folderInfo.leafName, folderInfo.safTreeUri)
                         }
-                    ) { folderTracks ->
-                        if (folderTracks.isNotEmpty()) onPlayTracks(folderTracks, 0)
-                    }
+                    )
                 }
             }
 
@@ -794,6 +800,40 @@ fun LibraryPivotScreen(
                     ),
                     onDismiss = { contextMenuTarget = null }
                 )
+            }
+            is ContextMenuTarget.Folder -> {
+                val options = buildList {
+                    if (target.tracks.isNotEmpty()) {
+                        add(MetroMenuOption("play") {
+                            onPlayTracks(target.tracks, 0)
+                        })
+                        add(MetroMenuOption("shuffle") {
+                            onPlayTracks(target.tracks.shuffled(), 0)
+                        })
+                        add(MetroMenuOption("play next") {
+                            onPlayNext(target.tracks)
+                            actionFeedback = "playing next: ${target.title.lowercase()}"
+                        })
+                        add(MetroMenuOption("add to queue") {
+                            onAddToQueue(target.tracks)
+                            actionFeedback = "added ${target.tracks.size} tracks to queue"
+                        })
+                    }
+                    target.safTreeUri?.let { treeUri ->
+                        add(MetroMenuOption("remove folder") {
+                            onRemoveSafFolder(treeUri)
+                            actionFeedback = "removed ${target.title.lowercase()}"
+                        })
+                    }
+                }
+                if (options.isNotEmpty()) {
+                    MetroContextActionMenu(
+                        title = target.title,
+                        subtitle = target.subtitle,
+                        options = options,
+                        onDismiss = { contextMenuTarget = null }
+                    )
+                }
             }
             null -> Unit
         }
@@ -1103,228 +1143,298 @@ private fun PlaylistsPane(
 ) {
     val colors = LocalMetroColors.current
     var playlistName by remember { mutableStateOf("") }
-    var selectedTrackIds by remember { mutableStateOf(emptySet<Long>()) }
 
-    var activePlaylistForAddTracks by remember { mutableStateOf<PlaylistEntity?>(null) }
-    var addTrackSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
-
-    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item(key = "create_playlist_btn") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .metroTilt(onClick = {
-                        playlistName = ""
-                        selectedTrackIds = emptySet()
-                        onShowCreateDialogChange(true)
-                    })
-                    .background(colors.accent)
-                    .padding(14.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        tint = colors.onAccent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "create playlist",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onAccent
-                    )
-                }
-            }
+    if (playlists.isEmpty()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = "no playlists yet",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onBackgroundMuted
+            )
+            Text(
+                text = "tap + below to create one",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onBackgroundMuted.copy(alpha = 0.75f)
+            )
         }
-
-        if (playlists.isEmpty()) {
-            item(key = "playlists_empty") {
-                Text(
-                    text = "No playlists yet. Tap 'create playlist' above or save your queue.",
-                    color = colors.onBackgroundMuted,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-        }
-
-        itemsIndexed(
-            items = playlists,
-            key = { _, pl -> pl.id },
-            contentType = { _, _ -> "playlist" }
-        ) { idx, pl ->
-            val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .metroListEntrance(idx, animationsEnabled)
-                    .metroTilt(
-                        onLongClick = { onLongClickPlaylist(pl) },
-                        onClick = { onOpenPlaylist(pl) }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(
+                items = playlists,
+                key = { _, pl -> pl.id },
+                contentType = { _, _ -> "playlist" }
+            ) { idx, pl ->
+                val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .metroListEntrance(idx, animationsEnabled)
+                        .metroTilt(
+                            onLongClick = { onLongClickPlaylist(pl) },
+                            onClick = { onOpenPlaylist(pl) }
+                        )
+                        .padding(vertical = 4.dp)
+                ) {
+                    PlaylistCoverArt(
+                        title = pl.name,
+                        customArtUri = pl.coverArtUri,
+                        tracks = plTracks,
+                        imageSizePx = 180,
+                        placeholderIconSize = 22.dp,
+                        modifier = Modifier.size(56.dp)
                     )
-                    .background(colors.surfaceElevated)
-                    .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp)
-            ) {
-                PlaylistCoverArt(
-                    title = pl.name,
-                    customArtUri = pl.coverArtUri,
-                    tracks = plTracks,
-                    imageSizePx = 180,
-                    placeholderIconSize = 20.dp,
-                    modifier = Modifier.size(48.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = pl.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${plTracks.size} ${if (plTracks.size == 1) "track" else "tracks"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onBackgroundMuted,
-                        maxLines = 1
-                    )
-                }
-                IconButton(onClick = {
-                    addTrackSelectedIds = emptySet()
-                    activePlaylistForAddTracks = pl
-                }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
-                        contentDescription = "add tracks",
-                        tint = colors.accent
-                    )
-                }
-                IconButton(onClick = { onDeletePlaylist(pl.id) }) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "delete playlist",
-                        tint = colors.onBackgroundMuted
-                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pl.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${plTracks.size} ${if (plTracks.size == 1) "track" else "tracks"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
     }
 
     if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { onShowCreateDialogChange(false) },
-            shape = androidx.compose.ui.graphics.RectangleShape,
-            title = { Text("create playlist") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = playlistName,
-                        onValueChange = { playlistName = it },
-                        placeholder = { Text("playlist name") },
-                        singleLine = true,
-                        shape = androidx.compose.ui.graphics.RectangleShape,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (tracks.isNotEmpty()) {
-                        Text(
-                            text = "optional: select tracks (${selectedTrackIds.size} selected)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onBackgroundMuted
-                        )
-                        TrackSelectionList(
-                            tracks = tracks,
-                            selectedTrackIds = selectedTrackIds,
-                            onToggleTrack = { id ->
-                                selectedTrackIds = if (id in selectedTrackIds) {
-                                    selectedTrackIds - id
-                                } else {
-                                    selectedTrackIds + id
-                                }
-                            }
-                        )
-                    }
-                }
+        val focusRequester = remember { FocusRequester() }
+        val keyboardController = LocalSoftwareKeyboardController.current
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            playlistName = ""
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+
+        Dialog(
+            onDismissRequest = {
+                keyboardController?.hide()
+                onShowCreateDialogChange(false)
             },
-            confirmButton = {
-                MetroButton(
-                    text = "create",
-                    accent = true,
-                    enabled = playlistName.isNotBlank(),
-                    onClick = {
-                        onCreatePlaylist(playlistName, selectedTrackIds.toList())
-                        playlistName = ""
-                        selectedTrackIds = emptySet()
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        keyboardController?.hide()
                         onShowCreateDialogChange(false)
                     }
-                )
-            },
-            dismissButton = {
-                MetroButton(
-                    text = "cancel",
-                    onClick = { onShowCreateDialogChange(false) }
-                )
-            }
-        )
-    }
-
-    activePlaylistForAddTracks?.let { pl ->
-        val existingTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
-        val existingIds = remember(existingTracks) { existingTracks.map { it.id }.toSet() }
-        val availableTracks = remember(tracks, existingIds) { tracks.filter { it.id !in existingIds } }
-
-        AlertDialog(
-            onDismissRequest = { activePlaylistForAddTracks = null },
-            shape = androidx.compose.ui.graphics.RectangleShape,
-            title = { Text("add tracks to ${pl.name.lowercase()}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (availableTracks.isEmpty()) {
+            ) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .background(colors.background)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    ) {
                         Text(
-                            text = "all available tracks are already in this playlist.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackgroundMuted
+                            text = "create playlist",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.onBackground
                         )
-                    } else {
-                        Text(
-                            text = "${addTrackSelectedIds.size} selected",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onBackgroundMuted
-                        )
-                        TrackSelectionList(
-                            tracks = availableTracks,
-                            selectedTrackIds = addTrackSelectedIds,
-                            onToggleTrack = { id ->
-                                addTrackSelectedIds = if (id in addTrackSelectedIds) {
-                                    addTrackSelectedIds - id
-                                } else {
-                                    addTrackSelectedIds + id
-                                }
+                        Spacer(Modifier.height(14.dp))
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .border(2.dp, colors.accent)
+                                .background(colors.surface)
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            if (playlistName.isEmpty()) {
+                                Text(
+                                    text = "name",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onBackgroundMuted
+                                )
                             }
-                        )
+                            BasicTextField(
+                                value = playlistName,
+                                onValueChange = { playlistName = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
+                                cursorBrush = SolidColor(colors.accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        val canSave = playlistName.isNotBlank()
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .background(if (canSave) colors.accent else colors.surfaceElevated)
+                                    .then(
+                                        if (canSave) {
+                                            Modifier.clickable {
+                                                val trimmed = playlistName.trim()
+                                                playlistName = ""
+                                                keyboardController?.hide()
+                                                onShowCreateDialogChange(false)
+                                                onCreatePlaylist(trimmed, emptyList())
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            ) {
+                                Text(
+                                    text = "save",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (canSave) colors.onAccent else colors.onBackgroundMuted
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .border(1.5.dp, colors.onBackground)
+                                    .clickable {
+                                        keyboardController?.hide()
+                                        onShowCreateDialogChange(false)
+                                    }
+                            ) {
+                                Text(
+                                    text = "cancel",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onBackground
+                                )
+                            }
+                        }
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.5.dp)
+                            .background(colors.accent)
+                    )
                 }
-            },
-            confirmButton = {
-                MetroButton(
-                    text = "add (${addTrackSelectedIds.size})",
-                    accent = true,
-                    enabled = addTrackSelectedIds.isNotEmpty(),
-                    onClick = {
-                        onAddTracksToPlaylist(pl.id, addTrackSelectedIds.toList())
-                        addTrackSelectedIds = emptySet()
-                        activePlaylistForAddTracks = null
-                    }
-                )
-            },
-            dismissButton = {
-                MetroButton(
-                    text = "cancel",
-                    onClick = { activePlaylistForAddTracks = null }
-                )
             }
-        )
+        }
     }
+}
+
+private data class FolderRowModel(
+    val rawPath: String,
+    val leafName: String,
+    val parentLabel: String,
+    val subtitle: String,
+    val tracks: List<TrackEntity>,
+    val isExternal: Boolean,
+    val safTreeUri: String?
+)
+
+private fun parseFolderDisplayInfo(
+    rawPath: String,
+    tracks: List<TrackEntity>,
+    matchedSaf: SafFolderEntity?
+): FolderRowModel {
+    val trimmed = rawPath.trim().trimEnd('/')
+    val countLabel = if (tracks.size == 1) "1 track" else "${tracks.size} tracks"
+    val leafName: String
+    val parentLabel: String
+    val isExternal: Boolean
+    val safTreeUri: String?
+
+    if (matchedSaf != null) {
+        val segments = trimmed.split('/').filter { it.isNotBlank() }
+        leafName = segments.lastOrNull() ?: matchedSaf.displayName.ifBlank { "External" }
+        parentLabel = if (segments.size > 1) {
+            segments.dropLast(1).joinToString("/")
+        } else {
+            "external"
+        }
+        isExternal = true
+        safTreeUri = matchedSaf.treeUri
+    } else {
+        val lower = trimmed.lowercase()
+        val stripped = when {
+            lower.startsWith("/storage/emulated/0/") -> trimmed.substring("/storage/emulated/0/".length)
+            lower == "/storage/emulated/0" -> ""
+            lower.startsWith("/storage/self/primary/") -> trimmed.substring("/storage/self/primary/".length)
+            lower == "/storage/self/primary" -> ""
+            lower.startsWith("/sdcard/") -> trimmed.substring("/sdcard/".length)
+            lower == "/sdcard" -> ""
+            lower.startsWith("/storage/") -> {
+                val afterStorage = trimmed.substring("/storage/".length)
+                val slashIdx = afterStorage.indexOf('/')
+                if (slashIdx >= 0) afterStorage.substring(slashIdx + 1) else ""
+            }
+            else -> trimmed.trimStart('/')
+        }
+        val isSdVolume = lower.startsWith("/storage/") &&
+            !lower.startsWith("/storage/emulated/") &&
+            !lower.startsWith("/storage/self/")
+        val segments = stripped.split('/').filter { it.isNotBlank() }
+        if (segments.isEmpty()) {
+            leafName = if (isSdVolume) "SD card" else "Internal storage"
+            parentLabel = if (isSdVolume) "external" else "internal"
+        } else {
+            leafName = segments.last()
+            parentLabel = if (segments.size > 1) {
+                segments.dropLast(1).joinToString("/")
+            } else if (isSdVolume) {
+                "SD card"
+            } else {
+                "internal"
+            }
+        }
+        isExternal = false
+        safTreeUri = null
+    }
+
+    return FolderRowModel(
+        rawPath = rawPath,
+        leafName = leafName,
+        parentLabel = parentLabel,
+        subtitle = "$countLabel · $parentLabel",
+        tracks = tracks,
+        isExternal = isExternal,
+        safTreeUri = safTreeUri
+    )
 }
 
 @Composable
@@ -1332,58 +1442,138 @@ private fun FoldersPane(
     safFolders: List<SafFolderEntity>,
     tracks: List<TrackEntity>,
     animationsEnabled: Boolean,
-    onPickSafFolder: () -> Unit,
-    onLongClickFolder: (String, List<TrackEntity>) -> Unit,
-    onPlayFolder: (List<TrackEntity>) -> Unit
+    onLongClickFolder: (FolderRowModel) -> Unit,
+    onOpenFolder: (FolderRowModel) -> Unit
 ) {
     val colors = LocalMetroColors.current
-    val folderData by produceState(
-        initialValue = emptyMap<String, List<TrackEntity>>() to emptyList<String>(),
-        key1 = tracks
+    val folders by produceState(
+        initialValue = emptyList<FolderRowModel>(),
+        key1 = tracks,
+        key2 = safFolders
     ) {
         value = withContext(Dispatchers.Default) {
-            val groupedMap = tracks.groupBy { it.folderPath }
-            val sorted = groupedMap.keys.sorted()
-            groupedMap to sorted
+            val grouped = tracks.groupBy { it.folderPath }
+            val matchedSafUris = mutableSetOf<String>()
+            val rows = grouped.map { (rawPath, folderTracks) ->
+                val matchedSaf = safFolders.firstOrNull { saf ->
+                    val root = saf.displayName.trim('/')
+                    root.isNotEmpty() && (rawPath == root || rawPath.startsWith("$root/") || rawPath == saf.treeUri)
+                }
+                if (matchedSaf != null) matchedSafUris.add(matchedSaf.treeUri)
+                parseFolderDisplayInfo(rawPath, folderTracks, matchedSaf)
+            }.toMutableList()
+
+            safFolders.forEach { saf ->
+                if (saf.treeUri !in matchedSafUris) {
+                    val rootName = saf.displayName.trim('/').ifBlank { "External" }
+                    rows.add(parseFolderDisplayInfo(rootName, emptyList(), saf))
+                }
+            }
+
+            rows.sortedWith(
+                compareBy<FolderRowModel> { it.leafName.lowercase() }
+                    .thenBy { it.parentLabel.lowercase() }
+            )
         }
     }
-    val grouped = folderData.first
-    val sortedFolders = folderData.second
-    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.accent)
-                    .clickable(onClick = onPickSafFolder)
-                    .padding(14.dp)
-            ) {
-                Text("+ add SAF folder (SD / USB / FLAC)", style = MaterialTheme.typography.titleMedium, color = colors.onAccent)
-            }
+
+    if (folders.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = "no folders found",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onBackgroundMuted
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "tap + below to add a folder",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onBackgroundMuted.copy(alpha = 0.75f)
+            )
         }
-        if (safFolders.isNotEmpty()) {
-            item {
-                Text("linked SAF roots: ${safFolders.joinToString { it.displayName }}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
-            }
-        }
-        itemsIndexed(
-            items = sortedFolders,
-            key = { _, folder -> folder },
-            contentType = { _, _ -> "folder" }
-        ) { idx, folder ->
-            val list = grouped[folder].orEmpty()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .metroListEntrance(idx, animationsEnabled)
-                    .metroTilt(
-                        onLongClick = { onLongClickFolder(folder, list) },
-                        onClick = { onPlayFolder(list) }
-                    )
-                    .padding(vertical = 4.dp)
-            ) {
-                Text(folder, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${list.size} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(
+                items = folders,
+                key = { _, folder -> folder.rawPath },
+                contentType = { _, _ -> "folder" }
+            ) { idx, folder ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .metroListEntrance(idx, animationsEnabled)
+                        .metroTilt(
+                            onLongClick = { onLongClickFolder(folder) },
+                            onClick = { onOpenFolder(folder) }
+                        )
+                        .padding(vertical = 4.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = if (folder.isExternal) {
+                            Modifier
+                                .size(48.dp)
+                                .background(colors.accent.copy(alpha = 0.14f))
+                                .border(1.5.dp, colors.accent)
+                        } else {
+                            Modifier
+                                .size(48.dp)
+                                .background(colors.surfaceElevated)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (folder.isExternal) Icons.Default.SdStorage else Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = if (folder.isExternal) colors.accent else colors.onBackgroundMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = folder.leafName,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (folder.isExternal) {
+                                Box(
+                                    modifier = Modifier
+                                        .border(1.dp, colors.accent)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "EXTERNAL",
+                                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+                                        color = colors.accent
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = folder.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
@@ -1586,4 +1776,10 @@ private sealed interface ContextMenuTarget {
     data class Track(val track: TrackEntity) : ContextMenuTarget
     data class Group(val title: String, val subtitle: String, val tracks: List<TrackEntity>) : ContextMenuTarget
     data class Playlist(val playlist: PlaylistEntity) : ContextMenuTarget
+    data class Folder(
+        val title: String,
+        val subtitle: String,
+        val tracks: List<TrackEntity>,
+        val safTreeUri: String?
+    ) : ContextMenuTarget
 }

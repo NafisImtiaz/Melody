@@ -1223,10 +1223,17 @@ class MelodyViewModel @Inject constructor(
         viewModelScope.launch { repository.createPlaylist(name.trim(), ids) }
     }
 
-    fun createPlaylist(name: String, trackIds: List<Long> = emptyList()) {
+    fun createPlaylist(
+        name: String,
+        trackIds: List<Long> = emptyList(),
+        onCreated: ((Long) -> Unit)? = null
+    ) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        viewModelScope.launch { repository.createPlaylist(trimmed, trackIds) }
+        viewModelScope.launch {
+            val newId = repository.createPlaylist(trimmed, trackIds)
+            onCreated?.invoke(newId)
+        }
     }
 
     fun deletePlaylist(playlistId: Long) {
@@ -1242,6 +1249,15 @@ class MelodyViewModel @Inject constructor(
 
     fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
         viewModelScope.launch { repository.removeTrackFromPlaylist(playlistId, trackId) }
+    }
+
+    fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            trackIds.forEach { trackId ->
+                repository.removeTrackFromPlaylist(playlistId, trackId)
+            }
+        }
     }
 
     fun setPlaylistArtFromUri(playlistId: Long, sourceUri: Uri) {

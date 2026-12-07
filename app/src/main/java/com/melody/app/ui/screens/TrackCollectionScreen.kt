@@ -1,6 +1,8 @@
 package com.melody.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +14,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,9 +24,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -32,8 +38,8 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,11 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,12 +70,15 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.TrackEntity
+import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
-import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroContextActionMenu
+import com.melody.app.ui.metro.MetroMenuOption
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
@@ -325,9 +336,11 @@ fun TrackCollectionScreen(
 }
 
 /**
- * Full playlist detail page matching the Album detail layout:
- * collapsing square hero cover (custom image or top-4 tracks 2x2 collage),
- * track list with inline remove, and AppBar actions to play, shuffle, add tracks, or change art.
+ * Full playlist detail page matching 1:1 Windows Phone 8 Metro UI:
+ * - Left-aligned uppercase PLAYLISTS eyebrow, large Light playlist title, and track/duration subtitle
+ * - Compact 168dp centered sharp 0dp cover/collage art
+ * - Clean track rows with long-press context menu and multi-select edit mode
+ * - Dedicated full-screen Metro "add songs" picker
  */
 @Composable
 fun PlaylistDetailScreen(
@@ -341,147 +354,603 @@ fun PlaylistDetailScreen(
     onShuffleAll: () -> Unit,
     onAddTracks: (List<Long>) -> Unit,
     onRemoveTrack: (TrackEntity) -> Unit,
+    onRemoveTracks: (List<Long>) -> Unit = { ids ->
+        ids.forEach { id -> playlistTracks.find { it.id == id }?.let(onRemoveTrack) }
+    },
+    onPlayNext: (List<TrackEntity>) -> Unit = {},
+    onAddToQueue: (List<TrackEntity>) -> Unit = {},
     onChangeArt: () -> Unit,
     onResetArt: () -> Unit,
     onDeletePlaylist: () -> Unit,
     miniPlayer: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalMetroColors.current
+    val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
-    var showAddTracksDialog by remember { mutableStateOf(false) }
-    var selectedTrackIds by remember { mutableStateOf(emptySet<Long>()) }
 
-    val subtitle = remember(playlistTracks.size) {
-        "${playlistTracks.size} ${if (playlistTracks.size == 1) "track" else "tracks"}"
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedRemoveIds by remember { mutableStateOf(emptySet<Long>()) }
+    var showAddSongsPicker by remember { mutableStateOf(false) }
+    var addSongSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var contextMenuTrack by remember { mutableStateOf<TrackEntity?>(null) }
+
+    BackHandler(enabled = showAddSongsPicker) {
+        addSongSelectedIds = emptySet()
+        showAddSongsPicker = false
     }
 
-    val extraActions = remember(onChangeArt) {
-        listOf(
-            MetroAppBarAction(
-                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                label = "add tracks",
-                onClick = {
-                    selectedTrackIds = emptySet()
-                    showAddTracksDialog = true
-                }
-            ),
-            MetroAppBarAction(
-                icon = Icons.Default.Image,
-                label = "change art",
-                onClick = onChangeArt
-            )
-        )
+    BackHandler(enabled = isSelectionMode && !showAddSongsPicker) {
+        selectedRemoveIds = emptySet()
+        isSelectionMode = false
     }
 
-    val secondaryActions = remember(playlist.coverArtUri, onResetArt, onDeletePlaylist) {
-        buildList {
-            if (playlist.coverArtUri != null) {
-                add(
-                    MetroAppBarAction(
-                        icon = Icons.Default.RestartAlt,
-                        label = "use top 4 collage",
-                        onClick = onResetArt
-                    )
+    val subtitle = remember(playlistTracks) {
+        val countLabel = "${playlistTracks.size} ${if (playlistTracks.size == 1) "track" else "tracks"}"
+        if (playlistTracks.isEmpty()) {
+            countLabel
+        } else {
+            val totalMs = playlistTracks.sumOf { it.durationMs.coerceAtLeast(0L) }
+            "$countLabel · ${formatDurationMs(totalMs)}"
+        }
+    }
+
+    val primaryActions = remember(
+        showAddSongsPicker,
+        isSelectionMode,
+        playlistTracks,
+        selectedRemoveIds,
+        addSongSelectedIds,
+        onPlayAll
+    ) {
+        when {
+            showAddSongsPicker -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Check,
+                    label = "save",
+                    active = addSongSelectedIds.isNotEmpty(),
+                    onClick = {
+                        if (addSongSelectedIds.isNotEmpty()) {
+                            onAddTracks(addSongSelectedIds.toList())
+                        }
+                        addSongSelectedIds = emptySet()
+                        showAddSongsPicker = false
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Close,
+                    label = "cancel",
+                    onClick = {
+                        addSongSelectedIds = emptySet()
+                        showAddSongsPicker = false
+                    }
                 )
-            }
-            add(
+            )
+            isSelectionMode -> listOf(
                 MetroAppBarAction(
                     icon = Icons.Default.Delete,
-                    label = "delete playlist",
-                    onClick = onDeletePlaylist
+                    label = "remove",
+                    active = selectedRemoveIds.isNotEmpty(),
+                    onClick = {
+                        if (selectedRemoveIds.isNotEmpty()) {
+                            onRemoveTracks(selectedRemoveIds.toList())
+                        }
+                        selectedRemoveIds = emptySet()
+                        isSelectionMode = false
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Close,
+                    label = "cancel",
+                    onClick = {
+                        selectedRemoveIds = emptySet()
+                        isSelectionMode = false
+                    }
+                )
+            )
+            else -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Add,
+                    label = "add songs",
+                    onClick = {
+                        addSongSelectedIds = emptySet()
+                        showAddSongsPicker = true
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.AutoMirrored.Filled.PlaylistAddCheck,
+                    label = "select",
+                    onClick = {
+                        if (playlistTracks.isNotEmpty()) {
+                            selectedRemoveIds = emptySet()
+                            isSelectionMode = true
+                        }
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.PlayArrow,
+                    label = "play",
+                    onClick = { if (playlistTracks.isNotEmpty()) onPlayAll() }
                 )
             )
         }
     }
 
-    TrackCollectionScreen(
-        title = playlist.name,
-        emptyMessage = "no tracks in this playlist yet\ntap add tracks in the bar below",
-        tracks = playlistTracks,
-        animationsEnabled = effectiveAnimationsEnabled,
-        showAlbumHeader = true,
-        headerSubtitle = subtitle,
-        heroContent = { heroModifier ->
-            PlaylistCoverArt(
-                title = playlist.name,
-                customArtUri = playlist.coverArtUri,
-                tracks = playlistTracks,
-                modifier = heroModifier
-                    .metroListEntrance(0, featherEnabled)
-                    .metroTilt(onClick = {
-                        if (playlistTracks.isNotEmpty()) onPlayAll() else onChangeArt()
-                    })
-            )
-        },
-        onRemoveTrack = onRemoveTrack,
-        extraPrimaryActions = extraActions,
-        secondaryActions = secondaryActions,
-        miniPlayer = miniPlayer,
-        onBack = onBack,
-        onPlayAt = onPlayAt,
-        onPlayAll = onPlayAll,
-        onShuffleAll = onShuffleAll
-    )
+    val secondaryActions = remember(
+        showAddSongsPicker,
+        isSelectionMode,
+        playlistTracks.isNotEmpty(),
+        playlist.coverArtUri,
+        onShuffleAll,
+        onChangeArt,
+        onResetArt,
+        onDeletePlaylist
+    ) {
+        if (showAddSongsPicker || isSelectionMode) {
+            emptyList()
+        } else {
+            buildList {
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.Shuffle,
+                        label = "shuffle",
+                        onClick = { if (playlistTracks.isNotEmpty()) onShuffleAll() }
+                    )
+                )
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.Image,
+                        label = "change cover",
+                        onClick = onChangeArt
+                    )
+                )
+                if (playlist.coverArtUri != null) {
+                    add(
+                        MetroAppBarAction(
+                            icon = Icons.Default.RestartAlt,
+                            label = "reset cover",
+                            onClick = onResetArt
+                        )
+                    )
+                }
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.Delete,
+                        label = "delete playlist",
+                        onClick = onDeletePlaylist
+                    )
+                )
+            }
+        }
+    }
 
-    if (showAddTracksDialog) {
+    val registerBottomBar = LocalMetroBottomBarRegistrar.current
+    if (registerBottomBar != null) {
+        androidx.compose.runtime.LaunchedEffect(primaryActions, secondaryActions) {
+            registerBottomBar(
+                MetroBottomBarConfig(
+                    primaryActions = primaryActions,
+                    secondaryActions = secondaryActions
+                )
+            )
+        }
+    }
+
+    if (showAddSongsPicker) {
         val existingIds = remember(playlistTracks) { playlistTracks.map { it.id }.toSet() }
         val availableTracks = remember(allTracks, existingIds) { allTracks.filter { it.id !in existingIds } }
-
-        AlertDialog(
-            onDismissRequest = { showAddTracksDialog = false },
-            shape = RectangleShape,
-            title = { Text("add tracks to ${playlist.name.lowercase()}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (availableTracks.isEmpty()) {
+        AddSongsToPlaylistView(
+            availableTracks = availableTracks,
+            selectedTrackIds = addSongSelectedIds,
+            onToggleTrack = { id ->
+                addSongSelectedIds = if (id in addSongSelectedIds) {
+                    addSongSelectedIds - id
+                } else {
+                    addSongSelectedIds + id
+                }
+            },
+            bottomBar = if (registerBottomBar == null) {
+                {
+                    MetroAppBar(
+                        primaryActions = primaryActions,
+                        secondaryActions = secondaryActions
+                    )
+                }
+            } else {
+                null
+            }
+        )
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .metroScreenBackground()
+                .statusBarsPadding()
+        ) {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 84.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                item(key = "playlist_detail_header") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "all available tracks are already in this playlist.",
+                            text = "PLAYLISTS",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp
+                            ),
+                            color = colors.onBackgroundMuted
+                        )
+                        Text(
+                            text = playlist.name,
+                            style = MaterialTheme.typography.displayMedium,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onBackgroundMuted
                         )
-                    } else {
-                        Text(
-                            text = "${selectedTrackIds.size} selected",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onBackgroundMuted
-                        )
-                        TrackSelectionList(
-                            tracks = availableTracks,
-                            selectedTrackIds = selectedTrackIds,
-                            onToggleTrack = { id ->
-                                selectedTrackIds = if (id in selectedTrackIds) {
-                                    selectedTrackIds - id
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            PlaylistCoverArt(
+                                title = playlist.name,
+                                customArtUri = playlist.coverArtUri,
+                                tracks = playlistTracks,
+                                imageSizePx = 384,
+                                placeholderIconSize = 44.dp,
+                                modifier = Modifier
+                                    .size(168.dp)
+                                    .metroListEntrance(0, featherEnabled)
+                                    .metroTilt(onClick = {
+                                        if (playlistTracks.isNotEmpty()) onPlayAll() else onChangeArt()
+                                    })
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+
+                if (playlistTracks.isEmpty()) {
+                    item(key = "playlist_empty") {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) {
+                            Text(
+                                text = "no songs in this playlist yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                            Text(
+                                text = "tap + below to add songs",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted.copy(alpha = 0.75f)
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = playlistTracks,
+                        key = { _, t -> t.id },
+                        contentType = { _, _ -> "playlist_track" }
+                    ) { idx, track ->
+                        val isChecked = track.id in selectedRemoveIds
+                        val rowClickModifier = if (isSelectionMode) {
+                            Modifier.clickable {
+                                selectedRemoveIds = if (isChecked) {
+                                    selectedRemoveIds - track.id
                                 } else {
-                                    selectedTrackIds + id
+                                    selectedRemoveIds + track.id
                                 }
                             }
+                        } else {
+                            Modifier.metroTilt(
+                                onLongClick = { contextMenuTrack = track },
+                                onClick = { onPlayAt(idx) }
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .metroListEntrance(idx, featherEnabled)
+                                .then(rowClickModifier)
+                                .padding(vertical = 8.dp)
+                        ) {
+                            if (isSelectionMode) {
+                                MetroSquareCheckbox(checked = isChecked)
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            val thumbReq = remember(track.albumArtUri, context) {
+                                ImageRequest.Builder(context)
+                                    .data(track.albumArtUri)
+                                    .size(144)
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = thumbReq,
+                                contentDescription = track.album,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(colors.surfaceElevated)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${track.artist} · ${track.format}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = formatDurationMs(track.durationMs),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (registerBottomBar == null) {
+                miniPlayer?.invoke()
+                MetroAppBar(
+                    primaryActions = primaryActions,
+                    secondaryActions = secondaryActions
+                )
+            }
+        }
+    }
+
+    contextMenuTrack?.let { target ->
+        MetroContextActionMenu(
+            title = target.title,
+            subtitle = "${target.artist} · ${target.album}",
+            options = listOf(
+                MetroMenuOption("play next") { onPlayNext(listOf(target)) },
+                MetroMenuOption("add to queue") { onAddToQueue(listOf(target)) },
+                MetroMenuOption("remove from playlist") { onRemoveTrack(target) }
+            ),
+            onDismiss = { contextMenuTrack = null }
+        )
+    }
+}
+
+@Composable
+private fun AddSongsToPlaylistView(
+    availableTracks: List<TrackEntity>,
+    selectedTrackIds: Set<Long>,
+    onToggleTrack: (Long) -> Unit,
+    bottomBar: (@Composable () -> Unit)? = null
+) {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+
+    val filteredTracks = remember(availableTracks, query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            availableTracks
+        } else {
+            availableTracks.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.album.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .background(colors.ambientGradient)
+            .statusBarsPadding()
+            .then(if (bottomBar == null) Modifier.imePadding() else Modifier.navigationBarsPadding().imePadding())
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "PLAYLISTS",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp
+                ),
+                color = colors.onBackgroundMuted
+            )
+            Text(
+                text = "add songs",
+                style = MaterialTheme.typography.displayMedium,
+                color = colors.onBackground
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.5.dp, colors.accent)
+                    .background(colors.surface)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = colors.onBackgroundMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "search",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
+                        cursorBrush = SolidColor(colors.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear",
+                        tint = colors.onBackgroundMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { query = "" }
+                    )
+                }
+            }
+        }
+
+        if (filteredTracks.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+            ) {
+                Text(
+                    text = if (availableTracks.isEmpty()) {
+                        "all available tracks are already in this playlist"
+                    } else {
+                        "no matching tracks"
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.onBackgroundMuted,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 84.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                itemsIndexed(
+                    items = filteredTracks,
+                    key = { _, t -> t.id },
+                    contentType = { _, _ -> "add_song_row" }
+                ) { _, track ->
+                    val isChecked = track.id in selectedTrackIds
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleTrack(track.id) }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        MetroSquareCheckbox(checked = isChecked)
+                        Spacer(Modifier.width(12.dp))
+                        val thumbReq = remember(track.albumArtUri, context) {
+                            ImageRequest.Builder(context)
+                                .data(track.albumArtUri)
+                                .size(132)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = thumbReq,
+                            contentDescription = track.album,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .background(colors.surfaceElevated)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = formatDurationMs(track.durationMs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
                         )
                     }
                 }
-            },
-            confirmButton = {
-                MetroButton(
-                    text = "add (${selectedTrackIds.size})",
-                    accent = true,
-                    enabled = selectedTrackIds.isNotEmpty(),
-                    onClick = {
-                        onAddTracks(selectedTrackIds.toList())
-                        selectedTrackIds = emptySet()
-                        showAddTracksDialog = false
-                    }
-                )
-            },
-            dismissButton = {
-                MetroButton(
-                    text = "cancel",
-                    onClick = { showAddTracksDialog = false }
-                )
             }
-        )
+        }
+
+        bottomBar?.invoke()
     }
+}
+
+@Composable
+private fun MetroSquareCheckbox(
+    checked: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(22.dp)
+            .border(2.dp, if (checked) colors.accent else colors.onBackgroundMuted)
+            .background(if (checked) colors.accent else Color.Transparent)
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = colors.onAccent,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+private fun formatDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(min, sec)
 }
 
 /**
@@ -593,58 +1062,6 @@ fun PlaylistCoverArt(
 }
 
 @Composable
-internal fun TrackSelectionList(
-    tracks: List<TrackEntity>,
-    selectedTrackIds: Set<Long>,
-    onToggleTrack: (Long) -> Unit
-) {
-    val colors = LocalMetroColors.current
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 240.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        items(items = tracks, key = { it.id }) { track ->
-            val isSelected = track.id in selectedTrackIds
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isSelected) colors.accent.copy(alpha = 0.18f) else colors.surfaceElevated)
-                    .clickable { onToggleTrack(track.id) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onBackgroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "selected",
-                        tint = colors.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun AlbumArtHeroBox(
     title: String,
     headerArtUri: String?,
@@ -683,5 +1100,236 @@ private fun AlbumArtHeroBox(
                 modifier = Modifier.size(56.dp)
             )
         }
+    }
+}
+
+/**
+ * WP8 Metro folder drill-down screen displaying the clean leaf folder name,
+ * track/duration summary, and 0dp sharp-cornered track rows.
+ */
+@Composable
+fun FolderDetailScreen(
+    folderName: String,
+    tracks: List<TrackEntity>,
+    animationsEnabled: Boolean,
+    onBack: () -> Unit,
+    onPlayAt: (Int) -> Unit,
+    onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit,
+    onPlayNext: (List<TrackEntity>) -> Unit = {},
+    onAddToQueue: (List<TrackEntity>) -> Unit = {},
+    onRemoveSafFolder: (() -> Unit)? = null,
+    miniPlayer: (@Composable () -> Unit)? = null
+) {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
+    val featherEnabled = effectiveAnimationsEnabled &&
+        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+
+    var contextMenuTrack by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val subtitle = remember(tracks) {
+        val countLabel = "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}"
+        if (tracks.isEmpty()) {
+            countLabel
+        } else {
+            val totalMs = tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
+            "$countLabel · ${formatDurationMs(totalMs)}"
+        }
+    }
+
+    val primaryActions = remember(tracks, onPlayAll, onShuffleAll) {
+        listOf(
+            MetroAppBarAction(
+                icon = Icons.Default.PlayArrow,
+                label = "play all",
+                onClick = { if (tracks.isNotEmpty()) onPlayAll() }
+            ),
+            MetroAppBarAction(
+                icon = Icons.Default.Shuffle,
+                label = "shuffle",
+                onClick = { if (tracks.isNotEmpty()) onShuffleAll() }
+            )
+        )
+    }
+
+    val secondaryActions = remember(onRemoveSafFolder) {
+        if (onRemoveSafFolder != null) {
+            listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Delete,
+                    label = "remove folder",
+                    onClick = onRemoveSafFolder
+                )
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    val registerBottomBar = LocalMetroBottomBarRegistrar.current
+    if (registerBottomBar != null) {
+        androidx.compose.runtime.LaunchedEffect(primaryActions, secondaryActions) {
+            registerBottomBar(
+                MetroBottomBarConfig(
+                    primaryActions = primaryActions,
+                    secondaryActions = secondaryActions
+                )
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .metroScreenBackground()
+            .statusBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp)
+        ) {
+            Text(
+                text = "FOLDERS",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp
+                ),
+                color = colors.onBackgroundMuted
+            )
+            Text(
+                text = folderName,
+                style = MaterialTheme.typography.displayMedium,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onBackgroundMuted
+            )
+        }
+
+        if (tracks.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "no tracks in this folder",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onBackgroundMuted
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(
+                    items = tracks,
+                    key = { _, t -> t.id },
+                    contentType = { _, _ -> "folder_track" }
+                ) { idx, track ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(idx, featherEnabled)
+                            .metroTilt(
+                                onLongClick = { contextMenuTrack = track },
+                                onClick = { onPlayAt(idx) }
+                            )
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(colors.surfaceElevated)
+                        ) {
+                            if (track.albumArtUri != null) {
+                                val thumbReq = remember(track.albumArtUri, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(track.albumArtUri)
+                                        .size(144)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = thumbReq,
+                                    contentDescription = track.album,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Album,
+                                    contentDescription = track.album,
+                                    tint = colors.onBackgroundMuted,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${track.artist} · ${track.format}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = formatDurationMs(track.durationMs),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        if (registerBottomBar == null) {
+            miniPlayer?.invoke()
+            MetroAppBar(
+                primaryActions = primaryActions,
+                secondaryActions = secondaryActions
+            )
+        }
+    }
+
+    contextMenuTrack?.let { target ->
+        MetroContextActionMenu(
+            title = target.title,
+            subtitle = "${target.artist} · ${target.album}",
+            options = listOf(
+                MetroMenuOption("play") {
+                    val idx = tracks.indexOfFirst { it.id == target.id }
+                    if (idx >= 0) onPlayAt(idx)
+                },
+                MetroMenuOption("play next") { onPlayNext(listOf(target)) },
+                MetroMenuOption("add to queue") { onAddToQueue(listOf(target)) }
+            ),
+            onDismiss = { contextMenuTrack = null }
+        )
     }
 }

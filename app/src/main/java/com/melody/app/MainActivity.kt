@@ -96,6 +96,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.melody.app.ui.screens.EqualizerDspScreen
+import com.melody.app.ui.screens.FolderDetailScreen
 import com.melody.app.ui.screens.HomeInstantSearchOverlay
 import com.melody.app.ui.screens.HomePanoramaScreen
 import com.melody.app.ui.screens.LibraryPivotScreen
@@ -115,6 +116,11 @@ sealed class MelodyRoute {
     data class Library(val tab: Int = 0, val openSearch: Boolean = false) : MelodyRoute()
     data class AlbumDetail(val albumName: String) : MelodyRoute()
     data class PlaylistDetail(val playlistId: Long) : MelodyRoute()
+    data class FolderDetail(
+        val folderPath: String,
+        val displayName: String,
+        val safTreeUri: String? = null
+    ) : MelodyRoute()
     data object Favourites : MelodyRoute()
     data object MostPlayed : MelodyRoute()
     data object History : MelodyRoute()
@@ -135,6 +141,7 @@ private fun MelodyRoute.allowsMiniPlayer(homePage: Int): Boolean = when (this) {
     is MelodyRoute.Library,
     is MelodyRoute.AlbumDetail,
     is MelodyRoute.PlaylistDetail,
+    is MelodyRoute.FolderDetail,
     is MelodyRoute.Favourites,
     is MelodyRoute.MostPlayed,
     is MelodyRoute.History -> true
@@ -781,12 +788,20 @@ class MainActivity : ComponentActivity() {
                                             onOpenAlbum = { album -> navigateTo(MelodyRoute.AlbumDetail(album.album)) },
                                             onOpenAlbumByName = { albumName -> navigateTo(MelodyRoute.AlbumDetail(albumName)) },
                                             onOpenPlaylist = { playlist -> navigateTo(MelodyRoute.PlaylistDetail(playlist.id)) },
+                                            onOpenFolder = { folderPath, displayName, safTreeUri ->
+                                                navigateTo(MelodyRoute.FolderDetail(folderPath, displayName, safTreeUri))
+                                            },
                                             onPickSafFolder = onPickSafFolder,
+                                            onRemoveSafFolder = vm::removeSafFolder,
                                             onRescanLibrary = vm::rescanLibrary,
                                             onOpenQueue = onOpenQueue,
                                             onOpenEqualizer = onOpenEqualizer,
                                             onOpenSettings = onOpenSettings,
-                                            onCreatePlaylist = vm::createPlaylist,
+                                            onCreatePlaylist = { name, ids ->
+                                                vm.createPlaylist(name, ids) { newId ->
+                                                    if (ids.isEmpty()) navigateTo(MelodyRoute.PlaylistDetail(newId))
+                                                }
+                                            },
                                             onDeletePlaylist = vm::deletePlaylist,
                                             playlistTracksFlow = vm::playlistTracks,
                                             onAddTracksToPlaylist = vm::addTracksToPlaylist,
@@ -816,6 +831,9 @@ class MainActivity : ComponentActivity() {
                                                 onShuffleAll = { onPlayAndOpen(playlistTracks.shuffled(), 0) },
                                                 onAddTracks = { ids -> vm.addTracksToPlaylist(playlist.id, ids) },
                                                 onRemoveTrack = { track -> vm.removeTrackFromPlaylist(playlist.id, track.id) },
+                                                onRemoveTracks = { ids -> vm.removeTracksFromPlaylist(playlist.id, ids) },
+                                                onPlayNext = vm::playNext,
+                                                onAddToQueue = vm::addToQueue,
                                                 onChangeArt = {
                                                     pendingPlaylistArtTargetId = playlist.id
                                                     playlistArtLauncher.launch("image/*")
@@ -859,6 +877,37 @@ class MainActivity : ComponentActivity() {
                                             onPlayAt = { idx -> onPlayAndOpen(albumTracks, idx) },
                                             onPlayAll = { onPlayAndOpen(albumTracks, 0) },
                                             onShuffleAll = { onPlayAndOpen(albumTracks.shuffled(), 0) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.FolderDetail -> {
+                                        val allTracks by vm.allTracks.collectAsState()
+                                        val folderTracks = remember(allTracks, screen.folderPath) {
+                                            allTracks
+                                                .filter { it.folderPath == screen.folderPath }
+                                                .sortedWith(
+                                                    compareBy<com.melody.app.data.db.TrackEntity> { it.album.lowercase() }
+                                                        .thenBy { it.trackNumber }
+                                                        .thenBy { it.title.lowercase() }
+                                                )
+                                        }
+                                        FolderDetailScreen(
+                                            folderName = screen.displayName,
+                                            tracks = folderTracks,
+                                            animationsEnabled = animationsEnabled,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(folderTracks, idx) },
+                                            onPlayAll = { onPlayAndOpen(folderTracks, 0) },
+                                            onShuffleAll = { onPlayAndOpen(folderTracks.shuffled(), 0) },
+                                            onPlayNext = vm::playNext,
+                                            onAddToQueue = vm::addToQueue,
+                                            onRemoveSafFolder = screen.safTreeUri?.let { uri ->
+                                                {
+                                                    vm.removeSafFolder(uri)
+                                                    navigateBack()
+                                                }
+                                            },
+                                            miniPlayer = miniPlayerSlot
                                         )
                                     }
 
