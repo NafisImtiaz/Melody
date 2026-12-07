@@ -14,6 +14,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.nio.charset.Charset
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -160,24 +163,40 @@ class MediaScanner @Inject constructor(
                     if (lrcFile.exists()) lrcFile.absolutePath else null
                 } else null
 
-                val audioProps = probeAudioFormat(uri)
+                val dsfMeta = when (ext) {
+                    "DSF" -> probeDsfMetadata(uri)
+                    "DFF" -> probeDffMetadata(uri)
+                    else -> null
+                }
+                val audioProps = if (dsfMeta != null) {
+                    ProbedAudio(
+                        sampleRateHz = dsfMeta.sampleRateHz,
+                        bitDepth = 1,
+                        bitrateKbps = dsfMeta.bitrateKbps,
+                        durationMs = dsfMeta.durationMs
+                    )
+                } else {
+                    probeAudioFormat(uri)
+                }
 
                 tracks.add(
                     TrackEntity(
                         uri = uri.toString(),
-                        title = cursor.getString(titleCol) ?: "Unknown Title",
-                        artist = cursor.getString(artistCol) ?: "Unknown Artist",
-                        albumArtist = cursor.getString(artistCol) ?: "Unknown Artist",
-                        album = cursor.getString(albumCol) ?: "Unknown Album",
-                        genre = resolvedGenre,
-                        year = cursor.getInt(yearCol),
-                        trackNumber = trackNum,
-                        discNumber = disc,
-                        durationMs = cursor.getLong(durCol),
+                        title = dsfMeta?.title?.takeIf { it.isNotBlank() } ?: cursor.getString(titleCol) ?: "Unknown Title",
+                        artist = dsfMeta?.artist?.takeIf { it.isNotBlank() } ?: cursor.getString(artistCol) ?: "Unknown Artist",
+                        albumArtist = dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                            ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
+                            ?: cursor.getString(artistCol) ?: "Unknown Artist",
+                        album = dsfMeta?.album?.takeIf { it.isNotBlank() } ?: cursor.getString(albumCol) ?: "Unknown Album",
+                        genre = dsfMeta?.genre?.takeIf { it.isNotBlank() } ?: resolvedGenre,
+                        year = dsfMeta?.year?.takeIf { it > 0 } ?: cursor.getInt(yearCol),
+                        trackNumber = dsfMeta?.trackNumber?.takeIf { it > 0 } ?: trackNum,
+                        discNumber = dsfMeta?.discNumber?.takeIf { it > 0 } ?: disc,
+                        durationMs = cursor.getLong(durCol).takeIf { it > 0L } ?: audioProps.durationMs,
                         sampleRateHz = audioProps.sampleRateHz,
                         bitDepth = audioProps.bitDepth,
                         bitrateKbps = audioProps.bitrateKbps,
-                        format = ext,
+                        format = dsfMeta?.formatLabel ?: ext,
                         folderPath = File(path).parent ?: "/",
                         albumArtUri = artUri,
                         lrcPath = lrcCandidate,
@@ -210,23 +229,40 @@ class MediaScanner @Inject constructor(
                 val name = file.name ?: return@forEach
                 val ext = name.substringAfterLast('.', "").lowercase()
                 if (ext in audioExtensions) {
-                    val props = probeAudioFormat(file.uri)
+                    val dsfMeta = when (ext) {
+                        "dsf" -> probeDsfMetadata(file.uri)
+                        "dff" -> probeDffMetadata(file.uri)
+                        else -> null
+                    }
+                    val props = if (dsfMeta != null) {
+                        ProbedAudio(
+                            sampleRateHz = dsfMeta.sampleRateHz,
+                            bitDepth = 1,
+                            bitrateKbps = dsfMeta.bitrateKbps,
+                            durationMs = dsfMeta.durationMs
+                        )
+                    } else {
+                        probeAudioFormat(file.uri)
+                    }
                     out.add(
                         TrackEntity(
                             uri = file.uri.toString(),
-                            title = name.substringBeforeLast('.'),
-                            artist = "Unknown Artist",
-                            albumArtist = "Unknown Artist",
-                            album = dir.name ?: "Folder",
-                            genre = extractGenreRetriever(file.uri).ifBlank { "Unknown Genre" },
-                            year = 0,
-                            trackNumber = 0,
-                            discNumber = 1,
+                            title = dsfMeta?.title?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.'),
+                            artist = dsfMeta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
+                            albumArtist = dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                                ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
+                                ?: "Unknown Artist",
+                            album = dsfMeta?.album?.takeIf { it.isNotBlank() } ?: dir.name ?: "Folder",
+                            genre = dsfMeta?.genre?.takeIf { it.isNotBlank() }
+                                ?: extractGenreRetriever(file.uri).ifBlank { "Unknown Genre" },
+                            year = dsfMeta?.year ?: 0,
+                            trackNumber = dsfMeta?.trackNumber ?: 0,
+                            discNumber = dsfMeta?.discNumber ?: 1,
                             durationMs = props.durationMs,
                             sampleRateHz = props.sampleRateHz,
                             bitDepth = props.bitDepth,
                             bitrateKbps = props.bitrateKbps,
-                            format = ext.uppercase(),
+                            format = dsfMeta?.formatLabel ?: ext.uppercase(),
                             folderPath = folderPath,
                             albumArtUri = folderArt
                         )
@@ -277,5 +313,283 @@ class MediaScanner @Inject constructor(
         } finally {
             extractor.release()
         }
+    }
+
+    private data class DsfProbedMetadata(
+        val sampleRateHz: Int,
+        val bitrateKbps: Int,
+        val durationMs: Long,
+        val formatLabel: String,
+        val metadataOffset: Long = 0L,
+        val title: String? = null,
+        val artist: String? = null,
+        val albumArtist: String? = null,
+        val album: String? = null,
+        val genre: String? = null,
+        val trackNumber: Int = 0,
+        val discNumber: Int = 1,
+        val year: Int = 0
+    )
+
+    private fun probeDffMetadata(uri: Uri): DsfProbedMetadata? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val frm8 = ByteArray(16)
+                if (!readExact(stream, frm8, 16)) return null
+                if (frm8[0] != 'F'.code.toByte() || frm8[1] != 'R'.code.toByte() ||
+                    frm8[2] != 'M'.code.toByte() || frm8[3] != '8'.code.toByte() ||
+                    frm8[12] != 'D'.code.toByte() || frm8[13] != 'S'.code.toByte() ||
+                    frm8[14] != 'D'.code.toByte() || frm8[15] != ' '.code.toByte()
+                ) return null
+
+                var sampleRate = 0
+                var channels = 0
+                var dataBytes = 0L
+                val chunkHeader = ByteArray(12)
+                while (readExact(stream, chunkHeader, 12)) {
+                    val tag = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+                    val size = beLong(chunkHeader, 4)
+                    if (size < 0L) break
+                    when (tag) {
+                        "PROP" -> {
+                            val propLen = size.toInt().coerceAtLeast(0).coerceAtMost(64 * 1024)
+                            val prop = ByteArray(propLen)
+                            if (!readExact(stream, prop, propLen)) break
+                            if (propLen >= 4 && prop[0] == 'S'.code.toByte() && prop[1] == 'N'.code.toByte() &&
+                                prop[2] == 'D'.code.toByte() && prop[3] == ' '.code.toByte()
+                            ) {
+                                var p = 4
+                                while (p + 12 <= prop.size) {
+                                    val subTag = String(prop, p, 4, Charsets.US_ASCII)
+                                    val subSize = beLong(prop, p + 4).toInt().coerceAtLeast(0)
+                                    val body = p + 12
+                                    if (body + subSize > prop.size) break
+                                    if (subTag == "FS  " && subSize >= 4) {
+                                        sampleRate = beInt(prop, body)
+                                    } else if (subTag == "CHNL" && subSize >= 2) {
+                                        channels = ((prop[body].toInt() and 0xFF) shl 8) or (prop[body + 1].toInt() and 0xFF)
+                                    }
+                                    p = body + if ((subSize and 1) != 0) subSize + 1 else subSize
+                                }
+                            }
+                            if ((size and 1L) != 0L) stream.skip(1L)
+                        }
+                        "DSD " -> {
+                            dataBytes = size
+                            break
+                        }
+                        else -> {
+                            val skipCount = if ((size and 1L) != 0L) size + 1L else size
+                            var rem = skipCount
+                            while (rem > 0L) {
+                                val skipped = stream.skip(rem)
+                                if (skipped <= 0L) break
+                                rem -= skipped
+                            }
+                        }
+                    }
+                }
+                if (sampleRate <= 0 || channels <= 0) return null
+                val samplesPerCh = (dataBytes / channels.toLong()) * 8L
+                val durationMs = (samplesPerCh * 1000L) / sampleRate.toLong()
+                val bitrateKbps = ((sampleRate.toLong() * channels.toLong()) / 1000L).toInt()
+                val formatLabel = when (sampleRate) {
+                    2_822_400 -> "DSD64"
+                    5_644_800 -> "DSD128"
+                    11_289_600 -> "DSD256"
+                    22_579_200 -> "DSD512"
+                    else -> "DFF"
+                }
+                DsfProbedMetadata(
+                    sampleRateHz = sampleRate,
+                    bitrateKbps = bitrateKbps,
+                    durationMs = durationMs,
+                    formatLabel = formatLabel
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun beInt(buf: ByteArray, offset: Int): Int =
+        ((buf[offset].toInt() and 0xFF) shl 24) or
+            ((buf[offset + 1].toInt() and 0xFF) shl 16) or
+            ((buf[offset + 2].toInt() and 0xFF) shl 8) or
+            (buf[offset + 3].toInt() and 0xFF)
+
+    private fun beLong(buf: ByteArray, offset: Int): Long {
+        var value = 0L
+        for (i in 0 until 8) {
+            value = (value shl 8) or (buf[offset + i].toLong() and 0xFFL)
+        }
+        return value
+    }
+
+    private fun probeDsfMetadata(uri: Uri): DsfProbedMetadata? {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { fis ->
+                    val header = ByteArray(92)
+                    if (!readExact(fis, header, 92)) return null
+                    val parsed = parseDsfHeader(header) ?: return null
+                    if (parsed.metadataOffset > 92L) {
+                        runCatching {
+                            fis.channel.position(parsed.metadataOffset)
+                            parseTrailingId3v2(fis, parsed)
+                        }.getOrNull() ?: parsed
+                    } else {
+                        parsed
+                    }
+                }
+            } ?: context.contentResolver.openInputStream(uri)?.use { stream ->
+                val header = ByteArray(92)
+                if (!readExact(stream, header, 92)) return null
+                parseDsfHeader(header)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseDsfHeader(header: ByteArray): DsfProbedMetadata? {
+        if (header[0] != 'D'.code.toByte() || header[1] != 'S'.code.toByte() ||
+            header[2] != 'D'.code.toByte() || header[3] != ' '.code.toByte()
+        ) return null
+        if (header[28] != 'f'.code.toByte() || header[29] != 'm'.code.toByte() ||
+            header[30] != 't'.code.toByte() || header[31] != ' '.code.toByte()
+        ) return null
+
+        val channels = leInt(header, 52).coerceAtLeast(1)
+        val sampleRate = leInt(header, 56)
+        if (sampleRate <= 0) return null
+        val metadataOffset = leLong(header, 20).coerceAtLeast(0L)
+        val sampleCountPerCh = leLong(header, 64).coerceAtLeast(0L)
+        val durationMs = (sampleCountPerCh * 1000L) / sampleRate.toLong()
+        val bitrateKbps = ((sampleRate.toLong() * channels.toLong()) / 1000L).toInt()
+        val formatLabel = when (sampleRate) {
+            2_822_400 -> "DSD64"
+            5_644_800 -> "DSD128"
+            11_289_600 -> "DSD256"
+            22_579_200 -> "DSD512"
+            else -> "DSF"
+        }
+        return DsfProbedMetadata(
+            sampleRateHz = sampleRate,
+            bitrateKbps = bitrateKbps,
+            durationMs = durationMs,
+            formatLabel = formatLabel,
+            metadataOffset = metadataOffset
+        )
+    }
+
+    private fun parseTrailingId3v2(stream: InputStream, base: DsfProbedMetadata): DsfProbedMetadata {
+        val tagHeader = ByteArray(10)
+        if (!readExact(stream, tagHeader, 10)) return base
+        if (tagHeader[0] != 'I'.code.toByte() || tagHeader[1] != 'D'.code.toByte() || tagHeader[2] != '3'.code.toByte()) {
+            return base
+        }
+        val majorVersion = tagHeader[3].toInt() and 0xFF
+        if (majorVersion !in 3..4) return base
+
+        val tagSize = ((tagHeader[6].toInt() and 0x7F) shl 21) or
+            ((tagHeader[7].toInt() and 0x7F) shl 14) or
+            ((tagHeader[8].toInt() and 0x7F) shl 7) or
+            (tagHeader[9].toInt() and 0x7F)
+        if (tagSize <= 0 || tagSize > 512 * 1024) return base
+
+        val payload = ByteArray(tagSize)
+        if (!readExact(stream, payload, tagSize)) return base
+
+        var title = base.title
+        var artist = base.artist
+        var albumArtist = base.albumArtist
+        var album = base.album
+        var genre = base.genre
+        var trackNumber = base.trackNumber
+        var discNumber = base.discNumber
+        var year = base.year
+
+        var pos = 0
+        while (pos + 10 <= payload.size) {
+            if (payload[pos] == 0.toByte()) break
+            val frameId = String(payload, pos, 4, Charsets.ISO_8859_1)
+            val frameSize = if (majorVersion == 4) {
+                ((payload[pos + 4].toInt() and 0x7F) shl 21) or
+                    ((payload[pos + 5].toInt() and 0x7F) shl 14) or
+                    ((payload[pos + 6].toInt() and 0x7F) shl 7) or
+                    (payload[pos + 7].toInt() and 0x7F)
+            } else {
+                ((payload[pos + 4].toInt() and 0xFF) shl 24) or
+                    ((payload[pos + 5].toInt() and 0xFF) shl 16) or
+                    ((payload[pos + 6].toInt() and 0xFF) shl 8) or
+                    (payload[pos + 7].toInt() and 0xFF)
+            }
+            pos += 10
+            if (frameSize <= 0 || pos + frameSize > payload.size) break
+
+            if (frameId.startsWith("T") && frameId != "TXXX") {
+                val text = decodeId3Text(payload, pos, frameSize)
+                when (frameId) {
+                    "TIT2" -> title = text
+                    "TPE1" -> artist = text
+                    "TPE2" -> albumArtist = text
+                    "TALB" -> album = text
+                    "TCON" -> genre = text
+                    "TRCK" -> trackNumber = text.substringBefore('/').toIntOrNull() ?: trackNumber
+                    "TPOS" -> discNumber = text.substringBefore('/').toIntOrNull() ?: discNumber
+                    "TYER", "TDRC" -> year = text.take(4).toIntOrNull() ?: year
+                }
+            }
+            pos += frameSize
+        }
+
+        return base.copy(
+            title = title,
+            artist = artist,
+            albumArtist = albumArtist,
+            album = album,
+            genre = genre,
+            trackNumber = trackNumber,
+            discNumber = discNumber,
+            year = year
+        )
+    }
+
+    private fun decodeId3Text(data: ByteArray, offset: Int, length: Int): String {
+        if (length <= 1) return ""
+        val encoding = data[offset].toInt() and 0xFF
+        val charset: Charset = when (encoding) {
+            1 -> Charsets.UTF_16
+            2 -> Charsets.UTF_16BE
+            3 -> Charsets.UTF_8
+            else -> Charsets.ISO_8859_1
+        }
+        return String(data, offset + 1, length - 1, charset)
+            .trim('\u0000', ' ')
+    }
+
+    private fun readExact(stream: InputStream, buffer: ByteArray, count: Int): Boolean {
+        var total = 0
+        while (total < count) {
+            val read = stream.read(buffer, total, count - total)
+            if (read <= 0) return false
+            total += read
+        }
+        return true
+    }
+
+    private fun leInt(buf: ByteArray, offset: Int): Int =
+        (buf[offset].toInt() and 0xFF) or
+            ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+            ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+            ((buf[offset + 3].toInt() and 0xFF) shl 24)
+
+    private fun leLong(buf: ByteArray, offset: Int): Long {
+        var value = 0L
+        for (i in 0 until 8) {
+            value = value or ((buf[offset + i].toLong() and 0xFFL) shl (i * 8))
+        }
+        return value
     }
 }

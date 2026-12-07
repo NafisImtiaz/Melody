@@ -32,17 +32,18 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -579,7 +580,7 @@ fun NowPlayingScreen(
             }
         }
 
-        val primaryActions = remember(sleepSec, showLyrics) {
+        val primaryActions = remember(sleepSec, showLyrics, onOpenQueue) {
             listOf(
                 MetroAppBarAction(
                     icon = MetroIcons.Lyrics,
@@ -588,24 +589,24 @@ fun NowPlayingScreen(
                     onClick = { showLyrics = !showLyrics }
                 ),
                 MetroAppBarAction(
-                    icon = MetroIcons.SleepTimer,
+                    icon = Icons.Default.Timer,
                     label = "sleep timer",
                     active = sleepSec > 0,
                     onClick = { showSleepDialog = true }
                 ),
                 MetroAppBarAction(
-                    icon = MetroIcons.TrackInfo,
-                    label = "track info",
-                    onClick = { showMetadataDialog = true }
+                    icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                    label = "queue",
+                    onClick = onOpenQueue
                 )
             )
         }
-        val secondaryActions = remember(onOpenQueue, onOpenEqualizer) {
+        val secondaryActions = remember(onOpenEqualizer) {
             listOf(
                 MetroAppBarAction(
-                    icon = Icons.Default.QueueMusic,
-                    label = "queue",
-                    onClick = onOpenQueue
+                    icon = MetroIcons.TrackInfo,
+                    label = "track info",
+                    onClick = { showMetadataDialog = true }
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.Equalizer,

@@ -5,7 +5,9 @@ import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioMixerAttributes
 import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +28,8 @@ data class ActiveOutputDevice(
     val isWiredHeadset: Boolean = false,
     val supportedSampleRates: List<Int> = listOf(44100, 48000),
     val maxChannelCount: Int = 2,
-    val bitPerfectCapable: Boolean = false
+    val bitPerfectCapable: Boolean = false,
+    val dopSupportedPcmRates: Set<Int> = emptySet()
 )
 
 /**
@@ -40,6 +43,8 @@ class UsbDacManager @Inject constructor(
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var activeUsbDeviceInfo: AudioDeviceInfo? = null
 
     private val _outputDevice = MutableStateFlow(ActiveOutputDevice())
     val outputDevice: StateFlow<ActiveOutputDevice> = _outputDevice.asStateFlow()
@@ -65,13 +70,55 @@ class UsbDacManager @Inject constructor(
         }
     }
 
+    private val mixerAudioAttributes = android.media.AudioAttributes.Builder()
+        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
+    fun configureBitPerfectDopMixer(dopPcmSampleRateHz: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        val usb = activeUsbDeviceInfo ?: return false
+        return runCatching {
+            val match = audioManager.getSupportedMixerAttributes(usb).firstOrNull { attrs ->
+                attrs.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                    attrs.format.sampleRate == dopPcmSampleRateHz &&
+                    (attrs.format.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+                        attrs.format.encoding == AudioFormat.ENCODING_PCM_32BIT)
+            } ?: return false
+            audioManager.setPreferredMixerAttributes(mixerAudioAttributes, usb, match)
+        }.getOrDefault(false)
+    }
+
+    fun clearPreferredDopMixer() {
+        if (Build.VERSION.SDK_INT < 34) return
+        val usb = activeUsbDeviceInfo ?: return
+        runCatching {
+            audioManager.clearPreferredMixerAttributes(mixerAudioAttributes, usb)
+        }
+    }
+
     private fun queryActiveOutput(): ActiveOutputDevice {
         val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         val usbAudio = devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }
+        activeUsbDeviceInfo = usbAudio
         if (usbAudio != null) {
             val rates = usbAudio.sampleRates.toList().sorted().ifEmpty { listOf(44100, 48000, 96000, 192000) }
+            val dopRates = if (Build.VERSION.SDK_INT >= 34) {
+                runCatching {
+                    audioManager.getSupportedMixerAttributes(usbAudio)
+                        .filter { attrs ->
+                            attrs.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                                (attrs.format.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+                                    attrs.format.encoding == AudioFormat.ENCODING_PCM_32BIT)
+                        }
+                        .map { it.format.sampleRate }
+                        .toSet()
+                }.getOrDefault(emptySet())
+            } else {
+                emptySet()
+            }
             val usbProductName = usbManager.deviceList.values.firstOrNull { dev ->
                 (0 until dev.interfaceCount).any { idx ->
                     dev.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
@@ -84,7 +131,8 @@ class UsbDacManager @Inject constructor(
                 isUsbDac = true,
                 supportedSampleRates = rates,
                 maxChannelCount = usbAudio.channelCounts.maxOrNull() ?: 2,
-                bitPerfectCapable = true
+                bitPerfectCapable = true,
+                dopSupportedPcmRates = dopRates
             )
         }
 

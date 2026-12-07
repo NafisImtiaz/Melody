@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -45,15 +46,45 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 enum class MetroAccent(val label: String, val color: Color) {
-    COBALT("Cobalt", Color(0xFF0050EF)),
-    CYAN("Cyan", Color(0xFF1BA1E2)),
-    EMERALD("Emerald", Color(0xFF008A00)),
-    CRIMSON("Crimson", Color(0xFFA20025)),
-    AMBER("Amber", Color(0xFFF0A30A)),
-    VIOLET("Violet", Color(0xFFAA00FF)),
-    TEAL("Teal", Color(0xFF00ABA9)),
-    MAGENTA("Magenta", Color(0xFFD80073))
+    LIME("lime", Color(0xFFA4C400)),
+    GREEN("green", Color(0xFF60A917)),
+    EMERALD("emerald", Color(0xFF008A00)),
+    TEAL("teal", Color(0xFF00ABA9)),
+    CYAN("cyan", Color(0xFF1BA1E2)),
+    COBALT("cobalt", Color(0xFF0050EF)),
+    INDIGO("indigo", Color(0xFF6A00FF)),
+    VIOLET("violet", Color(0xFFAA00FF)),
+    PINK("pink", Color(0xFFF472D0)),
+    MAGENTA("magenta", Color(0xFFD80073)),
+    CRIMSON("crimson", Color(0xFFA20025)),
+    RED("red", Color(0xFFE51400)),
+    ORANGE("orange", Color(0xFFFA6800)),
+    AMBER("amber", Color(0xFFF0A30A)),
+    YELLOW("yellow", Color(0xFFE3C800)),
+    BROWN("brown", Color(0xFF825A2C)),
+    OLIVE("olive", Color(0xFF6D8764)),
+    STEEL("steel", Color(0xFF647687)),
+    MAUVE("mauve", Color(0xFF76608A)),
+    TAUPE("taupe", Color(0xFF87794E))
 }
+
+fun normalizeHexColor(raw: String): String? {
+    val clean = raw.trim().removePrefix("#")
+    if (clean.length != 6) return null
+    if (!clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+    return "#${clean.uppercase()}"
+}
+
+fun parseHexColor(hex: String?): Color? {
+    val normalized = hex?.let { normalizeHexColor(it) } ?: return null
+    val rgb = normalized.substring(1).toLongOrNull(16) ?: return null
+    return Color(0xFF000000L or rgb)
+}
+
+fun Color.toHexString(): String = String.format("#%06X", toArgb() and 0xFFFFFF)
+
+fun contrastOnColor(color: Color): Color =
+    if (color.luminance() > 0.52f) Color.Black else Color.White
 
 enum class MetroThemeMode(val label: String) {
     LIGHT("Light"),
@@ -284,6 +315,7 @@ val MetroPivotTabStyle = TextStyle(
 fun MetroTheme(
     themeMode: MetroThemeMode = MetroThemeMode.SYSTEM,
     accent: MetroAccent = MetroAccent.CYAN,
+    customAccentHex: String? = null,
     amoledPureBlack: Boolean = true,
     albumDominantColor: Color? = null,
     albumGradientEnabled: Boolean = true,
@@ -300,12 +332,16 @@ fun MetroTheme(
         MetroThemeMode.LIGHT -> false
         MetroThemeMode.SYSTEM -> systemDark
     }
+    val targetAccent = remember(accent, customAccentHex) {
+        parseHexColor(customAccentHex) ?: accent.color
+    }
     val accentDurationMs = effectiveMotionConfig.scaleDuration(300)
     val animatedAccent by animateColorAsState(
-        targetValue = accent.color,
+        targetValue = targetAccent,
         animationSpec = if (accentDurationMs <= 0) snap() else tween(accentDurationMs),
         label = "metroAccent"
     )
+    val onAccent = remember(animatedAccent) { contrastOnColor(animatedAccent) }
     val bg = when {
         !isDark -> Color.White
         amoledPureBlack -> Color.Black
@@ -343,14 +379,14 @@ fun MetroTheme(
         label = "albumMidTint"
     )
 
-    val metroColors = remember(isDark, bg, animatedAccent, topTintColor, midTintColor, effectiveAlbumGradientEnabled) {
+    val metroColors = remember(isDark, bg, animatedAccent, onAccent, topTintColor, midTintColor, effectiveAlbumGradientEnabled) {
         MetroColors(
             background = bg,
             surface = if (isDark) Color(0xFF101010) else Color(0xFFF3F3F3),
             surfaceElevated = if (isDark) Color(0xFF1A1A1A) else Color(0xFFE6E6E6),
             onBackground = if (isDark) Color.White else Color(0xFF111111),
             onBackgroundMuted = if (isDark) Color(0xA6FFFFFF) else Color(0xA6111111),
-            onAccent = Color.White,
+            onAccent = onAccent,
             onScrim = Color.White,
             accent = animatedAccent,
             border = if (isDark) Color(0x33FFFFFF) else Color(0x33111111),
@@ -372,13 +408,13 @@ fun MetroTheme(
         )
     }
 
-    val m3Scheme = remember(isDark, bg, animatedAccent, metroColors.surface) {
+    val m3Scheme = remember(isDark, bg, animatedAccent, onAccent, metroColors.surface) {
         if (isDark) {
             darkColorScheme(
                 primary = animatedAccent,
                 background = bg,
                 surface = metroColors.surface,
-                onPrimary = Color.White,
+                onPrimary = onAccent,
                 onBackground = Color.White,
                 onSurface = Color.White
             )
@@ -387,7 +423,7 @@ fun MetroTheme(
                 primary = animatedAccent,
                 background = bg,
                 surface = metroColors.surface,
-                onPrimary = Color.White,
+                onPrimary = onAccent,
                 onBackground = Color(0xFF111111),
                 onSurface = Color(0xFF111111)
             )

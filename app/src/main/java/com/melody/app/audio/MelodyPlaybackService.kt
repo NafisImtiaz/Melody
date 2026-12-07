@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
@@ -23,6 +24,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import dagger.hilt.android.AndroidEntryPoint
@@ -48,6 +53,9 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     @Inject
     lateinit var playbackSettingsManager: PlaybackSettingsManager
+
+    @Inject
+    lateinit var usbDacManager: UsbDacManager
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     private lateinit var player: ExoPlayer
@@ -163,7 +171,39 @@ class MelodyPlaybackService : MediaLibraryService() {
             }
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
+        val defaultExtractorsFactory = DefaultExtractorsFactory()
+        val qualityProvider = { currentSettings.dsdConversionQuality }
+        val targetRateProvider = { currentSettings.dsdTargetPcmRate }
+        val dopActivator: (Int) -> Boolean = { dopRate ->
+            usbDacManager.configureBitPerfectDopMixer(dopRate)
+        }
+        val onDopStateChanged: (Boolean) -> Unit = { active ->
+            dspProcessor.dopPassthroughActive = active
+            if (active) {
+                fadeInUntilMs = 0L
+                serviceScope.launch { player.volume = 1f }
+            } else {
+                usbDacManager.clearPreferredDopMixer()
+            }
+        }
+        val dsfExtractorsFactory = object : ExtractorsFactory {
+            private fun createDsdExtractors(): Array<Extractor> = arrayOf(
+                DsfExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged),
+                DffExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged)
+            )
+
+            override fun createExtractors(): Array<Extractor> =
+                createDsdExtractors() + defaultExtractorsFactory.createExtractors()
+
+            override fun createExtractors(
+                uri: Uri,
+                responseHeaders: MutableMap<String, MutableList<String>>
+            ): Array<Extractor> =
+                createDsdExtractors() + defaultExtractorsFactory.createExtractors(uri, responseHeaders)
+        }
+
         player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this, dsfExtractorsFactory))
             .setAudioAttributes(mediaAudioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -179,7 +219,9 @@ class MelodyPlaybackService : MediaLibraryService() {
                             if (!pausedByFocusLoss) player.play()
                         }
                     }
-                    val cfMs = if (!currentSettings.bitPerfectMode) currentSettings.crossfadeSec * 1000L else 0L
+                    val cfMs = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
+                        currentSettings.crossfadeSec * 1000L
+                    } else 0L
                     if (cfMs > 0L) {
                         fadeInUntilMs = System.currentTimeMillis() + cfMs
                         player.volume = 0f
@@ -294,7 +336,9 @@ class MelodyPlaybackService : MediaLibraryService() {
     private fun startCrossfadeLoop() {
         fadeJob = serviceScope.launch {
             while (true) {
-                val cfSec = if (!currentSettings.bitPerfectMode) currentSettings.crossfadeSec else 0
+                val cfSec = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
+                    currentSettings.crossfadeSec
+                } else 0
                 if (cfSec > 0 && player.isPlaying) {
                     val cfMs = cfSec * 1000L
                     val now = System.currentTimeMillis()

@@ -64,8 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.documentfile.provider.DocumentFile
@@ -82,6 +80,7 @@ import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
 import com.melody.app.ui.metro.MetroMiniPlayer
 import com.melody.app.ui.metro.MetroMotionConfig
+import com.melody.app.ui.metro.MetroOverlayHost
 import com.melody.app.ui.metro.MetroTheme
 import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
 import com.melody.app.ui.metro.TurnstileAppBarState
@@ -101,6 +100,7 @@ import com.melody.app.ui.screens.HomeInstantSearchOverlay
 import com.melody.app.ui.screens.HomePanoramaScreen
 import com.melody.app.ui.screens.LibraryPivotScreen
 import com.melody.app.ui.screens.LyricsScreen
+import com.melody.app.ui.screens.MetroQueueBottomSheet
 import com.melody.app.ui.screens.NowPlayingScreen
 import com.melody.app.ui.screens.PlaylistDetailScreen
 import com.melody.app.ui.screens.QueueScreen
@@ -236,6 +236,8 @@ class MainActivity : ComponentActivity() {
             val uiReady by vm.uiReady.collectAsState()
             val themeMode by vm.themeMode.collectAsState()
             val accent by vm.accent.collectAsState()
+            val customAccentHex by vm.customAccentHex.collectAsState()
+            val savedCustomAccents by vm.savedCustomAccents.collectAsState()
             val amoledPureBlack by vm.amoledPureBlack.collectAsState()
             val albumGradientEnabled by vm.albumGradientEnabled.collectAsState()
             val artistWatermarkEnabled by vm.artistWatermarkEnabled.collectAsState()
@@ -287,6 +289,8 @@ class MainActivity : ComponentActivity() {
             val gaplessPlayback by vm.gaplessPlayback.collectAsState()
             val crossfadeSec by vm.crossfadeSec.collectAsState()
             val audioFocusMode by vm.audioFocusMode.collectAsState()
+            val dsdConversionQuality by vm.dsdConversionQuality.collectAsState()
+            val dsdTargetPcmRate by vm.dsdTargetPcmRate.collectAsState()
             val resumeOnLaunch by vm.resumeOnLaunch.collectAsState()
             val pauseOnDisconnect by vm.pauseOnDisconnect.collectAsState()
             val autoPlayOnConnect by vm.autoPlayOnConnect.collectAsState()
@@ -517,6 +521,7 @@ class MainActivity : ComponentActivity() {
             MetroTheme(
                 themeMode = themeMode,
                 accent = accent,
+                customAccentHex = customAccentHex,
                 amoledPureBlack = amoledPureBlack,
                 albumDominantColor = albumDominantColor,
                 albumGradientEnabled = albumGradientEnabled,
@@ -536,7 +541,8 @@ class MainActivity : ComponentActivity() {
                 val onOpenMostPlayed = remember { { navigateTo(MelodyRoute.MostPlayed) } }
                 val onOpenHistory = remember { { navigateTo(MelodyRoute.History) } }
                 val onOpenEqualizer = remember { { navigateTo(MelodyRoute.Equalizer) } }
-                val onOpenQueue = remember { { navigateTo(MelodyRoute.Queue) } }
+                var showQueueSheet by remember { mutableStateOf(false) }
+                val onOpenQueue = remember { { showQueueSheet = true } }
                 val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
                 val onPlayAndOpen = remember(vm) {
                     { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
@@ -553,6 +559,7 @@ class MainActivity : ComponentActivity() {
                         positionMsFlow = vm.positionMs,
                         showAudioQualityBadge = showAudioQualityBadge,
                         swipeToSkipEnabled = swipeMiniPlayerToSkip,
+                        controlStyle = nowPlayingControlStyle,
                         onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
                         onTogglePlayPause = vm::togglePlayPause,
                         onPrevious = vm::skipPrevious,
@@ -626,6 +633,34 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val activeRelease = updateState.release
+                    MetroOverlayHost(
+                        updateWindowVisible = updateState.showOverlay && activeRelease != null,
+                        onDismissUpdateWindow = vm::onCancelUpdate,
+                        updateWindowContent = { dismissWithAction ->
+                            val release = activeRelease ?: return@MetroOverlayHost
+                            MetroUpdateWindowCard(
+                                release = release,
+                                updateState = updateState,
+                                animationsEnabled = animationsEnabled,
+                                onCancel = { dismissWithAction(vm::onCancelUpdate) },
+                                onIgnoreVersion = { dismissWithAction(vm::onIgnoreUpdateVersion) },
+                                onPrimaryAction = {
+                                    val readyPath = updateState.downloadedApkPath
+                                    if (readyPath != null && File(readyPath).exists()) {
+                                        attemptApkInstall(readyPath)
+                                    } else if (release.apkDownloadUrl.isNullOrBlank()) {
+                                        AppUpdateManager.openReleasePage(this@MainActivity, release.htmlUrl)
+                                            .onFailure {
+                                                vm.setUpdateErrorMessage("unable to open release page")
+                                            }
+                                    } else {
+                                        vm.onDownloadUpdate()
+                                    }
+                                }
+                            )
+                        }
+                    ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
@@ -682,6 +717,7 @@ class MainActivity : ComponentActivity() {
                                             playlists = playlists,
                                             animationsEnabled = animationsEnabled,
                                             artistWatermarkEnabled = artistWatermarkEnabled,
+                                            nowPlayingControlStyle = nowPlayingControlStyle,
                                             sleepTimerRemainingSec = sleepTimerRemainingSec,
                                             onOpenNowPlaying = onOpenNowPlaying,
                                             onOpenLibraryTab = onOpenLibraryTab,
@@ -1052,6 +1088,8 @@ class MainActivity : ComponentActivity() {
                                         SettingsScreen(
                                             themeMode = themeMode,
                                             accent = accent,
+                                            customAccentHex = customAccentHex,
+                                            savedCustomAccents = savedCustomAccents,
                                             amoledPureBlack = amoledPureBlack,
                                             albumGradientEnabled = albumGradientEnabled,
                                             artistWatermarkEnabled = artistWatermarkEnabled,
@@ -1068,6 +1106,8 @@ class MainActivity : ComponentActivity() {
                                             gaplessPlayback = gaplessPlayback,
                                             crossfadeSec = crossfadeSec,
                                             audioFocusMode = audioFocusMode,
+                                            dsdConversionQuality = dsdConversionQuality,
+                                            dsdTargetPcmRate = dsdTargetPcmRate,
                                             resumeOnLaunch = resumeOnLaunch,
                                             pauseOnDisconnect = pauseOnDisconnect,
                                             autoPlayOnConnect = autoPlayOnConnect,
@@ -1086,7 +1126,10 @@ class MainActivity : ComponentActivity() {
                                             updateAboutStatusMessage = updateState.aboutStatusMessage,
                                             onBack = ::navigateBack,
                                             onSetThemeMode = vm::setThemeMode,
-                                            onSetAccent = vm::setAccent,
+                                            onSetAccent = vm::selectPresetAccent,
+                                            onAddCustomAccent = vm::addCustomAccent,
+                                            onSelectCustomAccent = vm::selectCustomAccent,
+                                            onRemoveCustomAccent = vm::removeCustomAccent,
                                             onSetAmoledPureBlack = vm::setAmoledPureBlack,
                                             onSetAlbumGradientEnabled = vm::setAlbumGradientEnabled,
                                             onSetArtistWatermarkEnabled = vm::setArtistWatermarkEnabled,
@@ -1104,6 +1147,8 @@ class MainActivity : ComponentActivity() {
                                             onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
                                             onSetCrossfadeSec = vm::setCrossfadeSec,
                                             onSetAudioFocusMode = vm::setAudioFocusMode,
+                                            onSetDsdConversionQuality = vm::setDsdConversionQuality,
+                                            onSetDsdTargetPcmRate = vm::setDsdTargetPcmRate,
                                             onSetResumeOnLaunch = vm::setResumeOnLaunch,
                                             onSetPauseOnDisconnect = vm::setPauseOnDisconnect,
                                             onSetAutoPlayOnConnect = vm::setAutoPlayOnConnect,
@@ -1194,29 +1239,22 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        val activeRelease = updateState.release
-                        if (updateState.showOverlay && activeRelease != null) {
-                            MetroUpdateOverlayDialog(
-                                release = activeRelease,
-                                updateState = updateState,
-                                animationsEnabled = animationsEnabled,
-                                onCancel = vm::onCancelUpdate,
-                                onIgnoreVersion = vm::onIgnoreUpdateVersion,
-                                onPrimaryAction = {
-                                    val readyPath = updateState.downloadedApkPath
-                                    if (readyPath != null && File(readyPath).exists()) {
-                                        attemptApkInstall(readyPath)
-                                    } else if (activeRelease.apkDownloadUrl.isNullOrBlank()) {
-                                        AppUpdateManager.openReleasePage(this@MainActivity, activeRelease.htmlUrl)
-                                            .onFailure {
-                                                vm.setUpdateErrorMessage("unable to open release page")
-                                            }
-                                    } else {
-                                        vm.onDownloadUpdate()
-                                    }
-                                }
+                        if (showQueueSheet) {
+                            val playback by vm.playback.collectAsState()
+                            MetroQueueBottomSheet(
+                                queue = playback.queue,
+                                currentIndex = playback.currentIndex,
+                                onDismiss = { showQueueSheet = false },
+                                onPlayAt = { idx -> vm.playTracks(playback.queue, idx) },
+                                onRemoveAt = vm::removeFromQueue,
+                                onMoveItem = vm::moveQueueItem,
+                                onUndoRemove = vm::insertQueueItem,
+                                onClearAfterCurrent = vm::clearQueueAfterCurrent,
+                                onClearQueue = vm::clearQueue,
+                                onSaveAsPlaylist = vm::saveQueueAsPlaylist
                             )
                         }
+                    }
                     }
                 }
             }
@@ -1225,7 +1263,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MetroUpdateOverlayDialog(
+private fun MetroUpdateWindowCard(
     release: ReleaseInfo,
     updateState: AppUpdateUiState,
     animationsEnabled: Boolean,
@@ -1246,20 +1284,14 @@ private fun MetroUpdateOverlayDialog(
         else -> "DOWNLOAD"
     }
 
-    Dialog(
-        onDismissRequest = onCancel,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(2.dp, metroColors.accent, RectangleShape)
+            .background(metroColors.background, RectangleShape)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .metroSwivelEntrance(enabled = animationsEnabled)
-                .border(2.dp, metroColors.accent, RectangleShape)
-                .background(metroColors.background, RectangleShape)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "update available",
@@ -1427,5 +1459,4 @@ private fun MetroUpdateOverlayDialog(
                 }
             }
         }
-    }
 }

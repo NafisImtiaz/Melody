@@ -1021,12 +1021,12 @@ fun MetroAppBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .clipToBounds()
-                .padding(horizontal = 8.dp, vertical = 11.dp)
+                .padding(horizontal = 8.dp)
         ) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 44.dp)
+                    .padding(horizontal = 44.dp, vertical = 11.dp)
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
@@ -1135,15 +1135,17 @@ fun MetroAppBar(
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(width = 44.dp, height = 34.dp)
+                    .padding(top = 7.dp, end = 4.dp)
+                    .size(width = 40.dp, height = 24.dp)
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
                     }
                     .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
+                    .padding(top = 2.dp)
             ) {
                 repeat(3) {
                     Box(

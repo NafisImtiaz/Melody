@@ -1,15 +1,28 @@
 package com.melody.app.ui.metro
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,91 +30,604 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.TrackEntity
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private const val HOLD_DELAY_MS = 180L
+private const val HAIRLINE_EXPAND_MS = 280
+private const val RECEDE_OPEN_MS = 180
+private const val RECEDE_SCALE = 0.95f
+private const val SCRIM_MAX_ALPHA = 0.78f
+private const val UNFOLD_DELAY_MS = 140L
+private const val UNFOLD_DURATION_MS = 160
+private const val DISMISS_FADE_MS = 110
+private const val DISMISS_RESTORE_MS = 180
+private val UNFOLD_EASING = CubicBezierEasing(0.16f, 1.0f, 0.3f, 1.0f)
 
 data class MetroMenuOption(
     val label: String,
     val onClick: () -> Unit
 )
 
-@Composable
-fun MetroContextActionMenu(
-    title: String,
-    subtitle: String? = null,
-    options: List<MetroMenuOption>,
-    onDismiss: () -> Unit
-) {
-    val colors = LocalMetroColors.current
-    val motionConfig = LocalMetroMotionConfig.current
-    val itemStyle = MaterialTheme.typography.titleLarge.copy(
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Light
+data class MetroContextMenuRequest(
+    val anchorBounds: Rect,
+    val anchorContent: @Composable () -> Unit,
+    val actions: List<MetroMenuOption>
+)
+
+interface MetroContextMenuController {
+    fun showContextMenu(
+        anchorBounds: Rect,
+        anchorContent: @Composable () -> Unit,
+        actions: List<MetroMenuOption>
     )
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .metroSwivelEntrance(enabled = motionConfig.enabled)
-                .border(2.dp, colors.accent)
-                .background(colors.background)
-                .padding(20.dp)
-        ) {
-            Text(
-                text = title.lowercase(),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onBackgroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            options.forEach { option ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onDismiss()
-                            option.onClick()
+    fun dismiss()
+}
+
+val LocalMetroContextMenuController = compositionLocalOf<MetroContextMenuController?> { null }
+
+private class AnchorBoundsHolder(var rect: Rect = Rect.Zero)
+
+/**
+ * Shared Windows Phone 8 overlay host coordinating:
+ * - "root content": the main app container (`TurnstileTransition`, `MetroMiniPlayer`, and `MetroAppBar`).
+ * - "scrim": the full-screen `Color.Black` dim layer.
+ * - "context menu": the long-press action panel.
+ * - "anchor row": the pressed list item rendered above the scrim.
+ * - "hairline": the `1.5.dp` horizontal press-hold line.
+ * - "update window": the centered Update Available overlay.
+ */
+@Composable
+fun MetroOverlayHost(
+    updateWindowVisible: Boolean = false,
+    onDismissUpdateWindow: () -> Unit = {},
+    updateWindowContent: (@Composable (dismissWithAction: (() -> Unit) -> Unit) -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val animationsEnabled = LocalMetroAnimationsEnabled.current && LocalMetroMotionConfig.current.enabled
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val bgProgress = remember { Animatable(0f) }
+    val panelUnfold = remember { Animatable(0f) }
+    val panelAlpha = remember { Animatable(1f) }
+
+    var activeContextMenu by remember { mutableStateOf<MetroContextMenuRequest?>(null) }
+    var mountedUpdateWindow by remember { mutableStateOf(false) }
+    var isDismissing by remember { mutableStateOf(false) }
+    var openJob by remember { mutableStateOf<Job?>(null) }
+    var dismissJob by remember { mutableStateOf<Job?>(null) }
+    var hostBounds by remember { mutableStateOf(Rect.Zero) }
+
+    val isAnyOverlayVisible = activeContextMenu != null || mountedUpdateWindow
+
+    fun launchOpen() {
+        openJob?.cancel()
+        dismissJob?.cancel()
+        isDismissing = false
+        openJob = scope.launch {
+            var completed = false
+            try {
+                panelUnfold.snapTo(0f)
+                panelAlpha.snapTo(1f)
+                if (!animationsEnabled) {
+                    bgProgress.snapTo(1f)
+                    panelUnfold.snapTo(1f)
+                } else {
+                    coroutineScope {
+                        launch {
+                            bgProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = RECEDE_OPEN_MS, easing = FastOutSlowInEasing)
+                            )
                         }
-                        .padding(vertical = 13.dp)
-                ) {
-                    Text(
-                        text = option.label.lowercase(),
-                        style = itemStyle,
-                        color = colors.onBackground
-                    )
+                        launch {
+                            delay(UNFOLD_DELAY_MS)
+                            panelUnfold.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = UNFOLD_DURATION_MS, easing = UNFOLD_EASING)
+                            )
+                        }
+                    }
+                }
+                completed = true
+            } finally {
+                if (!completed && !isDismissing) {
+                    withContext(NonCancellable) {
+                        bgProgress.snapTo(0f)
+                        panelUnfold.snapTo(0f)
+                        panelAlpha.snapTo(1f)
+                        activeContextMenu = null
+                        mountedUpdateWindow = false
+                    }
                 }
             }
         }
     }
+
+    fun launchDismiss(onComplete: (() -> Unit)? = null) {
+        if (!isAnyOverlayVisible || isDismissing) return
+        isDismissing = true
+        openJob?.cancel()
+        dismissJob?.cancel()
+        dismissJob = scope.launch {
+            try {
+                if (!animationsEnabled) {
+                    panelAlpha.snapTo(0f)
+                    bgProgress.snapTo(0f)
+                } else {
+                    // Keep panelUnfold at 1f during dismiss
+                    coroutineScope {
+                        launch {
+                            panelAlpha.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = DISMISS_FADE_MS, easing = LinearEasing)
+                            )
+                        }
+                        launch {
+                            bgProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = DISMISS_RESTORE_MS, easing = FastOutSlowInEasing)
+                            )
+                        }
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    bgProgress.snapTo(0f)
+                    panelUnfold.snapTo(0f)
+                    panelAlpha.snapTo(1f)
+                    activeContextMenu = null
+                    mountedUpdateWindow = false
+                    isDismissing = false
+                    onComplete?.invoke()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(updateWindowVisible) {
+        if (updateWindowVisible && !mountedUpdateWindow) {
+            activeContextMenu = null
+            mountedUpdateWindow = true
+            launchOpen()
+        } else if (!updateWindowVisible && mountedUpdateWindow && !isDismissing) {
+            launchDismiss()
+        }
+    }
+
+    val controller = remember {
+        object : MetroContextMenuController {
+            override fun showContextMenu(
+                anchorBounds: Rect,
+                anchorContent: @Composable () -> Unit,
+                actions: List<MetroMenuOption>
+            ) {
+                if (actions.isEmpty() || anchorBounds.width <= 0f || anchorBounds.height <= 0f) return
+                mountedUpdateWindow = false
+                activeContextMenu = MetroContextMenuRequest(
+                    anchorBounds = anchorBounds,
+                    anchorContent = anchorContent,
+                    actions = actions
+                )
+                launchOpen()
+            }
+
+            override fun dismiss() {
+                launchDismiss()
+            }
+        }
+    }
+
+    BackHandler(enabled = isAnyOverlayVisible) {
+        launchDismiss(onComplete = if (mountedUpdateWindow) onDismissUpdateWindow else null)
+    }
+
+    CompositionLocalProvider(LocalMetroContextMenuController provides controller) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { hostBounds = it.boundsInRoot() }
+        ) {
+            // Root content (TurnstileTransition, MetroMiniPlayer, and MetroAppBar)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = bgProgress.value
+                        val scale = 1f - (1f - RECEDE_SCALE) * p
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    }
+            ) {
+                content()
+            }
+
+            // Scrim above the root content
+            if (bgProgress.value > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = SCRIM_MAX_ALPHA * bgProgress.value))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            launchDismiss(onComplete = if (mountedUpdateWindow) onDismissUpdateWindow else null)
+                        }
+                )
+            }
+
+            // Context menu + anchor row above the scrim
+            val req = activeContextMenu
+            if (req != null) {
+                val panelBackground = if (colors.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF)
+                val panelTextColor = if (colors.isDark) Color(0xFFFFFFFF) else Color(0xFF111111)
+                val itemStyle = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Light
+                )
+                val bottomInsetPx = WindowInsets.navigationBars.getBottom(density)
+
+                SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
+                    val anchorTopPx = (req.anchorBounds.top - hostBounds.top).roundToInt()
+                    val anchorBottomPx = (req.anchorBounds.bottom - hostBounds.top).roundToInt()
+                    val anchorLeftPx = (req.anchorBounds.left - hostBounds.left).roundToInt()
+                    val anchorWidthPx = req.anchorBounds.width.roundToInt().coerceAtLeast(1)
+                    val anchorHeightPx = req.anchorBounds.height.roundToInt().coerceAtLeast(1)
+
+                    val menuProbePlaceables = subcompose("context_menu_probe") {
+                        ContextMenuPanelContent(
+                            actions = req.actions,
+                            panelBackground = panelBackground,
+                            panelTextColor = panelTextColor,
+                            itemStyle = itemStyle,
+                            animationsEnabled = animationsEnabled,
+                            onActionTap = { action ->
+                                action.onClick()
+                                launchDismiss()
+                            }
+                        )
+                    }.map {
+                        it.measure(
+                            constraints.copy(
+                                minWidth = constraints.maxWidth,
+                                maxWidth = constraints.maxWidth,
+                                minHeight = 0
+                            )
+                        )
+                    }
+                    val menuHeightPx = menuProbePlaceables.maxOfOrNull { it.height } ?: 0
+                    val availableBelow = constraints.maxHeight - anchorBottomPx - bottomInsetPx
+                    val opensBelow = availableBelow >= menuHeightPx
+
+                    val menuPlaceables = subcompose("context_menu_panel") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0.5f, if (opensBelow) 0f else 1f)
+                                    scaleY = panelUnfold.value
+                                    alpha = panelAlpha.value
+                                }
+                        ) {
+                            ContextMenuPanelContent(
+                                actions = req.actions,
+                                panelBackground = panelBackground,
+                                panelTextColor = panelTextColor,
+                                itemStyle = itemStyle,
+                                animationsEnabled = animationsEnabled,
+                                onActionTap = { action ->
+                                    action.onClick()
+                                    launchDismiss()
+                                }
+                            )
+                        }
+                    }.map {
+                        it.measure(
+                            constraints.copy(
+                                minWidth = constraints.maxWidth,
+                                maxWidth = constraints.maxWidth,
+                                minHeight = 0
+                            )
+                        )
+                    }
+
+                    val anchorRowPlaceables = subcompose("anchor_row") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.background)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        alpha = 1f
+                                    }
+                            ) {
+                                SubcomposeLayout(modifier = Modifier.fillMaxWidth()) { innerConstraints ->
+                                    val contentPlaceables = subcompose("anchor_inner") {
+                                        req.anchorContent()
+                                    }.map {
+                                        it.measure(
+                                            Constraints.fixed(
+                                                width = anchorWidthPx,
+                                                height = anchorHeightPx
+                                            )
+                                        )
+                                    }
+                                    layout(innerConstraints.maxWidth, anchorHeightPx) {
+                                        contentPlaceables.forEach { it.placeRelative(anchorLeftPx, 0) }
+                                    }
+                                }
+                            }
+                            // Full-width 1.5dp hairline on the edge facing the context menu
+                            Box(
+                                modifier = Modifier
+                                    .align(if (opensBelow) Alignment.BottomCenter else Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(1.5.dp)
+                                    .background(colors.onBackground)
+                            )
+                        }
+                    }.map {
+                        it.measure(
+                            Constraints.fixed(
+                                width = constraints.maxWidth,
+                                height = anchorHeightPx
+                            )
+                        )
+                    }
+
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        anchorRowPlaceables.forEach { it.placeRelative(0, anchorTopPx) }
+                        val menuY = if (opensBelow) {
+                            anchorBottomPx
+                        } else {
+                            (anchorTopPx - menuHeightPx).coerceAtLeast(0)
+                        }
+                        menuPlaceables.forEach { it.placeRelative(0, menuY) }
+                    }
+                }
+            }
+
+            // Update window centered inside MetroOverlayHost
+            if (mountedUpdateWindow && updateWindowContent != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                                scaleY = panelUnfold.value
+                                alpha = panelAlpha.value
+                            }
+                    ) {
+                        updateWindowContent { afterDismiss ->
+                            launchDismiss(onComplete = afterDismiss)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextMenuPanelContent(
+    actions: List<MetroMenuOption>,
+    panelBackground: Color,
+    panelTextColor: Color,
+    itemStyle: androidx.compose.ui.text.TextStyle,
+    animationsEnabled: Boolean,
+    onActionTap: (MetroMenuOption) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(panelBackground, RectangleShape)
+            .padding(vertical = 14.dp)
+    ) {
+        actions.forEach { action ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .metroTilt(
+                        enabled = animationsEnabled,
+                        onClick = { onActionTap(action) }
+                    )
+                    .padding(horizontal = 24.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = action.label.lowercase(),
+                    style = itemStyle,
+                    color = panelTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Long-press anchor modifier for Metro list rows and grid tiles:
+ * - Records bounds in root via non-state holder (zero scroll recomposition).
+ * - Waits [HOLD_DELAY_MS], then expands a centered 1.5dp hairline over [HAIRLINE_EXPAND_MS].
+ * - Cancels cleanly if pointer lifts or moves beyond touchSlop so LazyColumn/HorizontalPager scrolling stays unhindered.
+ * - Triggers haptic feedback and opens the context menu in [MetroOverlayHost] on completion.
+ */
+fun Modifier.metroContextMenuAnchor(
+    enabled: Boolean = true,
+    actions: () -> List<MetroMenuOption>,
+    anchorContent: @Composable () -> Unit
+): Modifier = composed {
+    if (!enabled) return@composed this
+
+    val controller = LocalMetroContextMenuController.current
+    val haptic = LocalHapticFeedback.current
+    val colors = LocalMetroColors.current
+    val animationsEnabled = LocalMetroAnimationsEnabled.current && LocalMetroMotionConfig.current.enabled
+    val scope = rememberCoroutineScope()
+    val boundsHolder = remember { AnchorBoundsHolder() }
+    val hairlineProgress = remember { Animatable(0f) }
+    val currentActions by rememberUpdatedState(actions)
+    val currentAnchorContent by rememberUpdatedState(anchorContent)
+
+    this
+        .onGloballyPositioned { coords ->
+            boundsHolder.rect = coords.boundsInRoot()
+        }
+        .pointerInput(enabled, controller, animationsEnabled) {
+            if (controller == null) return@pointerInput
+            val touchSlop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val downPos = down.position
+
+                // Phase 1: wait HOLD_DELAY_MS without blocking scroll
+                val cancelledDuringDelay = withTimeoutOrNull(HOLD_DELAY_MS) {
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                        if (change == null || !change.pressed || change.isConsumed ||
+                            (change.position - downPos).getDistance() > touchSlop
+                        ) {
+                            return@withTimeoutOrNull true
+                        }
+                    }
+                    true
+                }
+
+                if (cancelledDuringDelay == true) {
+                    if (hairlineProgress.value > 0f) {
+                        scope.launch { hairlineProgress.snapTo(0f) }
+                    }
+                    return@awaitEachGesture
+                }
+
+                // Phase 2: expand 1.5dp hairline from center over HAIRLINE_EXPAND_MS
+                val triggered = if (!animationsEnabled) {
+                    scope.launch { hairlineProgress.snapTo(1f) }
+                    true
+                } else {
+                    val expandJob = scope.launch {
+                        hairlineProgress.snapTo(0f)
+                        hairlineProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = HAIRLINE_EXPAND_MS, easing = LinearEasing)
+                        )
+                    }
+                    val cancelledDuringExpand = withTimeoutOrNull(HAIRLINE_EXPAND_MS.toLong()) {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed || change.isConsumed ||
+                                (change.position - downPos).getDistance() > touchSlop
+                            ) {
+                                return@withTimeoutOrNull true
+                            }
+                        }
+                        true
+                    }
+                    if (cancelledDuringExpand == true) {
+                        expandJob.cancel()
+                        false
+                    } else {
+                        true
+                    }
+                }
+
+                scope.launch { hairlineProgress.snapTo(0f) }
+
+                if (triggered) {
+                    val menuActions = currentActions()
+                    if (menuActions.isNotEmpty()) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        controller.showContextMenu(
+                            anchorBounds = boundsHolder.rect,
+                            anchorContent = currentAnchorContent,
+                            actions = menuActions
+                        )
+                    }
+                    // Consume pointer events until finger lifts so metroTilt onClick doesn't fire
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) break
+                    }
+                }
+            }
+        }
+        .drawWithContent {
+            drawContent()
+            val p = hairlineProgress.value
+            if (p > 0.001f) {
+                val strokePx = 1.5.dp.toPx()
+                val lineWidth = size.width * p
+                val startX = (size.width - lineWidth) * 0.5f
+                drawRect(
+                    color = colors.onBackground,
+                    topLeft = Offset(startX, size.height - strokePx),
+                    size = Size(lineWidth, strokePx)
+                )
+            }
+        }
 }
 
 @Composable

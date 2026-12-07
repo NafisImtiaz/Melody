@@ -77,8 +77,8 @@ import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
-import com.melody.app.ui.metro.MetroContextActionMenu
 import com.melody.app.ui.metro.MetroMenuOption
+import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
@@ -375,7 +375,6 @@ fun PlaylistDetailScreen(
     var selectedRemoveIds by remember { mutableStateOf(emptySet<Long>()) }
     var showAddSongsPicker by remember { mutableStateOf(false) }
     var addSongSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
-    var contextMenuTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
     BackHandler(enabled = showAddSongsPicker) {
         addSongSelectedIds = emptySet()
@@ -645,6 +644,57 @@ fun PlaylistDetailScreen(
                         contentType = { _, _ -> "playlist_track" }
                     ) { idx, track ->
                         val isChecked = track.id in selectedRemoveIds
+                        val rowContent: @Composable () -> Unit = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                if (isSelectionMode) {
+                                    MetroSquareCheckbox(checked = isChecked)
+                                    Spacer(Modifier.width(12.dp))
+                                }
+                                val thumbReq = remember(track.albumArtUri, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(track.albumArtUri)
+                                        .size(144)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = thumbReq,
+                                    contentDescription = track.album,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(colors.surfaceElevated)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${track.artist} · ${track.format}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackgroundMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = formatDurationMs(track.durationMs),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted
+                                )
+                            }
+                        }
                         val rowClickModifier = if (isSelectionMode) {
                             Modifier.clickable {
                                 selectedRemoveIds = if (isChecked) {
@@ -654,61 +704,26 @@ fun PlaylistDetailScreen(
                                 }
                             }
                         } else {
-                            Modifier.metroTilt(
-                                onLongClick = { contextMenuTrack = track },
-                                onClick = { onPlayAt(idx) }
-                            )
+                            Modifier
+                                .metroContextMenuAnchor(
+                                    actions = {
+                                        listOf(
+                                            MetroMenuOption("play next") { onPlayNext(listOf(track)) },
+                                            MetroMenuOption("add to queue") { onAddToQueue(listOf(track)) },
+                                            MetroMenuOption("remove from playlist") { onRemoveTrack(track) }
+                                        )
+                                    },
+                                    anchorContent = rowContent
+                                )
+                                .metroTilt(onClick = { onPlayAt(idx) })
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .metroListEntrance(idx, featherEnabled)
                                 .then(rowClickModifier)
-                                .padding(vertical = 8.dp)
                         ) {
-                            if (isSelectionMode) {
-                                MetroSquareCheckbox(checked = isChecked)
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            val thumbReq = remember(track.albumArtUri, context) {
-                                ImageRequest.Builder(context)
-                                    .data(track.albumArtUri)
-                                    .size(144)
-                                    .crossfade(false)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = thumbReq,
-                                contentDescription = track.album,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(colors.surfaceElevated)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${track.artist} · ${track.format}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onBackgroundMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = formatDurationMs(track.durationMs),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted
-                            )
+                            rowContent()
                         }
                     }
                 }
@@ -722,19 +737,6 @@ fun PlaylistDetailScreen(
                 )
             }
         }
-    }
-
-    contextMenuTrack?.let { target ->
-        MetroContextActionMenu(
-            title = target.title,
-            subtitle = "${target.artist} · ${target.album}",
-            options = listOf(
-                MetroMenuOption("play next") { onPlayNext(listOf(target)) },
-                MetroMenuOption("add to queue") { onAddToQueue(listOf(target)) },
-                MetroMenuOption("remove from playlist") { onRemoveTrack(target) }
-            ),
-            onDismiss = { contextMenuTrack = null }
-        )
     }
 }
 
@@ -1128,8 +1130,6 @@ fun FolderDetailScreen(
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
 
-    var contextMenuTrack by remember { mutableStateOf<TrackEntity?>(null) }
-
     val subtitle = remember(tracks) {
         val countLabel = "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}"
         if (tracks.isEmpty()) {
@@ -1240,69 +1240,87 @@ fun FolderDetailScreen(
                     key = { _, t -> t.id },
                     contentType = { _, _ -> "folder_track" }
                 ) { idx, track ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    val rowContent: @Composable () -> Unit = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(colors.surfaceElevated)
+                            ) {
+                                if (track.albumArtUri != null) {
+                                    val thumbReq = remember(track.albumArtUri, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(track.albumArtUri)
+                                            .size(144)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = thumbReq,
+                                        contentDescription = track.album,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Album,
+                                        contentDescription = track.album,
+                                        tint = colors.onBackgroundMuted,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${track.artist} · ${track.format}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatDurationMs(track.durationMs),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+                    }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .metroListEntrance(idx, featherEnabled)
-                            .metroTilt(
-                                onLongClick = { contextMenuTrack = track },
-                                onClick = { onPlayAt(idx) }
+                            .metroContextMenuAnchor(
+                                actions = {
+                                    listOf(
+                                        MetroMenuOption("play") {
+                                            val index = tracks.indexOfFirst { it.id == track.id }
+                                            if (index >= 0) onPlayAt(index)
+                                        },
+                                        MetroMenuOption("play next") { onPlayNext(listOf(track)) },
+                                        MetroMenuOption("add to queue") { onAddToQueue(listOf(track)) }
+                                    )
+                                },
+                                anchorContent = rowContent
                             )
-                            .padding(vertical = 4.dp)
+                            .metroTilt(onClick = { onPlayAt(idx) })
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .background(colors.surfaceElevated)
-                        ) {
-                            if (track.albumArtUri != null) {
-                                val thumbReq = remember(track.albumArtUri, context) {
-                                    ImageRequest.Builder(context)
-                                        .data(track.albumArtUri)
-                                        .size(144)
-                                        .crossfade(false)
-                                        .build()
-                                }
-                                AsyncImage(
-                                    model = thumbReq,
-                                    contentDescription = track.album,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Album,
-                                    contentDescription = track.album,
-                                    tint = colors.onBackgroundMuted,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${track.artist} · ${track.format}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = formatDurationMs(track.durationMs),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onBackgroundMuted
-                        )
+                        rowContent()
                     }
                 }
             }
@@ -1315,21 +1333,5 @@ fun FolderDetailScreen(
                 secondaryActions = secondaryActions
             )
         }
-    }
-
-    contextMenuTrack?.let { target ->
-        MetroContextActionMenu(
-            title = target.title,
-            subtitle = "${target.artist} · ${target.album}",
-            options = listOf(
-                MetroMenuOption("play") {
-                    val idx = tracks.indexOfFirst { it.id == target.id }
-                    if (idx >= 0) onPlayAt(idx)
-                },
-                MetroMenuOption("play next") { onPlayNext(listOf(target)) },
-                MetroMenuOption("add to queue") { onAddToQueue(listOf(target)) }
-            ),
-            onDismiss = { contextMenuTrack = null }
-        )
     }
 }

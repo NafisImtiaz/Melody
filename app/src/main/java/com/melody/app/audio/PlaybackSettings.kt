@@ -19,7 +19,9 @@ data class PlaybackEngineSettings(
     val audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
     val pauseOnDisconnect: Boolean = true,
     val autoPlayOnConnect: Boolean = false,
-    val volumeButtonSkip: Boolean = false
+    val volumeButtonSkip: Boolean = false,
+    val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
+    val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200
 )
 
 @Singleton

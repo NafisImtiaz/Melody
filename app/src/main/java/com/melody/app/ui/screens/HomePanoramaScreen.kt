@@ -2,11 +2,15 @@ package com.melody.app.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -73,6 +78,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -81,11 +87,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -94,6 +106,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -111,10 +124,13 @@ import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroEaseIn
+import com.melody.app.ui.metro.MetroIcons
 import com.melody.app.ui.metro.MetroMiniPlayer
 import com.melody.app.ui.metro.MetroPanoramaScaffold
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
+import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_GLIDE_MS
@@ -153,6 +169,7 @@ fun HomePanoramaScreen(
     playlists: List<PlaylistEntity> = emptyList(),
     animationsEnabled: Boolean,
     artistWatermarkEnabled: Boolean = true,
+    nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     sleepTimerRemainingSec: Int = 0,
     onOpenNowPlaying: () -> Unit,
     onOpenLibraryTab: (Int) -> Unit,
@@ -436,6 +453,7 @@ fun HomePanoramaScreen(
                     playback = playback,
                     positionMsFlow = positionMsFlow,
                     allTracks = allTracks,
+                    controlStyle = nowPlayingControlStyle,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onOpenQueue = onOpenQueue,
                     onPlayAll = { onPlayTracks(allTracks, 0) },
@@ -555,6 +573,7 @@ private fun PanoramaNowPlayingPane(
     playback: PlaybackUiState,
     positionMsFlow: StateFlow<Long>,
     allTracks: List<TrackEntity>,
+    controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     onOpenNowPlaying: () -> Unit,
     onOpenQueue: () -> Unit,
     onPlayAll: () -> Unit,
@@ -708,65 +727,130 @@ private fun PanoramaNowPlayingPane(
                 (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, end = 56.dp)
-            ) {
-                BoxWithConstraints(
-                    contentAlignment = Alignment.CenterStart,
+            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(22.dp)
-                        .pointerInput(durationMs) {
-                            detectTapGestures { offset ->
-                                if (durationMs > 0L) {
-                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onSeek((frac * durationMs).toLong())
-                                }
-                            }
-                        }
-                ) {
-                    val density = LocalDensity.current
-                    val trackWidthPx = with(density) { maxWidth.toPx() }
-                    val thumbWidthPx = with(density) { 4.dp.toPx() }
-                    val thumbX = ((trackWidthPx - thumbWidthPx) * progress).toInt()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .background(colors.onBackgroundMuted.copy(alpha = 0.35f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progress)
-                                .fillMaxHeight()
-                                .background(colors.accent)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(thumbX, 0) }
-                            .width(4.dp)
-                            .height(10.dp)
-                            .background(colors.onBackground)
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = 6.dp, end = 56.dp)
                 ) {
                     Text(
                         text = formatHomeDuration(positionMs),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.onBackgroundMuted
                     )
+                    Canvas(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp)
+                            .pointerInput(durationMs) {
+                                detectTapGestures { offset ->
+                                    if (durationMs > 0L) {
+                                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeek((frac * durationMs).toLong())
+                                    }
+                                }
+                            }
+                    ) {
+                        val trackStroke = 2.dp.toPx()
+                        val thumbRadius = 8.dp.toPx()
+                        val thumbStroke = 2.dp.toPx()
+                        val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+                        val centerY = size.height / 2f
+                        val thumbX = thumbRadius + usableWidth * progress
+
+                        drawLine(
+                            color = colors.onBackground.copy(alpha = 0.22f),
+                            start = Offset(thumbRadius, centerY),
+                            end = Offset(size.width - thumbRadius, centerY),
+                            strokeWidth = trackStroke
+                        )
+                        drawLine(
+                            color = colors.onBackground,
+                            start = Offset(thumbRadius, centerY),
+                            end = Offset(thumbX, centerY),
+                            strokeWidth = trackStroke
+                        )
+                        drawCircle(
+                            color = colors.background,
+                            radius = thumbRadius,
+                            center = Offset(thumbX, centerY)
+                        )
+                        drawCircle(
+                            color = colors.onBackground,
+                            radius = thumbRadius,
+                            center = Offset(thumbX, centerY),
+                            style = Stroke(width = thumbStroke)
+                        )
+                    }
                     Text(
                         text = formatHomeDuration(durationMs),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.onBackgroundMuted
                     )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, end = 56.dp)
+                ) {
+                    BoxWithConstraints(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .pointerInput(durationMs) {
+                                detectTapGestures { offset ->
+                                    if (durationMs > 0L) {
+                                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeek((frac * durationMs).toLong())
+                                    }
+                                }
+                            }
+                    ) {
+                        val density = LocalDensity.current
+                        val trackWidthPx = with(density) { maxWidth.toPx() }
+                        val thumbWidthPx = with(density) { 4.dp.toPx() }
+                        val thumbX = ((trackWidthPx - thumbWidthPx) * progress).toInt()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(colors.onBackgroundMuted.copy(alpha = 0.35f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progress)
+                                    .fillMaxHeight()
+                                    .background(colors.accent)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(thumbX, 0) }
+                                .width(4.dp)
+                                .height(10.dp)
+                                .background(colors.onBackground)
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = formatHomeDuration(positionMs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        Text(
+                            text = formatHomeDuration(durationMs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
                 }
             }
 
@@ -798,55 +882,105 @@ private fun PanoramaNowPlayingPane(
                 Spacer(Modifier.height(6.dp))
             }
 
-            // Left-aligned WP8 / Zune Circular Transport Controls right below Next:
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.Start),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+            // Left-aligned Transport Controls right below Next:
+            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.Start),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(46.dp)
-                        .border(2.dp, colors.onBackground, CircleShape)
-                        .metroTilt(onClick = onPrevious)
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .metroTilt(onClick = onPrevious)
+                    ) {
+                        Icon(
+                            imageVector = MetroIcons.Wp10Previous,
+                            contentDescription = "Previous",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .metroTilt(onClick = onTogglePlayPause)
+                    ) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .metroTilt(onClick = onNext)
+                    ) {
+                        Icon(
+                            imageVector = MetroIcons.Wp10Next,
+                            contentDescription = "Next",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
-                Box(
-                    contentAlignment = Alignment.Center,
+            } else {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.Start),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(50.dp)
-                        .border(2.dp, colors.onBackground, CircleShape)
-                        .metroTilt(onClick = onTogglePlayPause)
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
                 ) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .border(2.dp, colors.onBackground, CircleShape)
-                        .metroTilt(onClick = onNext)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .border(2.dp, colors.onBackground, CircleShape)
+                            .metroTilt(onClick = onPrevious)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipPrevious,
+                            contentDescription = "Previous",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .border(2.dp, colors.onBackground, CircleShape)
+                            .metroTilt(onClick = onTogglePlayPause)
+                    ) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .border(2.dp, colors.onBackground, CircleShape)
+                            .metroTilt(onClick = onNext)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "Next",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         } else {
@@ -1191,9 +1325,19 @@ fun HomeInstantSearchOverlay(
     onDismiss: () -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val listState = rememberLazyListState()
+    val dragOffsetY = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
+    val overlayHeightPx = remember { IntArray(1) }
+    val dismissThresholdPx = with(density) { 108.dp.toPx() }
+    val flingVelocityThresholdPx = with(density) { 750.dp.toPx() }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
@@ -1213,12 +1357,145 @@ fun HomeInstantSearchOverlay(
         }
     }
 
+    fun isAtTop(): Boolean =
+        results.isEmpty() ||
+            (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+
+    fun dismissAnimated() {
+        if (isDismissing) return
+        isDismissing = true
+        keyboardController?.hide()
+        scope.launch {
+            try {
+                if (animationsActive) {
+                    val targetY = overlayHeightPx[0].takeIf { it > 0 }?.toFloat()
+                        ?: with(density) { 420.dp.toPx() }
+                    dragOffsetY.animateTo(
+                        targetValue = targetY,
+                        animationSpec = tween(durationMillis = 180, easing = MetroEaseIn)
+                    )
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    onDismiss()
+                }
+            }
+        }
+    }
+
+    fun springBack() {
+        if (isDismissing) return
+        scope.launch {
+            if (animationsActive) {
+                dragOffsetY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            } else {
+                dragOffsetY.snapTo(0f)
+            }
+        }
+    }
+
+    val pullToDismissConnection = remember(results.size, animationsActive) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (isDismissing) return available
+                if (source == NestedScrollSource.UserInput && dragOffsetY.value > 0f && available.y < 0f) {
+                    val next = (dragOffsetY.value + available.y).coerceAtLeast(0f)
+                    val consumedY = next - dragOffsetY.value
+                    scope.launch { dragOffsetY.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (isDismissing) return available
+                if (source == NestedScrollSource.UserInput && available.y > 0f && isAtTop()) {
+                    val next = (dragOffsetY.value + available.y).coerceAtLeast(0f)
+                    scope.launch { dragOffsetY.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f) {
+                    if (dragOffsetY.value >= dismissThresholdPx || available.y >= flingVelocityThresholdPx) {
+                        dismissAnimated()
+                    } else {
+                        springBack()
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f && !isDismissing) {
+                    if (dragOffsetY.value >= dismissThresholdPx || available.y >= flingVelocityThresholdPx) {
+                        dismissAnimated()
+                    } else {
+                        springBack()
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { overlayHeightPx[0] = it.height }
+            .graphicsLayer {
+                val y = dragOffsetY.value
+                translationY = y
+                val fadeDenom = (size.height.coerceAtLeast(1f) * 0.65f)
+                val fadeFraction = (y / fadeDenom).coerceIn(0f, 1f)
+                alpha = (1f - fadeFraction * 0.55f).coerceIn(0f, 1f)
+            }
             .background(colors.background)
             .background(colors.ambientGradient)
-            .pointerInput(Unit) {}
+            .nestedScroll(pullToDismissConnection)
+            .pointerInput(animationsActive) {
+                var lastDragDeltaY = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { lastDragDeltaY = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (isDismissing) return@detectVerticalDragGestures
+                        if (dragAmount > 0f || dragOffsetY.value > 0f) {
+                            change.consume()
+                            lastDragDeltaY = dragAmount
+                            val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                            scope.launch { dragOffsetY.snapTo(next) }
+                        }
+                    },
+                    onDragEnd = {
+                        if (dragOffsetY.value > 0f && !isDismissing) {
+                            if (dragOffsetY.value >= dismissThresholdPx || lastDragDeltaY > 18f) {
+                                dismissAnimated()
+                            } else {
+                                springBack()
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        if (dragOffsetY.value > 0f && !isDismissing) {
+                            springBack()
+                        }
+                    }
+                )
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -1322,6 +1599,7 @@ fun HomeInstantSearchOverlay(
                 }
                 else -> {
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()

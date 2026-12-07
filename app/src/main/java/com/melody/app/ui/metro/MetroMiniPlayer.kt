@@ -18,8 +18,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -37,7 +40,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +78,7 @@ fun MetroMiniPlayer(
     positionMsFlow: StateFlow<Long>,
     showAudioQualityBadge: Boolean = true,
     swipeToSkipEnabled: Boolean = true,
+    controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -149,7 +152,7 @@ fun MetroMiniPlayer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp)
-                    .padding(start = 10.dp, end = 4.dp)
+                    .padding(start = 10.dp, end = 12.dp)
             ) {
                 // Interactive finger-tracked swipeable track info + thumbnail
                 Box(
@@ -299,45 +302,131 @@ fun MetroMiniPlayer(
                     }
                 }
 
-                // Borderless flat transport controls
-                IconButton(
-                    onClick = {
-                        swipeDirection = 1
-                        onPrevious()
-                    },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = colors.miniPlayerTitle,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                        tint = colors.miniPlayerTitle,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        swipeDirection = -1
-                        onNext()
-                    },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next",
-                        tint = colors.miniPlayerTitle,
-                        modifier = Modifier.size(22.dp)
-                    )
+                // Metro transport controls (WP10 flat glyphs vs WP8.1 circular bordered)
+                Spacer(Modifier.width(8.dp))
+                if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .metroTilt(
+                                    enabled = animationsActive,
+                                    onClick = {
+                                        swipeDirection = 1
+                                        onPrevious()
+                                    }
+                                )
+                        ) {
+                            Icon(
+                                imageVector = MetroIcons.Wp10Previous,
+                                contentDescription = "Previous",
+                                tint = colors.miniPlayerTitle,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .metroTilt(
+                                    enabled = animationsActive,
+                                    onClick = onTogglePlayPause
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                                contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                                tint = colors.miniPlayerTitle,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .metroTilt(
+                                    enabled = animationsActive,
+                                    onClick = {
+                                        swipeDirection = -1
+                                        onNext()
+                                    }
+                                )
+                        ) {
+                            Icon(
+                                imageVector = MetroIcons.Wp10Next,
+                                contentDescription = "Next",
+                                tint = colors.miniPlayerTitle,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .border(1.5.dp, colors.miniPlayerTitle, CircleShape)
+                                .metroTilt(
+                                    enabled = animationsActive,
+                                    onClick = {
+                                        swipeDirection = 1
+                                        onPrevious()
+                                    }
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipPrevious,
+                                contentDescription = "Previous",
+                                tint = colors.miniPlayerTitle,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .border(1.5.dp, colors.miniPlayerTitle, CircleShape)
+                                .metroTilt(
+                                    enabled = animationsActive,
+                                    onClick = onTogglePlayPause
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                                tint = colors.miniPlayerTitle,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .border(1.5.dp, colors.miniPlayerTitle, CircleShape)
+                                .metroTilt(
+                                    enabled = animationsActive,
+                                    onClick = {
+                                        swipeDirection = -1
+                                        onNext()
+                                    }
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Next",
+                                tint = colors.miniPlayerTitle,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 

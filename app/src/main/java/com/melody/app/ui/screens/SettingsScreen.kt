@@ -9,11 +9,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -57,6 +59,8 @@ import kotlin.math.roundToInt
 import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
+import com.melody.app.audio.DsdConversionQuality
+import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.data.db.ExcludedFolderEntity
@@ -65,6 +69,7 @@ import androidx.compose.animation.core.tween
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAccent
+import com.melody.app.ui.metro.MetroAccentsPickerOverlay
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroParallaxStrength
@@ -79,13 +84,15 @@ import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
+import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     themeMode: MetroThemeMode,
     accent: MetroAccent,
+    customAccentHex: String? = null,
+    savedCustomAccents: List<String> = emptyList(),
     amoledPureBlack: Boolean = true,
     albumGradientEnabled: Boolean = true,
     artistWatermarkEnabled: Boolean = true,
@@ -100,6 +107,8 @@ fun SettingsScreen(
     gaplessPlayback: Boolean = true,
     crossfadeSec: Int = 0,
     audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
+    dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
+    dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
     resumeOnLaunch: Boolean = true,
     pauseOnDisconnect: Boolean = true,
     autoPlayOnConnect: Boolean = false,
@@ -119,6 +128,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSetThemeMode: (MetroThemeMode) -> Unit,
     onSetAccent: (MetroAccent) -> Unit,
+    onAddCustomAccent: (String) -> Unit = {},
+    onSelectCustomAccent: (String) -> Unit = {},
+    onRemoveCustomAccent: (String) -> Unit = {},
     onSetAmoledPureBlack: (Boolean) -> Unit = {},
     onSetAlbumGradientEnabled: (Boolean) -> Unit = {},
     onSetArtistWatermarkEnabled: (Boolean) -> Unit = {},
@@ -138,6 +150,8 @@ fun SettingsScreen(
     onSetReplayGainPreAmpDb: (Float) -> Unit = {},
     onSetCrossfadeSec: (Int) -> Unit = {},
     onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
+    onSetDsdConversionQuality: (DsdConversionQuality) -> Unit = {},
+    onSetDsdTargetPcmRate: (DsdTargetPcmRate) -> Unit = {},
     onSetResumeOnLaunch: (Boolean) -> Unit = {},
     onSetPauseOnDisconnect: (Boolean) -> Unit = {},
     onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
@@ -162,6 +176,7 @@ fun SettingsScreen(
     val motionConfig = LocalMetroMotionConfig.current
     val clipboardManager = LocalClipboardManager.current
     var showLicensesDialog by remember { mutableStateOf(false) }
+    var showAccentsPicker by remember { mutableStateOf(false) }
     var aboutStatusMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(aboutStatusMessage) {
         if (aboutStatusMessage != null) {
@@ -170,9 +185,40 @@ fun SettingsScreen(
         }
     }
     val tabs = remember { listOf("appearance", "audio & playback", "library", "about") }
-    val pagerState = rememberPagerState(pageCount = { tabs.size })
+    val virtualCycles = 2000
+    val startCycle = virtualCycles / 2
+    val virtualPageCount = tabs.size * virtualCycles
+    val pagerState = rememberPagerState(
+        initialPage = startCycle * tabs.size,
+        pageCount = { virtualPageCount }
+    )
+    val currentLogicalTab = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
     val scope = rememberCoroutineScope()
 
+    fun scrollToLogicalTab(targetLogical: Int) {
+        val safeTarget = targetLogical.coerceIn(0, tabs.lastIndex)
+        val rawDelta = safeTarget - currentLogicalTab
+        val half = tabs.size / 2
+        val shortestDelta = when {
+            rawDelta > half -> rawDelta - tabs.size
+            rawDelta < -half -> rawDelta + tabs.size
+            else -> rawDelta
+        }
+        val destVirtual = (pagerState.currentPage + shortestDelta).coerceIn(0, virtualPageCount - 1)
+        scope.launch {
+            val durationMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
+            if (durationMs <= 0) {
+                pagerState.scrollToPage(destVirtual)
+            } else {
+                pagerState.animateScrollToPage(
+                    destVirtual,
+                    animationSpec = tween(durationMillis = durationMs, easing = MetroPivotEaseOut)
+                )
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -184,24 +230,15 @@ fun SettingsScreen(
             title = "SETTINGS",
             tabs = tabs,
             pagerState = pagerState,
-            onSelectTab = { idx ->
-                scope.launch {
-                    val durationMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
-                    if (durationMs <= 0) {
-                        pagerState.scrollToPage(idx)
-                    } else {
-                        pagerState.animateScrollToPage(
-                            idx,
-                            animationSpec = tween(durationMillis = durationMs, easing = MetroPivotEaseOut)
-                        )
-                    }
-                }
-            },
-            onBack = null
+            onSelectTab = ::scrollToLogicalTab,
+            onBack = null,
+            circular = true
         )
 
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
+            contentPadding = PaddingValues(end = 32.dp),
             flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
             modifier = Modifier.weight(1f)
         ) { page ->
@@ -209,140 +246,149 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                when (page) {
+                when (wrapPanoramaPageIndex(page, tabs.size)) {
                     0 -> {
-                        MetroSectionHeader("APPEARANCE")
-
-                        MetroDropdownSelector(
-                            label = "background theme",
-                            selectedLabel = themeMode.label.lowercase(),
-                            options = MetroThemeMode.entries,
-                            optionLabel = { it.label.lowercase() },
-                            selectedOption = themeMode,
-                            onSelect = onSetThemeMode
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "amoled mode",
-                            subtitle = if (colors.isDark) {
-                                "Uses true black canvas in dark mode"
+                        val activeAccentLabel = remember(accent, customAccentHex, savedCustomAccents) {
+                            val activeHex = customAccentHex
+                            if (activeHex == null) {
+                                accent.label.lowercase()
                             } else {
-                                "Available in dark mode only"
-                            },
-                            checked = amoledPureBlack,
-                            enabled = colors.isDark,
-                            onCheckedChange = onSetAmoledPureBlack
-                        )
-
-                        Text("accent colour", style = metroSettingTitleStyle(), color = colors.onBackground)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            MetroAccent.entries.forEach { item ->
-                                val selected = accent == item
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .background(item.color)
-                                        .then(
-                                            if (selected) Modifier.border(2.5.dp, colors.onBackground)
-                                            else Modifier
-                                        )
-                                        .clickable { onSetAccent(item) }
-                                )
+                                val customIdx = savedCustomAccents.indexOfFirst { it.equals(activeHex, ignoreCase = true) }
+                                if (customIdx >= 0) "custom${customIdx + 1}" else activeHex.lowercase()
                             }
                         }
 
-                        MetroToggleSettingRow(
-                            title = "album art gradient",
-                            subtitle = if (colors.isDark && amoledPureBlack) {
-                                "Overridden while amoled mode is on"
-                            } else {
-                                "Subtle background tint from current album art"
-                            },
-                            checked = albumGradientEnabled,
-                            onCheckedChange = onSetAlbumGradientEnabled
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                            // Group 1 (no top section header)
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                MetroDropdownSelector(
+                                    label = "background theme",
+                                    selectedLabel = themeMode.label.lowercase(),
+                                    options = MetroThemeMode.entries,
+                                    optionLabel = { it.label.lowercase() },
+                                    selectedOption = themeMode,
+                                    onSelect = onSetThemeMode
+                                )
 
-                        MetroToggleSettingRow(
-                            title = "artist background watermark",
-                            subtitle = "Subtle faded artist name behind Home and Collection",
-                            checked = artistWatermarkEnabled,
-                            onCheckedChange = onSetArtistWatermarkEnabled
-                        )
+                                MetroAccentSelectorBox(
+                                    label = "accent colour",
+                                    activeLabel = activeAccentLabel,
+                                    accentColor = colors.accent,
+                                    onClick = { showAccentsPicker = true }
+                                )
 
-                        MetroToggleSettingRow(
-                            title = "metro animations",
-                            subtitle = "Turnstile, 3D touch tilt, and feather list motion",
-                            checked = animationsEnabled,
-                            onCheckedChange = onSetAnimationsEnabled
-                        )
+                                MetroToggleSettingRow(
+                                    title = "amoled mode",
+                                    subtitle = if (colors.isDark) {
+                                        "Uses true black canvas in dark mode"
+                                    } else {
+                                        "Available in dark mode only"
+                                    },
+                                    checked = amoledPureBlack,
+                                    enabled = colors.isDark,
+                                    onCheckedChange = onSetAmoledPureBlack
+                                )
 
-                        MetroDropdownSelector(
-                            label = "animation type",
-                            selectedLabel = animationType.label,
-                            options = MetroAnimationType.entries,
-                            optionLabel = { it.label },
-                            selectedOption = animationType,
-                            onSelect = onSetAnimationType,
-                            enabled = animationsEnabled
-                        )
+                                val isAmoledActive = colors.isDark && amoledPureBlack
+                                MetroToggleSettingRow(
+                                    title = "album art gradient",
+                                    subtitle = if (isAmoledActive) {
+                                        "Overridden while amoled mode is on"
+                                    } else {
+                                        "Subtle background tint from current album art"
+                                    },
+                                    checked = albumGradientEnabled,
+                                    enabled = !isAmoledActive,
+                                    onCheckedChange = onSetAlbumGradientEnabled
+                                )
 
-                        MetroDropdownSelector(
-                            label = "parallax strength",
-                            selectedLabel = parallaxStrength.label,
-                            options = MetroParallaxStrength.entries,
-                            optionLabel = { it.label },
-                            selectedOption = parallaxStrength,
-                            onSelect = onSetParallaxStrength,
-                            enabled = animationsEnabled
-                        )
+                                MetroToggleSettingRow(
+                                    title = "artist background watermark",
+                                    subtitle = "Subtle faded artist name behind Home and Collection",
+                                    checked = artistWatermarkEnabled,
+                                    onCheckedChange = onSetArtistWatermarkEnabled
+                                )
+                            }
 
-                        Spacer(Modifier.height(6.dp))
-                        MetroSectionHeader("NOW PLAYING & LAYOUT")
+                            // Group 2 (MOTION)
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                MetroSectionHeader("MOTION")
 
-                        MetroDropdownSelector(
-                            label = "startup tab",
-                            selectedLabel = startupTab.label.lowercase(),
-                            options = MetroStartupTab.entries,
-                            optionLabel = { it.label.lowercase() },
-                            selectedOption = startupTab,
-                            onSelect = onSetStartupTab
-                        )
+                                MetroToggleSettingRow(
+                                    title = "metro animations",
+                                    subtitle = "Turnstile, 3D touch tilt, and feather list motion",
+                                    checked = animationsEnabled,
+                                    onCheckedChange = onSetAnimationsEnabled
+                                )
 
-                        MetroDropdownSelector(
-                            label = "now playing controls",
-                            selectedLabel = nowPlayingControlStyle.label,
-                            options = NowPlayingControlStyle.entries,
-                            optionLabel = { it.label },
-                            selectedOption = nowPlayingControlStyle,
-                            onSelect = onSetNowPlayingControlStyle
-                        )
+                                MetroDropdownSelector(
+                                    label = "animation type",
+                                    selectedLabel = animationType.label,
+                                    options = MetroAnimationType.entries,
+                                    optionLabel = { it.label },
+                                    selectedOption = animationType,
+                                    onSelect = onSetAnimationType,
+                                    enabled = animationsEnabled
+                                )
 
-                        MetroToggleSettingRow(
-                            title = "show audio quality badge",
-                            subtitle = "Show codec and sample rate on Now Playing and mini-player",
-                            checked = showAudioQualityBadge,
-                            onCheckedChange = onSetShowAudioQualityBadge
-                        )
+                                MetroDropdownSelector(
+                                    label = "parallax strength",
+                                    selectedLabel = parallaxStrength.label,
+                                    options = MetroParallaxStrength.entries,
+                                    optionLabel = { it.label },
+                                    selectedOption = parallaxStrength,
+                                    onSelect = onSetParallaxStrength,
+                                    enabled = animationsEnabled
+                                )
+                            }
 
-                        MetroToggleSettingRow(
-                            title = "keep screen on",
-                            subtitle = "Prevent display sleep while viewing Now Playing",
-                            checked = keepScreenOn,
-                            onCheckedChange = onSetKeepScreenOn
-                        )
+                            // Group 3 (NOW PLAYING & LAYOUT)
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                MetroSectionHeader("NOW PLAYING & LAYOUT")
 
-                        MetroToggleSettingRow(
-                            title = "lock screen album art",
-                            subtitle = "Expose cover artwork to system media notification",
-                            checked = lockScreenAlbumArt,
-                            onCheckedChange = onSetLockScreenAlbumArt
-                        )
+                                MetroDropdownSelector(
+                                    label = "startup tab",
+                                    selectedLabel = startupTab.label.lowercase(),
+                                    options = MetroStartupTab.entries,
+                                    optionLabel = { it.label.lowercase() },
+                                    selectedOption = startupTab,
+                                    onSelect = onSetStartupTab
+                                )
+
+                                MetroDropdownSelector(
+                                    label = "now playing controls",
+                                    selectedLabel = nowPlayingControlStyle.label,
+                                    options = NowPlayingControlStyle.entries,
+                                    optionLabel = { it.label },
+                                    selectedOption = nowPlayingControlStyle,
+                                    onSelect = onSetNowPlayingControlStyle
+                                )
+
+                                MetroToggleSettingRow(
+                                    title = "show audio quality badge",
+                                    subtitle = "Show codec and sample rate on Now Playing and mini-player",
+                                    checked = showAudioQualityBadge,
+                                    onCheckedChange = onSetShowAudioQualityBadge
+                                )
+
+                                MetroToggleSettingRow(
+                                    title = "keep screen on",
+                                    subtitle = "Prevent display sleep while viewing Now Playing",
+                                    checked = keepScreenOn,
+                                    onCheckedChange = onSetKeepScreenOn
+                                )
+
+                                MetroToggleSettingRow(
+                                    title = "lock screen album art",
+                                    subtitle = "Expose cover artwork to system media notification",
+                                    checked = lockScreenAlbumArt,
+                                    onCheckedChange = onSetLockScreenAlbumArt
+                                )
+                            }
+                        }
                     }
 
                     1 -> {
@@ -435,6 +481,24 @@ fun SettingsScreen(
                             selectedOption = audioFocusMode,
                             optionLabel = { it.label },
                             onSelect = onSetAudioFocusMode
+                        )
+
+                        MetroDropdownSelector(
+                            label = "dsd conversion quality",
+                            selectedLabel = dsdConversionQuality.label,
+                            options = DsdConversionQuality.entries,
+                            selectedOption = dsdConversionQuality,
+                            optionLabel = { it.label },
+                            onSelect = onSetDsdConversionQuality
+                        )
+
+                        MetroDropdownSelector(
+                            label = "dsd target pcm rate",
+                            selectedLabel = dsdTargetPcmRate.label,
+                            options = DsdTargetPcmRate.entries,
+                            selectedOption = dsdTargetPcmRate,
+                            optionLabel = { it.label },
+                            onSelect = onSetDsdTargetPcmRate
                         )
 
                         Spacer(Modifier.height(8.dp))
@@ -802,6 +866,66 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (showAccentsPicker) {
+        MetroAccentsPickerOverlay(
+            activePreset = accent,
+            customAccentHex = customAccentHex,
+            savedCustomAccents = savedCustomAccents,
+            animationsEnabled = animationsEnabled,
+            onSelectPreset = onSetAccent,
+            onSelectCustomAccent = onSelectCustomAccent,
+            onAddCustomAccent = onAddCustomAccent,
+            onRemoveCustomAccent = onRemoveCustomAccent,
+            onDismiss = { showAccentsPicker = false }
+        )
+    }
+    }
+}
+
+@Composable
+private fun MetroAccentSelectorBox(
+    label: String,
+    activeLabel: String,
+    accentColor: Color,
+    onClick: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(label, style = metroSettingTitleStyle(), color = colors.onBackgroundMuted)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .border(2.dp, colors.onBackground)
+                .background(if (isPressed) colors.accent else colors.background)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+                .padding(horizontal = 14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .background(accentColor)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = activeLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isPressed) colors.onAccent else colors.onBackground
+            )
+        }
+    }
 }
 
 @Composable
@@ -837,7 +961,7 @@ private fun <T> MetroDropdownSelector(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = if (enabled) 1f else 0.45f },
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f },
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(label, style = metroSettingTitleStyle(), color = colors.onBackground)

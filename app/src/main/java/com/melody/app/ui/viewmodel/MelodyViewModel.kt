@@ -31,6 +31,8 @@ import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.AudiophileDspProcessor
+import com.melody.app.audio.DsdConversionQuality
+import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
 import com.melody.app.audio.EqFilterType
@@ -60,6 +62,7 @@ import com.melody.app.data.parser.ExtractedLyrics
 import com.melody.app.data.parser.LrcLine
 import com.melody.app.data.parser.LrcParser
 import com.melody.app.ui.metro.MetroAccent
+import com.melody.app.ui.metro.normalizeHexColor
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroParallaxStrength
 import com.melody.app.ui.metro.MetroStartupTab
@@ -104,6 +107,8 @@ private val KEY_LAST_QUEUE_URIS = stringPreferencesKey("last_queue_uris")
 private val KEY_MIN_TRACK_DURATION_SEC = intPreferencesKey("min_track_duration_sec")
 private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
 private val KEY_ACCENT = stringPreferencesKey("accent")
+private val KEY_CUSTOM_ACCENT_HEX = stringPreferencesKey("custom_accent_hex")
+private val KEY_SAVED_CUSTOM_ACCENTS = stringPreferencesKey("saved_custom_accents")
 private val KEY_AMOLED_PURE_BLACK = booleanPreferencesKey("amoled_pure_black")
 private val KEY_ALBUM_GRADIENT = booleanPreferencesKey("album_gradient_enabled")
 private val KEY_ARTIST_WATERMARK = booleanPreferencesKey("artist_watermark_enabled")
@@ -121,6 +126,8 @@ private val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
 private val KEY_REPLAY_GAIN_PREAMP = floatPreferencesKey("replay_gain_preamp_db")
 private val KEY_CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
 private val KEY_AUDIO_FOCUS_MODE = stringPreferencesKey("audio_focus_mode")
+private val KEY_DSD_QUALITY = stringPreferencesKey("dsd_conversion_quality")
+private val KEY_DSD_TARGET_RATE = stringPreferencesKey("dsd_target_pcm_rate")
 private val KEY_RESUME_ON_LAUNCH = booleanPreferencesKey("resume_on_launch")
 private val KEY_PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
 private val KEY_AUTO_PLAY_ON_CONNECT = booleanPreferencesKey("auto_play_on_connect")
@@ -199,6 +206,12 @@ class MelodyViewModel @Inject constructor(
     private val _accent = MutableStateFlow(MetroAccent.CYAN)
     val accent: StateFlow<MetroAccent> = _accent.asStateFlow()
 
+    private val _customAccentHex = MutableStateFlow<String?>(null)
+    val customAccentHex: StateFlow<String?> = _customAccentHex.asStateFlow()
+
+    private val _savedCustomAccents = MutableStateFlow<List<String>>(emptyList())
+    val savedCustomAccents: StateFlow<List<String>> = _savedCustomAccents.asStateFlow()
+
     private val _amoledPureBlack = MutableStateFlow(true)
     val amoledPureBlack: StateFlow<Boolean> = _amoledPureBlack.asStateFlow()
 
@@ -241,6 +254,12 @@ class MelodyViewModel @Inject constructor(
 
     private val _audioFocusMode = MutableStateFlow(AudioFocusMode.DUCK)
     val audioFocusMode: StateFlow<AudioFocusMode> = _audioFocusMode.asStateFlow()
+
+    private val _dsdConversionQuality = MutableStateFlow(DsdConversionQuality.HIGH)
+    val dsdConversionQuality: StateFlow<DsdConversionQuality> = _dsdConversionQuality.asStateFlow()
+
+    private val _dsdTargetPcmRate = MutableStateFlow(DsdTargetPcmRate.RATE_88200)
+    val dsdTargetPcmRate: StateFlow<DsdTargetPcmRate> = _dsdTargetPcmRate.asStateFlow()
 
     private val _resumeOnLaunch = MutableStateFlow(true)
     val resumeOnLaunch: StateFlow<Boolean> = _resumeOnLaunch.asStateFlow()
@@ -400,6 +419,12 @@ class MelodyViewModel @Inject constructor(
         prefs[KEY_ACCENT]?.let { raw ->
             runCatching { MetroAccent.valueOf(raw) }.getOrNull()?.let { _accent.value = it }
         }
+        _customAccentHex.value = prefs[KEY_CUSTOM_ACCENT_HEX]?.let { normalizeHexColor(it) }
+        _savedCustomAccents.value = prefs[KEY_SAVED_CUSTOM_ACCENTS]
+            ?.lines()
+            ?.mapNotNull { normalizeHexColor(it) }
+            ?.distinct()
+            .orEmpty()
         _amoledPureBlack.value = prefs[KEY_AMOLED_PURE_BLACK] ?: true
         _albumGradientEnabled.value = prefs[KEY_ALBUM_GRADIENT] ?: true
         _artistWatermarkEnabled.value = prefs[KEY_ARTIST_WATERMARK] ?: true
@@ -428,6 +453,8 @@ class MelodyViewModel @Inject constructor(
         val focusMode = prefs[KEY_AUDIO_FOCUS_MODE]?.let { raw ->
             runCatching { AudioFocusMode.valueOf(raw) }.getOrNull()
         } ?: AudioFocusMode.DUCK
+        val dsdQuality = DsdConversionQuality.fromKey(prefs[KEY_DSD_QUALITY])
+        val dsdTargetRate = DsdTargetPcmRate.fromKey(prefs[KEY_DSD_TARGET_RATE])
         val resumeLaunch = prefs[KEY_RESUME_ON_LAUNCH] ?: true
         val pauseDisconnect = prefs[KEY_PAUSE_ON_DISCONNECT] ?: true
         val autoPlayConnect = prefs[KEY_AUTO_PLAY_ON_CONNECT] ?: false
@@ -437,6 +464,8 @@ class MelodyViewModel @Inject constructor(
         _gaplessPlayback.value = gapless
         _crossfadeSec.value = crossfade
         _audioFocusMode.value = focusMode
+        _dsdConversionQuality.value = dsdQuality
+        _dsdTargetPcmRate.value = dsdTargetRate
         _resumeOnLaunch.value = resumeLaunch
         _pauseOnDisconnect.value = pauseDisconnect
         _autoPlayOnConnect.value = autoPlayConnect
@@ -509,7 +538,9 @@ class MelodyViewModel @Inject constructor(
                 audioFocusMode = focusMode,
                 pauseOnDisconnect = pauseDisconnect,
                 autoPlayOnConnect = autoPlayConnect,
-                volumeButtonSkip = volSkip
+                volumeButtonSkip = volSkip,
+                dsdConversionQuality = dsdQuality,
+                dsdTargetPcmRate = dsdTargetRate
             )
         }
     }
@@ -1583,9 +1614,58 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun setAccent(accent: MetroAccent) {
+        selectPresetAccent(accent)
+    }
+
+    fun selectPresetAccent(accent: MetroAccent) {
         _accent.value = accent
+        _customAccentHex.value = null
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ACCENT] = accent.name }
+            context.playbackDataStore.edit {
+                it[KEY_ACCENT] = accent.name
+                it.remove(KEY_CUSTOM_ACCENT_HEX)
+            }
+        }
+    }
+
+    fun addCustomAccent(hex: String) {
+        val normalized = normalizeHexColor(hex) ?: return
+        val current = _savedCustomAccents.value
+        if (normalized in current) return
+        val updated = current + normalized
+        _savedCustomAccents.value = updated
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit {
+                it[KEY_SAVED_CUSTOM_ACCENTS] = updated.joinToString("\n")
+            }
+        }
+    }
+
+    fun selectCustomAccent(hex: String) {
+        val normalized = normalizeHexColor(hex) ?: return
+        _customAccentHex.value = normalized
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit {
+                it[KEY_CUSTOM_ACCENT_HEX] = normalized
+            }
+        }
+    }
+
+    fun removeCustomAccent(hex: String) {
+        val normalized = normalizeHexColor(hex) ?: return
+        val updated = _savedCustomAccents.value.filterNot { it == normalized }
+        _savedCustomAccents.value = updated
+        val wasActive = _customAccentHex.value == normalized
+        if (wasActive) {
+            _customAccentHex.value = null
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit {
+                it[KEY_SAVED_CUSTOM_ACCENTS] = updated.joinToString("\n")
+                if (wasActive) {
+                    it.remove(KEY_CUSTOM_ACCENT_HEX)
+                }
+            }
         }
     }
 
@@ -1718,6 +1798,22 @@ class MelodyViewModel @Inject constructor(
         playbackSettingsManager.update { it.copy(audioFocusMode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_AUDIO_FOCUS_MODE] = mode.name }
+        }
+    }
+
+    fun setDsdConversionQuality(quality: DsdConversionQuality) {
+        _dsdConversionQuality.value = quality
+        playbackSettingsManager.update { it.copy(dsdConversionQuality = quality) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_DSD_QUALITY] = quality.key }
+        }
+    }
+
+    fun setDsdTargetPcmRate(rate: DsdTargetPcmRate) {
+        _dsdTargetPcmRate.value = rate
+        playbackSettingsManager.update { it.copy(dsdTargetPcmRate = rate) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_DSD_TARGET_RATE] = rate.key }
         }
     }
 

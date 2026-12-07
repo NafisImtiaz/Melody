@@ -93,7 +93,6 @@ import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
-import com.melody.app.ui.metro.MetroContextActionMenu
 import com.melody.app.ui.metro.MetroEaseOut
 import com.melody.app.ui.metro.MetroMenuOption
 import com.melody.app.ui.metro.MetroPivotEaseOut
@@ -101,6 +100,7 @@ import com.melody.app.ui.metro.MetroPivotHeader
 import com.melody.app.ui.metro.MetroTrackInfoDialog
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
+import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
@@ -214,7 +214,6 @@ fun LibraryPivotScreen(
     val jumpZoomProgress = remember { Animatable(0f) }
     var showSortDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
-    var contextMenuTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
     var tracksPendingPlaylist by remember { mutableStateOf<List<TrackEntity>?>(null) }
     var trackInfoTarget by remember { mutableStateOf<TrackEntity?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
@@ -475,15 +474,23 @@ fun LibraryPivotScreen(
                         animationsEnabled = effectiveAnimationsEnabled,
                         featherEnabled = featherEnabled,
                         onOpenJumpList = { if (!albumsIsGrid) openJumpList() },
-                        onLongClickAlbum = { album ->
+                        albumContextActions = { album ->
                             val albumTracks = tracks.filter { it.album == album.album }.sortedBy { it.trackNumber }
-                            if (albumTracks.isNotEmpty()) {
-                                contextMenuTarget = ContextMenuTarget.Group(
-                                    title = album.album,
-                                    subtitle = "${album.albumArtist} · ${albumTracks.size} tracks",
-                                    tracks = albumTracks
-                                )
-                            }
+                            if (albumTracks.isEmpty()) emptyList() else listOf(
+                                MetroMenuOption("play") { onPlayTracks(albumTracks, 0) },
+                                MetroMenuOption("shuffle") { onPlayTracks(albumTracks.shuffled(), 0) },
+                                MetroMenuOption("play next") {
+                                    onPlayNext(albumTracks)
+                                    actionFeedback = "playing next: ${album.album.lowercase()}"
+                                },
+                                MetroMenuOption("add to queue") {
+                                    onAddToQueue(albumTracks)
+                                    actionFeedback = "added ${albumTracks.size} tracks to queue"
+                                },
+                                MetroMenuOption("add to playlist") {
+                                    tracksPendingPlaylist = albumTracks
+                                }
+                            )
                         },
                         onSelectAlbum = { album -> onOpenAlbum(album) }
                     )
@@ -493,15 +500,23 @@ fun LibraryPivotScreen(
                         showAlphabetHeaders = artistsAlphabetical,
                         animationsEnabled = featherEnabled,
                         onOpenJumpList = ::openJumpList,
-                        onLongClickArtist = { artist ->
+                        artistContextActions = { artist ->
                             val artistTracks = tracks.filter { it.artist == artist.artist }
-                            if (artistTracks.isNotEmpty()) {
-                                contextMenuTarget = ContextMenuTarget.Group(
-                                    title = artist.artist,
-                                    subtitle = "${artist.albumCount} albums · ${artistTracks.size} tracks",
-                                    tracks = artistTracks
-                                )
-                            }
+                            if (artistTracks.isEmpty()) emptyList() else listOf(
+                                MetroMenuOption("play") { onPlayTracks(artistTracks, 0) },
+                                MetroMenuOption("shuffle") { onPlayTracks(artistTracks.shuffled(), 0) },
+                                MetroMenuOption("play next") {
+                                    onPlayNext(artistTracks)
+                                    actionFeedback = "playing next: ${artist.artist.lowercase()}"
+                                },
+                                MetroMenuOption("add to queue") {
+                                    onAddToQueue(artistTracks)
+                                    actionFeedback = "added ${artistTracks.size} tracks to queue"
+                                },
+                                MetroMenuOption("add to playlist") {
+                                    tracksPendingPlaylist = artistTracks
+                                }
+                            )
                         },
                         onSelectArtist = { artist ->
                             val artistTracks = tracks.filter { it.artist == artist.artist }
@@ -514,23 +529,52 @@ fun LibraryPivotScreen(
                         showAlphabetHeaders = tracksAlphabetical,
                         animationsEnabled = featherEnabled,
                         onOpenJumpList = ::openJumpList,
-                        onLongClickTrack = { track ->
-                            contextMenuTarget = ContextMenuTarget.Track(track)
+                        trackContextActions = { tr ->
+                            listOf(
+                                MetroMenuOption("play next") {
+                                    onPlayNext(listOf(tr))
+                                    actionFeedback = "playing next: ${tr.title.lowercase()}"
+                                },
+                                MetroMenuOption("add to queue") {
+                                    onAddToQueue(listOf(tr))
+                                    actionFeedback = "added to queue: ${tr.title.lowercase()}"
+                                },
+                                MetroMenuOption("add to playlist") {
+                                    tracksPendingPlaylist = listOf(tr)
+                                },
+                                MetroMenuOption("go to album") {
+                                    onOpenAlbumByName(tr.album)
+                                },
+                                MetroMenuOption("go to artist") {
+                                    scrollToLogicalTab(1)
+                                },
+                                MetroMenuOption("track info") {
+                                    trackInfoTarget = tr
+                                }
+                            )
                         },
                         onPlay = { idx -> onPlayTracks(sortedTracks, idx) }
                     )
                     3 -> GenresPane(
                         genres = sortedGenres,
                         animationsEnabled = featherEnabled,
-                        onLongClickGenre = { genre ->
+                        genreContextActions = { genre ->
                             val gTracks = tracks.filter { it.genre.ifBlank { "Unknown Genre" } == genre.genre }
-                            if (gTracks.isNotEmpty()) {
-                                contextMenuTarget = ContextMenuTarget.Group(
-                                    title = genre.genre,
-                                    subtitle = "${gTracks.size} tracks",
-                                    tracks = gTracks
-                                )
-                            }
+                            if (gTracks.isEmpty()) emptyList() else listOf(
+                                MetroMenuOption("play") { onPlayTracks(gTracks, 0) },
+                                MetroMenuOption("shuffle") { onPlayTracks(gTracks.shuffled(), 0) },
+                                MetroMenuOption("play next") {
+                                    onPlayNext(gTracks)
+                                    actionFeedback = "playing next: ${genre.genre.lowercase()}"
+                                },
+                                MetroMenuOption("add to queue") {
+                                    onAddToQueue(gTracks)
+                                    actionFeedback = "added ${gTracks.size} tracks to queue"
+                                },
+                                MetroMenuOption("add to playlist") {
+                                    tracksPendingPlaylist = gTracks
+                                }
+                            )
                         }
                     ) { genre ->
                         val gTracks = tracks.filter { it.genre.ifBlank { "Unknown Genre" } == genre.genre }
@@ -544,8 +588,25 @@ fun LibraryPivotScreen(
                         onShowCreateDialogChange = { showCreatePlaylistDialog = it },
                         playlistTracksFlow = playlistTracksFlow,
                         onOpenPlaylist = onOpenPlaylist,
-                        onLongClickPlaylist = { pl ->
-                            contextMenuTarget = ContextMenuTarget.Playlist(pl)
+                        playlistContextActions = { pl, plTracks ->
+                            buildList {
+                                if (plTracks.isNotEmpty()) {
+                                    add(MetroMenuOption("play") { onPlayTracks(plTracks, 0) })
+                                    add(MetroMenuOption("shuffle") { onPlayTracks(plTracks.shuffled(), 0) })
+                                    add(MetroMenuOption("play next") {
+                                        onPlayNext(plTracks)
+                                        actionFeedback = "playing next: ${pl.name.lowercase()}"
+                                    })
+                                    add(MetroMenuOption("add to queue") {
+                                        onAddToQueue(plTracks)
+                                        actionFeedback = "added ${plTracks.size} tracks to queue"
+                                    })
+                                }
+                                add(MetroMenuOption("delete playlist") {
+                                    onDeletePlaylist(pl.id)
+                                    actionFeedback = "deleted ${pl.name.lowercase()}"
+                                })
+                            }
                         },
                         onCreatePlaylist = onCreatePlaylist,
                         onDeletePlaylist = onDeletePlaylist,
@@ -555,13 +616,27 @@ fun LibraryPivotScreen(
                         safFolders = safFolders,
                         tracks = tracks,
                         animationsEnabled = featherEnabled,
-                        onLongClickFolder = { folderInfo ->
-                            contextMenuTarget = ContextMenuTarget.Folder(
-                                title = folderInfo.leafName,
-                                subtitle = folderInfo.subtitle,
-                                tracks = folderInfo.tracks,
-                                safTreeUri = folderInfo.safTreeUri
-                            )
+                        folderContextActions = { folderInfo ->
+                            buildList {
+                                if (folderInfo.tracks.isNotEmpty()) {
+                                    add(MetroMenuOption("play") { onPlayTracks(folderInfo.tracks, 0) })
+                                    add(MetroMenuOption("shuffle") { onPlayTracks(folderInfo.tracks.shuffled(), 0) })
+                                    add(MetroMenuOption("play next") {
+                                        onPlayNext(folderInfo.tracks)
+                                        actionFeedback = "playing next: ${folderInfo.leafName.lowercase()}"
+                                    })
+                                    add(MetroMenuOption("add to queue") {
+                                        onAddToQueue(folderInfo.tracks)
+                                        actionFeedback = "added ${folderInfo.tracks.size} tracks to queue"
+                                    })
+                                }
+                                folderInfo.safTreeUri?.let { treeUri ->
+                                    add(MetroMenuOption("remove folder") {
+                                        onRemoveSafFolder(treeUri)
+                                        actionFeedback = "removed ${folderInfo.leafName.lowercase()}"
+                                    })
+                                }
+                            }
                         },
                         onOpenFolder = { folderInfo ->
                             onOpenFolder(folderInfo.rawPath, folderInfo.leafName, folderInfo.safTreeUri)
@@ -711,133 +786,6 @@ fun LibraryPivotScreen(
             )
         }
 
-        when (val target = contextMenuTarget) {
-            is ContextMenuTarget.Track -> {
-                val tr = target.track
-                MetroContextActionMenu(
-                    title = tr.title,
-                    subtitle = "${tr.artist} · ${tr.album}",
-                    options = listOf(
-                        MetroMenuOption("play next") {
-                            onPlayNext(listOf(tr))
-                            actionFeedback = "playing next: ${tr.title.lowercase()}"
-                        },
-                        MetroMenuOption("add to queue") {
-                            onAddToQueue(listOf(tr))
-                            actionFeedback = "added to queue: ${tr.title.lowercase()}"
-                        },
-                        MetroMenuOption("add to playlist") {
-                            tracksPendingPlaylist = listOf(tr)
-                        },
-                        MetroMenuOption("go to album") {
-                            onOpenAlbumByName(tr.album)
-                        },
-                        MetroMenuOption("go to artist") {
-                            scrollToLogicalTab(1)
-                        },
-                        MetroMenuOption("track info") {
-                            trackInfoTarget = tr
-                        }
-                    ),
-                    onDismiss = { contextMenuTarget = null }
-                )
-            }
-            is ContextMenuTarget.Group -> {
-                MetroContextActionMenu(
-                    title = target.title,
-                    subtitle = target.subtitle,
-                    options = listOf(
-                        MetroMenuOption("play") {
-                            onPlayTracks(target.tracks, 0)
-                        },
-                        MetroMenuOption("shuffle") {
-                            onPlayTracks(target.tracks.shuffled(), 0)
-                        },
-                        MetroMenuOption("play next") {
-                            onPlayNext(target.tracks)
-                            actionFeedback = "playing next: ${target.title.lowercase()}"
-                        },
-                        MetroMenuOption("add to queue") {
-                            onAddToQueue(target.tracks)
-                            actionFeedback = "added ${target.tracks.size} tracks to queue"
-                        },
-                        MetroMenuOption("add to playlist") {
-                            tracksPendingPlaylist = target.tracks
-                        }
-                    ),
-                    onDismiss = { contextMenuTarget = null }
-                )
-            }
-            is ContextMenuTarget.Playlist -> {
-                val pl = target.playlist
-                val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
-                MetroContextActionMenu(
-                    title = pl.name,
-                    subtitle = "${plTracks.size} tracks",
-                    options = listOf(
-                        MetroMenuOption("play") {
-                            if (plTracks.isNotEmpty()) onPlayTracks(plTracks, 0)
-                        },
-                        MetroMenuOption("shuffle") {
-                            if (plTracks.isNotEmpty()) onPlayTracks(plTracks.shuffled(), 0)
-                        },
-                        MetroMenuOption("play next") {
-                            if (plTracks.isNotEmpty()) {
-                                onPlayNext(plTracks)
-                                actionFeedback = "playing next: ${pl.name.lowercase()}"
-                            }
-                        },
-                        MetroMenuOption("add to queue") {
-                            if (plTracks.isNotEmpty()) {
-                                onAddToQueue(plTracks)
-                                actionFeedback = "added ${plTracks.size} tracks to queue"
-                            }
-                        },
-                        MetroMenuOption("delete playlist") {
-                            onDeletePlaylist(pl.id)
-                            actionFeedback = "deleted ${pl.name.lowercase()}"
-                        }
-                    ),
-                    onDismiss = { contextMenuTarget = null }
-                )
-            }
-            is ContextMenuTarget.Folder -> {
-                val options = buildList {
-                    if (target.tracks.isNotEmpty()) {
-                        add(MetroMenuOption("play") {
-                            onPlayTracks(target.tracks, 0)
-                        })
-                        add(MetroMenuOption("shuffle") {
-                            onPlayTracks(target.tracks.shuffled(), 0)
-                        })
-                        add(MetroMenuOption("play next") {
-                            onPlayNext(target.tracks)
-                            actionFeedback = "playing next: ${target.title.lowercase()}"
-                        })
-                        add(MetroMenuOption("add to queue") {
-                            onAddToQueue(target.tracks)
-                            actionFeedback = "added ${target.tracks.size} tracks to queue"
-                        })
-                    }
-                    target.safTreeUri?.let { treeUri ->
-                        add(MetroMenuOption("remove folder") {
-                            onRemoveSafFolder(treeUri)
-                            actionFeedback = "removed ${target.title.lowercase()}"
-                        })
-                    }
-                }
-                if (options.isNotEmpty()) {
-                    MetroContextActionMenu(
-                        title = target.title,
-                        subtitle = target.subtitle,
-                        options = options,
-                        onDismiss = { contextMenuTarget = null }
-                    )
-                }
-            }
-            null -> Unit
-        }
-
         tracksPendingPlaylist?.let { pending ->
             val countLabel = if (pending.size == 1) "1 track" else "${pending.size} tracks"
             MetroAddToPlaylistDialog(
@@ -873,7 +821,7 @@ private fun AlbumsPane(
     animationsEnabled: Boolean,
     featherEnabled: Boolean,
     onOpenJumpList: () -> Unit,
-    onLongClickAlbum: (AlbumSummary) -> Unit,
+    albumContextActions: (AlbumSummary) -> List<MetroMenuOption>,
     onSelectAlbum: (AlbumSummary) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -896,9 +844,22 @@ private fun AlbumsPane(
                     trackCount = album.trackCount,
                     artUri = album.albumArtUri,
                     animationsEnabled = animationsEnabled,
-                    onLongClick = { onLongClickAlbum(album) },
                     onClick = { onSelectAlbum(album) },
-                    modifier = Modifier.metroListEntrance(idx, featherEnabled)
+                    modifier = Modifier
+                        .metroListEntrance(idx, featherEnabled)
+                        .metroContextMenuAnchor(
+                            actions = { albumContextActions(album) },
+                            anchorContent = {
+                                MetroAlbumLiveTile(
+                                    albumTitle = album.album,
+                                    albumArtist = album.albumArtist,
+                                    trackCount = album.trackCount,
+                                    artUri = album.albumArtUri,
+                                    animationsEnabled = false,
+                                    onClick = {}
+                                )
+                            }
+                        )
                 )
             }
         }
@@ -928,30 +889,38 @@ private fun AlbumsPane(
                     )
                     is GroupedRow.Entry -> {
                         val album = row.item
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        val rowContent: @Composable () -> Unit = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val artReq = remember(album.albumArtUri, context) {
+                                    ImageRequest.Builder(context).data(album.albumArtUri).size(180).crossfade(false).build()
+                                }
+                                AsyncImage(
+                                    model = artReq,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(56.dp).background(colors.surfaceElevated)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(album.album, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${album.albumArtist} · ${album.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .metroListEntrance(row.flatIndex, featherEnabled)
-                                .metroTilt(
-                                    onLongClick = { onLongClickAlbum(album) },
-                                    onClick = { onSelectAlbum(album) }
+                                .metroContextMenuAnchor(
+                                    actions = { albumContextActions(album) },
+                                    anchorContent = rowContent
                                 )
+                                .metroTilt(onClick = { onSelectAlbum(album) })
                         ) {
-                            val artReq = remember(album.albumArtUri, context) {
-                                ImageRequest.Builder(context).data(album.albumArtUri).size(180).crossfade(false).build()
-                            }
-                            AsyncImage(
-                                model = artReq,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(56.dp).background(colors.surfaceElevated)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(album.album, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${album.albumArtist} · ${album.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            rowContent()
                         }
                     }
                 }
@@ -967,7 +936,7 @@ private fun ArtistsPane(
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
     onOpenJumpList: () -> Unit,
-    onLongClickArtist: (ArtistSummary) -> Unit,
+    artistContextActions: (ArtistSummary) -> List<MetroMenuOption>,
     onSelectArtist: (ArtistSummary) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -996,32 +965,39 @@ private fun ArtistsPane(
                 )
                 is GroupedRow.Entry -> {
                     val artist = row.item
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    val rowContent: @Composable () -> Unit = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = artist.artist,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${artist.albumCount} albums · ${artist.trackCount} tracks",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .metroListEntrance(row.flatIndex, animationsEnabled)
-                            .metroTilt(
-                                onLongClick = { onLongClickArtist(artist) },
-                                onClick = { onSelectArtist(artist) }
+                            .metroContextMenuAnchor(
+                                actions = { artistContextActions(artist) },
+                                anchorContent = rowContent
                             )
-                            .padding(vertical = 4.dp)
+                            .metroTilt(onClick = { onSelectArtist(artist) })
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(48.dp).background(colors.accent)
-                        ) {
-                            Text(
-                                text = artist.artist.firstOrNull()?.uppercase() ?: "?",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = colors.onAccent
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column {
-                            Text(artist.artist, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${artist.albumCount} albums · ${artist.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        rowContent()
                     }
                 }
             }
@@ -1036,7 +1012,7 @@ private fun TracksPane(
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
     onOpenJumpList: () -> Unit,
-    onLongClickTrack: (TrackEntity) -> Unit,
+    trackContextActions: (TrackEntity) -> List<MetroMenuOption>,
     onPlay: (Int) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -1065,30 +1041,39 @@ private fun TracksPane(
                 )
                 is GroupedRow.Entry -> {
                     val track = row.item
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    val rowContent: @Composable () -> Unit = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(track.title, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${track.artist} · ${track.album}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (track.isHiRes) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(colors.accent)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("HI-RES", style = MaterialTheme.typography.labelMedium, color = colors.onAccent)
+                                }
+                            }
+                        }
+                    }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .metroListEntrance(row.flatIndex, animationsEnabled)
-                            .metroTilt(
-                                onLongClick = { onLongClickTrack(track) },
-                                onClick = { onPlay(row.flatIndex) }
+                            .metroContextMenuAnchor(
+                                actions = { trackContextActions(track) },
+                                anchorContent = rowContent
                             )
-                            .padding(vertical = 4.dp)
+                            .metroTilt(onClick = { onPlay(row.flatIndex) })
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(track.title, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${track.artist} · ${track.album}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (track.isHiRes) {
-                            Box(
-                                modifier = Modifier
-                                    .background(colors.accent)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text("HI-RES", style = MaterialTheme.typography.labelMedium, color = colors.onAccent)
-                            }
-                        }
+                        rowContent()
                     }
                 }
             }
@@ -1100,7 +1085,7 @@ private fun TracksPane(
 private fun GenresPane(
     genres: List<GenreSummary>,
     animationsEnabled: Boolean,
-    onLongClickGenre: (GenreSummary) -> Unit,
+    genreContextActions: (GenreSummary) -> List<MetroMenuOption>,
     onSelect: (GenreSummary) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -1110,18 +1095,27 @@ private fun GenresPane(
             key = { _, g -> g.genre },
             contentType = { _, _ -> "genre" }
         ) { idx, g ->
-            Column(
+            val rowContent: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp)
+                ) {
+                    Text(g.genre, style = MaterialTheme.typography.headlineMedium, color = colors.onBackground)
+                    Text("${g.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                }
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .metroListEntrance(idx, animationsEnabled)
-                    .metroTilt(
-                        onLongClick = { onLongClickGenre(g) },
-                        onClick = { onSelect(g) }
+                    .metroContextMenuAnchor(
+                        actions = { genreContextActions(g) },
+                        anchorContent = rowContent
                     )
-                    .padding(vertical = 6.dp)
+                    .metroTilt(onClick = { onSelect(g) })
             ) {
-                Text(g.genre, style = MaterialTheme.typography.headlineMedium, color = colors.onBackground)
-                Text("${g.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                rowContent()
             }
         }
     }
@@ -1136,7 +1130,7 @@ private fun PlaylistsPane(
     onShowCreateDialogChange: (Boolean) -> Unit,
     playlistTracksFlow: (Long) -> Flow<List<TrackEntity>>,
     onOpenPlaylist: (PlaylistEntity) -> Unit,
-    onLongClickPlaylist: (PlaylistEntity) -> Unit,
+    playlistContextActions: (PlaylistEntity, List<TrackEntity>) -> List<MetroMenuOption>,
     onCreatePlaylist: (String, List<Long>) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
     onAddTracksToPlaylist: (Long, List<Long>) -> Unit
@@ -1164,6 +1158,7 @@ private fun PlaylistsPane(
         }
     } else {
         LazyColumn(
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1173,41 +1168,50 @@ private fun PlaylistsPane(
                 contentType = { _, _ -> "playlist" }
             ) { idx, pl ->
                 val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                val rowContent: @Composable () -> Unit = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        PlaylistCoverArt(
+                            title = pl.name,
+                            customArtUri = pl.coverArtUri,
+                            tracks = plTracks,
+                            imageSizePx = 180,
+                            placeholderIconSize = 22.dp,
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${plTracks.size} ${if (plTracks.size == 1) "track" else "tracks"}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .metroListEntrance(idx, animationsEnabled)
-                        .metroTilt(
-                            onLongClick = { onLongClickPlaylist(pl) },
-                            onClick = { onOpenPlaylist(pl) }
+                        .metroContextMenuAnchor(
+                            actions = { playlistContextActions(pl, plTracks) },
+                            anchorContent = rowContent
                         )
-                        .padding(vertical = 4.dp)
+                        .metroTilt(onClick = { onOpenPlaylist(pl) })
                 ) {
-                    PlaylistCoverArt(
-                        title = pl.name,
-                        customArtUri = pl.coverArtUri,
-                        tracks = plTracks,
-                        imageSizePx = 180,
-                        placeholderIconSize = 22.dp,
-                        modifier = Modifier.size(56.dp)
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = pl.name,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${plTracks.size} ${if (plTracks.size == 1) "track" else "tracks"}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackgroundMuted,
-                            maxLines = 1
-                        )
-                    }
+                    rowContent()
                 }
             }
         }
@@ -1442,7 +1446,7 @@ private fun FoldersPane(
     safFolders: List<SafFolderEntity>,
     tracks: List<TrackEntity>,
     animationsEnabled: Boolean,
-    onLongClickFolder: (FolderRowModel) -> Unit,
+    folderContextActions: (FolderRowModel) -> List<MetroMenuOption>,
     onOpenFolder: (FolderRowModel) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -1506,73 +1510,82 @@ private fun FoldersPane(
                 key = { _, folder -> folder.rawPath },
                 contentType = { _, _ -> "folder" }
             ) { idx, folder ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                val rowContent: @Composable () -> Unit = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = if (folder.isExternal) {
+                                Modifier
+                                    .size(48.dp)
+                                    .background(colors.accent.copy(alpha = 0.14f))
+                                    .border(1.5.dp, colors.accent)
+                            } else {
+                                Modifier
+                                    .size(48.dp)
+                                    .background(colors.surfaceElevated)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (folder.isExternal) Icons.Default.SdStorage else Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = if (folder.isExternal) colors.accent else colors.onBackgroundMuted,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = folder.leafName,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (folder.isExternal) {
+                                    Box(
+                                        modifier = Modifier
+                                            .border(1.dp, colors.accent)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = "EXTERNAL",
+                                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+                                            color = colors.accent
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = folder.subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .metroListEntrance(idx, animationsEnabled)
-                        .metroTilt(
-                            onLongClick = { onLongClickFolder(folder) },
-                            onClick = { onOpenFolder(folder) }
+                        .metroContextMenuAnchor(
+                            actions = { folderContextActions(folder) },
+                            anchorContent = rowContent
                         )
-                        .padding(vertical = 4.dp)
+                        .metroTilt(onClick = { onOpenFolder(folder) })
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = if (folder.isExternal) {
-                            Modifier
-                                .size(48.dp)
-                                .background(colors.accent.copy(alpha = 0.14f))
-                                .border(1.5.dp, colors.accent)
-                        } else {
-                            Modifier
-                                .size(48.dp)
-                                .background(colors.surfaceElevated)
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (folder.isExternal) Icons.Default.SdStorage else Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = if (folder.isExternal) colors.accent else colors.onBackgroundMuted,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = folder.leafName,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (folder.isExternal) {
-                                Box(
-                                    modifier = Modifier
-                                        .border(1.dp, colors.accent)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = "EXTERNAL",
-                                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
-                                        color = colors.accent
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            text = folder.subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackgroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    rowContent()
                 }
             }
         }
@@ -1770,16 +1783,4 @@ private fun MetroAlphabetSectionHeader(
             )
         }
     }
-}
-
-private sealed interface ContextMenuTarget {
-    data class Track(val track: TrackEntity) : ContextMenuTarget
-    data class Group(val title: String, val subtitle: String, val tracks: List<TrackEntity>) : ContextMenuTarget
-    data class Playlist(val playlist: PlaylistEntity) : ContextMenuTarget
-    data class Folder(
-        val title: String,
-        val subtitle: String,
-        val tracks: List<TrackEntity>,
-        val safTreeUri: String?
-    ) : ContextMenuTarget
 }

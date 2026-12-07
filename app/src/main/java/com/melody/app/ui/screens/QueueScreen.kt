@@ -1,5 +1,6 @@
 package com.melody.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -13,30 +14,34 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -52,13 +57,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.melody.app.data.db.TrackEntity
@@ -70,11 +81,14 @@ import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroEaseIn
 import com.melody.app.ui.metro.MetroEaseOut
+import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 @Composable
@@ -88,13 +102,14 @@ fun QueueScreen(
     onUndoRemove: (Int, TrackEntity) -> Unit = { _, _ -> },
     onClearAfterCurrent: () -> Unit,
     onClearQueue: () -> Unit = {},
-    onSaveAsPlaylist: (String) -> Unit
+    onSaveAsPlaylist: (String) -> Unit,
+    isSheet: Boolean = false,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 100.dp.toPx() }
     val rowHeightPx = with(density) { 64.dp.toPx() }
@@ -152,10 +167,14 @@ fun QueueScreen(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .metroScreenBackground()
-            .statusBarsPadding()
+        modifier = if (isSheet) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .fillMaxSize()
+                .metroScreenBackground()
+                .statusBarsPadding()
+        }
     ) {
         Text(
             text = "queue",
@@ -182,8 +201,8 @@ fun QueueScreen(
         } else {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 itemsIndexed(
@@ -310,7 +329,7 @@ fun QueueScreen(
                                 )
                             }
                             .metroTilt { if (!isDismissing) onPlayAt(latestIdx) }
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -383,8 +402,18 @@ fun QueueScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = { dismissItem(-itemWidthRef[0]) }) {
-                            Icon(Icons.Default.Delete, "Remove", tint = colors.onBackgroundMuted)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .metroTilt(enabled = animationsActive) { dismissItem(-itemWidthRef[0]) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove",
+                                tint = colors.onBackgroundMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -440,7 +469,7 @@ fun QueueScreen(
                 MetroAppBarAction(Icons.Default.DeleteSweep, "clear queue", onClick = onClearQueue)
             )
         }
-        val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
+        val registerBottomBar = if (isSheet) null else com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
         if (registerBottomBar != null) {
             LaunchedEffect(queuePrimaryActions, queueSecondaryActions) {
                 registerBottomBar(
@@ -490,5 +519,245 @@ fun QueueScreen(
                 )
             }
         )
+    }
+}
+
+/**
+ * Partial-height (~75%) Windows Phone Metro slide-up bottom sheet hosting [QueueScreen].
+ * Supports dimmed scrim tap-to-dismiss, Back dismiss, and interactive swipe-down-to-close
+ * when dragging from the header or when the queue list is already at the top.
+ */
+@Composable
+fun MetroQueueBottomSheet(
+    queue: List<TrackEntity>,
+    currentIndex: Int,
+    onDismiss: () -> Unit,
+    onPlayAt: (Int) -> Unit,
+    onRemoveAt: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit = { _, _ -> },
+    onUndoRemove: (Int, TrackEntity) -> Unit = { _, _ -> },
+    onClearAfterCurrent: () -> Unit,
+    onClearQueue: () -> Unit = {},
+    onSaveAsPlaylist: (String) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
+    val sheetProgress = remember { Animatable(if (animationsActive) 0f else 1f) }
+    val dragOffsetY = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
+    val sheetHeightPx = remember { IntArray(1) }
+    val dismissThresholdPx = with(density) { 108.dp.toPx() }
+    val flingVelocityThresholdPx = with(density) { 750.dp.toPx() }
+
+    LaunchedEffect(Unit) {
+        if (!animationsActive) {
+            sheetProgress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        val enterMs = motionConfig.scaleDuration(260)
+        if (enterMs > 0) {
+            sheetProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = enterMs, easing = MetroTurnstileEaseOut)
+            )
+        } else {
+            sheetProgress.snapTo(1f)
+        }
+    }
+
+    fun isAtTop(): Boolean =
+        queue.isEmpty() ||
+            (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+
+    fun dismissAnimated() {
+        if (isDismissing) return
+        isDismissing = true
+        scope.launch {
+            try {
+                if (animationsActive) {
+                    val exitMs = motionConfig.scaleDuration(200)
+                    if (exitMs > 0) {
+                        val h = sheetHeightPx[0].takeIf { it > 0 }?.toFloat()
+                            ?: with(density) { 520.dp.toPx() }
+                        val remainingProgress = (1f - (dragOffsetY.value / h)).coerceIn(0f, 1f)
+                        val scaledMs = (exitMs * remainingProgress).toInt().coerceAtLeast(80)
+                        sheetProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = scaledMs, easing = MetroEaseIn)
+                        )
+                    } else {
+                        sheetProgress.snapTo(0f)
+                    }
+                } else {
+                    sheetProgress.snapTo(0f)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    onDismiss()
+                }
+            }
+        }
+    }
+
+    fun springBack() {
+        if (isDismissing) return
+        scope.launch {
+            if (animationsActive) {
+                dragOffsetY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            } else {
+                dragOffsetY.snapTo(0f)
+            }
+        }
+    }
+
+    BackHandler(enabled = !isDismissing) {
+        dismissAnimated()
+    }
+
+    val pullToDismissConnection = remember(queue.size, animationsActive) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (isDismissing) return available
+                if (source == NestedScrollSource.UserInput && dragOffsetY.value > 0f && available.y < 0f) {
+                    val next = (dragOffsetY.value + available.y).coerceAtLeast(0f)
+                    val consumedY = next - dragOffsetY.value
+                    scope.launch { dragOffsetY.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (isDismissing) return available
+                if (source == NestedScrollSource.UserInput && available.y > 0f && isAtTop()) {
+                    val next = (dragOffsetY.value + available.y).coerceAtLeast(0f)
+                    scope.launch { dragOffsetY.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f) {
+                    if (dragOffsetY.value >= dismissThresholdPx || available.y >= flingVelocityThresholdPx) {
+                        dismissAnimated()
+                    } else {
+                        springBack()
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f && !isDismissing) {
+                    if (dragOffsetY.value >= dismissThresholdPx || available.y >= flingVelocityThresholdPx) {
+                        dismissAnimated()
+                    } else {
+                        springBack()
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Dimmed scrim behind the 75% sheet
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val h = sheetHeightPx[0].takeIf { it > 0 }?.toFloat() ?: 1f
+                    val dragFrac = (dragOffsetY.value / h).coerceIn(0f, 1f)
+                    alpha = (sheetProgress.value * (1f - dragFrac * 0.6f)).coerceIn(0f, 1f)
+                }
+                .background(Color.Black.copy(alpha = 0.65f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { dismissAnimated() }
+        )
+
+        // 75%-height sharp 0dp WP8 Metro sheet
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.75f)
+                .onSizeChanged { sheetHeightPx[0] = it.height }
+                .graphicsLayer {
+                    val h = size.height.coerceAtLeast(1f)
+                    translationY = (1f - sheetProgress.value) * h + dragOffsetY.value
+                }
+                .background(colors.background)
+                .nestedScroll(pullToDismissConnection)
+                .pointerInput(animationsActive) {
+                    var lastDragDeltaY = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { lastDragDeltaY = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (isDismissing) return@detectVerticalDragGestures
+                            if (dragAmount > 0f || dragOffsetY.value > 0f) {
+                                change.consume()
+                                lastDragDeltaY = dragAmount
+                                val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                scope.launch { dragOffsetY.snapTo(next) }
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragOffsetY.value > 0f && !isDismissing) {
+                                if (dragOffsetY.value >= dismissThresholdPx || lastDragDeltaY > 18f) {
+                                    dismissAnimated()
+                                } else {
+                                    springBack()
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            if (dragOffsetY.value > 0f && !isDismissing) {
+                                springBack()
+                            }
+                        }
+                    )
+                }
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.5.dp)
+                    .background(colors.accent)
+            )
+            QueueScreen(
+                queue = queue,
+                currentIndex = currentIndex,
+                onBack = ::dismissAnimated,
+                onPlayAt = onPlayAt,
+                onRemoveAt = onRemoveAt,
+                onMoveItem = onMoveItem,
+                onUndoRemove = onUndoRemove,
+                onClearAfterCurrent = onClearAfterCurrent,
+                onClearQueue = onClearQueue,
+                onSaveAsPlaylist = onSaveAsPlaylist,
+                isSheet = true,
+                listState = listState
+            )
+        }
     }
 }

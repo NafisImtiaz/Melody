@@ -59,6 +59,9 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     @Volatile
     private var config: DspConfig = DspConfig()
 
+    @Volatile
+    var dopPassthroughActive: Boolean = false
+
     private val filters = Array(10) { BiquadFilter() }
 
     // Crossfeed state (first-order 700Hz LP + circular delay ~300us)
@@ -84,8 +87,8 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     fun getConfig(): DspConfig = config
 
-    private fun reconfigureFilters() {
-        val sr = inputAudioFormat.sampleRate.takeIf { it > 0 } ?: 48000
+    private fun reconfigureFilters(sampleRateHz: Int = inputAudioFormat.sampleRate) {
+        val sr = sampleRateHz.takeIf { it > 0 } ?: 48000
         val cfg = config
         cfg.bands.forEachIndexed { index, band ->
             if (index < filters.size) {
@@ -109,7 +112,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (config.bitPerfectMode) {
+        if (config.bitPerfectMode || dopPassthroughActive) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
@@ -128,12 +131,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             inputAudioFormat.channelCount,
             outEncoding
         )
-        reconfigureFilters()
+        reconfigureFilters(inputAudioFormat.sampleRate)
         return outFormat
     }
 
     override fun isActive(): Boolean {
-        return !config.bitPerfectMode && super.isActive()
+        return !config.bitPerfectMode && !dopPassthroughActive && super.isActive()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -320,6 +323,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
+        reconfigureFilters(inputAudioFormat.sampleRate)
         filters.forEach { it.reset() }
         crossfeedDelayBufferL.fill(0.0)
         crossfeedDelayBufferR.fill(0.0)
