@@ -94,25 +94,25 @@ class MetroPivotMathTest {
     }
 
     @Test
-    fun metroAnimationType_fromKeyResolvesKnownAndDefaultsToTurnstile() {
+    fun metroAnimationType_fromKeyResolvesKnownAndDefaultsToTurnstileWholePage() {
         assertThat(MetroAnimationType.fromKey("turnstile")).isEqualTo(MetroAnimationType.TURNSTILE)
         assertThat(MetroAnimationType.fromKey("turnstile_whole_page"))
             .isEqualTo(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
         assertThat(MetroAnimationType.fromKey("classic")).isEqualTo(MetroAnimationType.CLASSIC)
         assertThat(MetroAnimationType.fromKey("zoom")).isEqualTo(MetroAnimationType.ZOOM)
         assertThat(MetroAnimationType.fromKey("fade")).isEqualTo(MetroAnimationType.FADE)
-        assertThat(MetroAnimationType.fromKey("unknown")).isEqualTo(MetroAnimationType.TURNSTILE)
-        assertThat(MetroAnimationType.fromKey(null)).isEqualTo(MetroAnimationType.TURNSTILE)
+        assertThat(MetroAnimationType.fromKey("unknown")).isEqualTo(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
+        assertThat(MetroAnimationType.fromKey(null)).isEqualTo(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
         assertThat(MetroAnimationType.TURNSTILE_WHOLE_PAGE.label).isEqualTo("turnstile – whole page")
     }
 
     @Test
-    fun metroParallaxStrength_fromKeyResolvesKnownAndDefaultsToNormal() {
+    fun metroParallaxStrength_fromKeyResolvesKnownAndDefaultsToStronger() {
         assertThat(MetroParallaxStrength.fromKey("normal")).isEqualTo(MetroParallaxStrength.NORMAL)
         assertThat(MetroParallaxStrength.fromKey("strong")).isEqualTo(MetroParallaxStrength.STRONG)
         assertThat(MetroParallaxStrength.fromKey("stronger")).isEqualTo(MetroParallaxStrength.STRONGER)
-        assertThat(MetroParallaxStrength.fromKey("unknown")).isEqualTo(MetroParallaxStrength.NORMAL)
-        assertThat(MetroParallaxStrength.fromKey(null)).isEqualTo(MetroParallaxStrength.NORMAL)
+        assertThat(MetroParallaxStrength.fromKey("unknown")).isEqualTo(MetroParallaxStrength.STRONGER)
+        assertThat(MetroParallaxStrength.fromKey(null)).isEqualTo(MetroParallaxStrength.STRONGER)
         assertThat(MetroParallaxStrength.STRONG.multiplier).isWithin(0.001f).of(1.35f)
         assertThat(MetroParallaxStrength.STRONGER.multiplier).isWithin(0.001f).of(1.70f)
     }

@@ -1,5 +1,6 @@
 package com.melody.app.ui.metro
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -47,7 +48,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
@@ -74,6 +75,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -88,9 +90,11 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -101,6 +105,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -981,6 +986,10 @@ fun MetroAppBar(
         onExpandedChange(expanded)
     }
 
+    BackHandler(enabled = expanded) {
+        expanded = false
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1005,29 +1014,29 @@ fun MetroAppBar(
             }
             .navigationBarsPadding()
     ) {
+        val visiblePrimary = primaryActions.take(4)
+        val slotWidth = if (visiblePrimary.size >= 4) 56.dp else 64.dp
+        val slotSpacing = if (visiblePrimary.size >= 4) 10.dp else 16.dp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clipToBounds()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { expanded = !expanded }
-                .padding(horizontal = 16.dp, vertical = 11.dp),
-            contentAlignment = Alignment.TopCenter
+                .padding(horizontal = 8.dp, vertical = 11.dp)
         ) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 44.dp)
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
                     },
-                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(slotSpacing, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.Top
             ) {
-                primaryActions.take(4).forEachIndexed { idx, action ->
+                visiblePrimary.forEachIndexed { idx, action ->
                     Box(
-                        modifier = Modifier.width(64.dp),
+                        modifier = Modifier.width(slotWidth),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         AnimatedContent(
@@ -1121,6 +1130,27 @@ fun MetroAppBar(
                             }
                         }
                     }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(width = 44.dp, height = 34.dp)
+                    .graphicsLayer {
+                        alpha = iconAlpha()
+                        translationY = iconTranslationYDp().dp.toPx()
+                    }
+                    .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
+            ) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .background(colors.onBackground, CircleShape)
+                    )
                 }
             }
         }
@@ -1426,50 +1456,135 @@ fun MetroLiveTile(
 }
 
 /**
- * Classic Windows Phone 4x7 Alphabet Jump List overlay.
+ * Classic Windows Phone 4x7 Alphabet Jump List overlay with two-layer Semantic Zoom.
  */
 @Composable
 fun MetroAlphabetJumpList(
     availableLetters: Set<Char>,
     onSelectLetter: (Char) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    zoomProgress: () -> Float = { 1f },
+    isClosing: Boolean = false,
+    pivotOrigin: TransformOrigin = TransformOrigin.Center,
+    onSelectLetterWithOrigin: ((Char, TransformOrigin) -> Unit)? = null
 ) {
     val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val alphabet = remember { listOf('#') + ('A'..'Z').toList() }
+    var gridRootPos by remember { mutableStateOf(Offset.Zero) }
+    var gridSize by remember { mutableStateOf(IntSize.Zero) }
+    val tileCentersInRoot = remember(alphabet.size) { arrayOfNulls<Offset>(alphabet.size) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background.copy(alpha = 0.94f))
-            .clickable { onDismiss() }
-            .statusBarsPadding()
-            .padding(24.dp)
-            .metroSwivelEntrance(),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            ),
         contentAlignment = Alignment.Center
     ) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(4),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = (zoomProgress() * 0.96f).coerceIn(0f, 1f)
+                }
+                .background(colors.background)
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
         ) {
-            items(alphabet, key = { it.code }, contentType = { "jump_letter" }) { letter ->
-                val enabled = letter in availableLetters
-                Box(
-                    contentAlignment = Alignment.BottomStart,
-                    modifier = Modifier
-                        .aspectRatio(1f)
-                        .background(if (enabled) colors.accent else colors.surfaceElevated)
-                        .clickable(enabled = enabled) {
-                            onSelectLetter(letter)
-                            onDismiss()
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        gridRootPos = coords.positionInRoot()
+                        gridSize = coords.size
+                    }
+                    .graphicsLayer {
+                        val p = zoomProgress()
+                        if (isClosing) {
+                            val s = 1f + 0.36f * (1f - p)
+                            scaleX = s
+                            scaleY = s
+                            alpha = ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                            transformOrigin = pivotOrigin
+                        } else {
+                            val s = 1.24f - 0.24f * p
+                            scaleX = s
+                            scaleY = s
+                            alpha = ((p - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin.Center
                         }
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = letter.lowercaseChar().toString(),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = if (enabled) colors.onAccent else colors.onBackgroundMuted
-                    )
+                    }
+            ) {
+                itemsIndexed(
+                    items = alphabet,
+                    key = { _, letter -> letter.code },
+                    contentType = { _, _ -> "jump_letter" }
+                ) { idx, letter ->
+                    val enabled = letter in availableLetters
+                    Box(
+                        contentAlignment = Alignment.BottomStart,
+                        modifier = Modifier
+                            .aspectRatio(1f)
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                val sz = coords.size
+                                tileCentersInRoot[idx] = Offset(
+                                    x = pos.x + sz.width * 0.5f,
+                                    y = pos.y + sz.height * 0.5f
+                                )
+                            }
+                            .background(if (enabled) colors.accent else colors.surfaceElevated)
+                            .then(
+                                if (enabled) {
+                                    Modifier.metroTilt(
+                                        enabled = animationsActive,
+                                        onClick = {
+                                            val origin = tileCentersInRoot[idx]?.let { center ->
+                                                if (gridSize.width > 0 && gridSize.height > 0) {
+                                                    TransformOrigin(
+                                                        pivotFractionX = ((center.x - gridRootPos.x) / gridSize.width.toFloat()).coerceIn(0f, 1f),
+                                                        pivotFractionY = ((center.y - gridRootPos.y) / gridSize.height.toFloat()).coerceIn(0f, 1f)
+                                                    )
+                                                } else {
+                                                    TransformOrigin.Center
+                                                }
+                                            } ?: TransformOrigin.Center
+                                            if (onSelectLetterWithOrigin != null) {
+                                                onSelectLetterWithOrigin(letter, origin)
+                                            } else {
+                                                onSelectLetter(letter)
+                                                onDismiss()
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { }
+                                }
+                            )
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = letter.lowercaseChar().toString(),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = if (enabled) colors.onAccent else colors.onBackgroundMuted
+                        )
+                    }
                 }
             }
         }

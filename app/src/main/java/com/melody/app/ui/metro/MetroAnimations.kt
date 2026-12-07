@@ -69,7 +69,7 @@ enum class MetroAnimationType(val key: String, val label: String) {
         fun fromKey(key: String?): MetroAnimationType =
             entries.firstOrNull { it.key == key }
                 ?: entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
-                ?: TURNSTILE
+                ?: TURNSTILE_WHOLE_PAGE
     }
 }
 
@@ -82,7 +82,7 @@ enum class MetroParallaxStrength(val key: String, val label: String, val multipl
         fun fromKey(key: String?): MetroParallaxStrength =
             entries.firstOrNull { it.key == key }
                 ?: entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
-                ?: NORMAL
+                ?: STRONGER
     }
 }
 
@@ -91,8 +91,8 @@ private const val DEFAULT_PAGE_ANIMATION_SPEED = 0.55f
 @Immutable
 data class MetroMotionConfig(
     val enabled: Boolean = true,
-    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE,
-    val parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.NORMAL
+    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
+    val parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.STRONGER
 ) {
     fun effectiveOverallSpeed(): Float = if (enabled) 1.0f else 0f
 

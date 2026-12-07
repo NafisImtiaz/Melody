@@ -211,10 +211,10 @@ class MelodyViewModel @Inject constructor(
     private val _animationsEnabled = MutableStateFlow(true)
     val animationsEnabled: StateFlow<Boolean> = _animationsEnabled.asStateFlow()
 
-    private val _animationType = MutableStateFlow(MetroAnimationType.TURNSTILE)
+    private val _animationType = MutableStateFlow(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
     val animationType: StateFlow<MetroAnimationType> = _animationType.asStateFlow()
 
-    private val _parallaxStrength = MutableStateFlow(MetroParallaxStrength.NORMAL)
+    private val _parallaxStrength = MutableStateFlow(MetroParallaxStrength.STRONGER)
     val parallaxStrength: StateFlow<MetroParallaxStrength> = _parallaxStrength.asStateFlow()
 
     private val _startupTab = MutableStateFlow(MetroStartupTab.NOW_PLAYING)

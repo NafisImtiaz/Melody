@@ -287,7 +287,6 @@ fun HomePanoramaScreen(
     }
 
     val hasTrack = playback.currentTrack != null
-    var appBarExpanded by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     val primaryActions = remember(
@@ -414,7 +413,7 @@ fun HomePanoramaScreen(
                             }
                     ) {
                         MetroMiniPlayer(
-                            visible = hasTrack && currentLogicalPage != 0 && !appBarExpanded,
+                            visible = hasTrack && currentLogicalPage != 0,
                             playback = playback,
                             positionMsFlow = positionMsFlow,
                             onOpenNowPlaying = onOpenNowPlaying,
@@ -425,8 +424,7 @@ fun HomePanoramaScreen(
 
                         MetroAppBar(
                             primaryActions = primaryActions,
-                            secondaryActions = secondaryActions,
-                            onExpandedChange = { appBarExpanded = it }
+                            secondaryActions = secondaryActions
                         )
                     }
                 }

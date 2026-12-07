@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -271,280 +272,294 @@ fun NowPlayingScreen(
                 }
                 .padding(horizontal = 20.dp)
         ) {
-            // Simple left-aligned WP8.1 title header
-            Text(
-                text = "now playing",
-                style = MaterialTheme.typography.headlineLarge,
-                color = colors.onBackground,
-                modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
-            )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val artworkSize = minOf(maxWidth, (maxHeight - 250.dp).coerceAtLeast(180.dp))
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Simple left-aligned WP8.1 title header
+                    Text(
+                        text = "now playing",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = colors.onBackground,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
+                    )
 
-        // Artwork Carousel OR Synced LRC Lyrics
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            if (showLyrics) {
-                InlineLyricsView(
-                    lrcLines = playback.lrcLines,
-                    staticLyrics = playback.staticLyrics,
-                    positionMsFlow = positionMsFlow,
-                    onSeek = onSeek,
-                    onImportLrc = onImportLrc
-                )
-            } else {
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    pageSpacing = 12.dp,
-                    userScrollEnabled = queue.size > 1,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
-                    val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
-                    val artReq = remember(pageTrack?.albumArtUri, context) {
-                        ImageRequest.Builder(context)
-                            .data(pageTrack?.albumArtUri)
-                            .size(800)
-                            .crossfade(false)
-                            .build()
-                    }
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AsyncImage(
-                            model = artReq,
-                            contentDescription = pageTrack?.album,
-                            contentScale = ContentScale.Crop,
+                    // Artwork Carousel OR Synced LRC Lyrics
+                    if (showLyrics) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(1f)
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            InlineLyricsView(
+                                lrcLines = playback.lrcLines,
+                                staticLyrics = playback.staticLyrics,
+                                positionMsFlow = positionMsFlow,
+                                onSeek = onSeek,
+                                onImportLrc = onImportLrc
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(artworkSize),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondViewportPageCount = 1,
+                                pageSpacing = 12.dp,
+                                userScrollEnabled = queue.size > 1,
+                                modifier = Modifier.fillMaxSize()
+                            ) { page ->
+                                val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
+                                val artReq = remember(pageTrack?.albumArtUri, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(pageTrack?.albumArtUri)
+                                        .size(800)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncImage(
+                                        model = artReq,
+                                        contentDescription = pageTrack?.album,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(artworkSize)
+                                            .background(colors.surfaceElevated)
+                                            .clickable { showLyrics = true }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Technical Audio Signal Path Badge (UAPP-inspired)
+                    if (playback.playbackError != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFA20025))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Playback error: ${playback.playbackError}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onAccent
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (track != null && showAudioQualityBadge) {
+                        val driverLabel = when {
+                            outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · BIT-PERFECT"
+                            outputDevice.isUsbDac -> "USB DAC · DSP"
+                            dspConfig.bitPerfectMode -> "DIRECT · BIT-PERFECT"
+                            else -> outputDevice.name.uppercase()
+                        }
+                        Box(
+                            modifier = Modifier
                                 .background(colors.surfaceElevated)
-                                .clickable { showLyrics = true }
+                                .clickable(onClick = onOpenEqualizer)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accent
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    // Title, Artist & Favourite
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track?.title ?: "No track selected",
+                                style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                    MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    MaterialTheme.typography.headlineSmall
+                                },
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track?.let {
+                                    if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                        "${it.artist} • ${it.album}"
+                                    } else {
+                                        "${it.artist} — ${it.album}"
+                                    }
+                                } ?: "",
+                                style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (track != null) {
+                            IconButton(onClick = { onToggleFavourite(track) }) {
+                                Icon(
+                                    imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = "Favourite",
+                                    tint = if (track.isFavourite) colors.accent else colors.onBackground
+                                )
+                            }
+                        }
+                    }
+
+                    if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                        Wp10NowPlayingSeekBar(
+                            positionMsFlow = positionMsFlow,
+                            durationMs = playback.durationMs,
+                            sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                            onSeek = onSeek
                         )
+
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 8.dp)
+                        ) {
+                            IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    imageVector = MetroIcons.Wp10Previous,
+                                    contentDescription = "Previous",
+                                    tint = colors.onBackground,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                                    contentDescription = "Play/Pause",
+                                    tint = colors.onBackground,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    imageVector = MetroIcons.Wp10Next,
+                                    contentDescription = "Next",
+                                    tint = colors.onBackground,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                        Icons.Default.RepeatOne
+                                    } else {
+                                        Icons.Default.Repeat
+                                    },
+                                    contentDescription = "Repeat",
+                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
+                                        colors.accent
+                                    } else {
+                                        colors.onBackground.copy(alpha = 0.78f)
+                                    },
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = "Shuffle",
+                                    tint = if (playback.shuffleEnabled) {
+                                        colors.accent
+                                    } else {
+                                        colors.onBackground.copy(alpha = 0.78f)
+                                    },
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        // Seekbar + Time (isolated leaf composable so 4Hz position ticks only recompose here)
+                        NowPlayingSeekBar(
+                            positionMsFlow = positionMsFlow,
+                            durationMs = playback.durationMs,
+                            sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                            onSeek = onSeek
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        // Transport controls (WP8.1 circular outline style matching reference video)
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        ) {
+                            IconButton(onClick = onToggleShuffle) {
+                                Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .border(1.5.dp, colors.onBackground, CircleShape)
+                                    .clickable(onClick = onPrevious)
+                            ) {
+                                Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(26.dp))
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .border(2.dp, colors.onBackground, CircleShape)
+                                    .clickable(onClick = onTogglePlayPause)
+                            ) {
+                                Icon(
+                                    imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = colors.onBackground,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .border(1.5.dp, colors.onBackground, CircleShape)
+                                    .clickable(onClick = onNext)
+                            ) {
+                                Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(26.dp))
+                            }
+                            IconButton(onClick = onCycleRepeat) {
+                                Icon(
+                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                    contentDescription = "Repeat",
+                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
+                                )
+                            }
+                        }
+                    }
+
+                    if (!showLyrics) {
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // Technical Audio Signal Path Badge (UAPP-inspired)
-        if (playback.playbackError != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFA20025))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "Playback error: ${playback.playbackError}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onAccent
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-        if (track != null && showAudioQualityBadge) {
-            val driverLabel = when {
-                outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · BIT-PERFECT"
-                outputDevice.isUsbDac -> "USB DAC · DSP"
-                dspConfig.bitPerfectMode -> "DIRECT · BIT-PERFECT"
-                else -> outputDevice.name.uppercase()
-            }
-            Box(
-                modifier = Modifier
-                    .background(colors.surfaceElevated)
-                    .clickable(onClick = onOpenEqualizer)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.accent
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Title, Artist & Favourite
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track?.title ?: "No track selected",
-                    style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
-                    } else {
-                        MaterialTheme.typography.headlineSmall
-                    },
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = track?.let {
-                        if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                            "${it.artist} • ${it.album}"
-                        } else {
-                            "${it.artist} — ${it.album}"
-                        }
-                    } ?: "",
-                    style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                        MaterialTheme.typography.bodyMedium
-                    } else {
-                        MaterialTheme.typography.bodyLarge
-                    },
-                    color = colors.onBackgroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (track != null) {
-                IconButton(onClick = { onToggleFavourite(track) }) {
-                    Icon(
-                        imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favourite",
-                        tint = if (track.isFavourite) colors.accent else colors.onBackground
-                    )
-                }
-            }
-        }
-
-        if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-            Wp10NowPlayingSeekBar(
-                positionMsFlow = positionMsFlow,
-                durationMs = playback.durationMs,
-                sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
-                onSeek = onSeek
-            )
-
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 14.dp)
-            ) {
-                IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = MetroIcons.Wp10Previous,
-                        contentDescription = "Previous",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
-                        contentDescription = "Play/Pause",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = MetroIcons.Wp10Next,
-                        contentDescription = "Next",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
-                            Icons.Default.RepeatOne
-                        } else {
-                            Icons.Default.Repeat
-                        },
-                        contentDescription = "Repeat",
-                        tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
-                            colors.accent
-                        } else {
-                            colors.onBackground.copy(alpha = 0.78f)
-                        },
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = if (playback.shuffleEnabled) {
-                            colors.accent
-                        } else {
-                            colors.onBackground.copy(alpha = 0.78f)
-                        },
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        } else {
-            // Seekbar + Time (isolated leaf composable so 4Hz position ticks only recompose here)
-            NowPlayingSeekBar(
-                positionMsFlow = positionMsFlow,
-                durationMs = playback.durationMs,
-                sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
-                onSeek = onSeek
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // Transport controls (WP8.1 circular outline style matching reference video)
-            Row(
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
-            ) {
-                IconButton(onClick = onToggleShuffle) {
-                    Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .border(1.5.dp, colors.onBackground, CircleShape)
-                        .clickable(onClick = onPrevious)
-                ) {
-                    Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(26.dp))
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(60.dp)
-                        .border(2.dp, colors.onBackground, CircleShape)
-                        .clickable(onClick = onTogglePlayPause)
-                ) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = colors.onBackground,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .border(1.5.dp, colors.onBackground, CircleShape)
-                        .clickable(onClick = onNext)
-                ) {
-                    Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(26.dp))
-                }
-                IconButton(onClick = onCycleRepeat) {
-                    Icon(
-                        imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
-                    )
-                }
-            }
-        }
         }
 
         val primaryActions = remember(sleepSec, showLyrics) {

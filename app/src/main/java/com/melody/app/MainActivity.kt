@@ -562,7 +562,6 @@ class MainActivity : ComponentActivity() {
                 var turnstilePhase by remember { mutableStateOf(TurnstilePhase.Idle) }
                 var appBarTurnstileState by remember { mutableStateOf(TurnstileAppBarState()) }
                 var bottomBarConfig by remember { mutableStateOf(MetroBottomBarConfig()) }
-                var appBarExpanded by remember { mutableStateOf(false) }
                 var collapseSignal by remember { mutableIntStateOf(0) }
                 var showHomeSearch by remember { mutableStateOf(false) }
 
@@ -1084,8 +1083,7 @@ class MainActivity : ComponentActivity() {
 
                             val currentPlayback by vm.playback.collectAsState()
                             val showMini = currentPlayback.currentTrack != null &&
-                                displayedRoute.allowsMiniPlayer(homePage) &&
-                                !appBarExpanded
+                                displayedRoute.allowsMiniPlayer(homePage)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1133,8 +1131,7 @@ class MainActivity : ComponentActivity() {
                                     appBarTurnstileState.translationYDp +
                                         (1f - launchBarAnim.value) * 18f
                                 },
-                                collapseSignal = collapseSignal,
-                                onExpandedChange = { appBarExpanded = it }
+                                collapseSignal = collapseSignal
                             )
                         }
                         }

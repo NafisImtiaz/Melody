@@ -1,16 +1,17 @@
 package com.melody.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -87,14 +89,14 @@ import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroContextActionMenu
+import com.melody.app.ui.metro.MetroEaseOut
 import com.melody.app.ui.metro.MetroMenuOption
 import com.melody.app.ui.metro.MetroPivotEaseOut
 import com.melody.app.ui.metro.MetroPivotHeader
 import com.melody.app.ui.metro.MetroTrackInfoDialog
+import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
-import com.melody.app.ui.metro.MetroEaseIn
-import com.melody.app.ui.metro.MetroEaseOut
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
@@ -102,6 +104,8 @@ import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -196,10 +200,13 @@ fun LibraryPivotScreen(
         }
     }
 
-    var showJumpList by remember { mutableStateOf(false) }
+    var jumpListMounted by remember { mutableStateOf(false) }
+    var isJumpListClosing by remember { mutableStateOf(false) }
+    var jumpZoomOrigin by remember { mutableStateOf(TransformOrigin.Center) }
+    var jumpZoomJob by remember { mutableStateOf<Job?>(null) }
+    val jumpZoomProgress = remember { Animatable(0f) }
     var showSortDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
-    var appBarExpanded by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
     var tracksPendingPlaylist by remember { mutableStateOf<List<TrackEntity>?>(null) }
     var trackInfoTarget by remember { mutableStateOf<TrackEntity?>(null) }
@@ -213,15 +220,6 @@ fun LibraryPivotScreen(
     val albumListState = rememberLazyListState()
     val artistListState = rememberLazyListState()
     val trackListState = rememberLazyListState()
-
-    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, currentLogicalTab) {
-        if (currentLogicalTab == 0 && albumsIsGrid) {
-            showJumpList = false
-        }
-        if (currentLogicalTab !in 0..2) {
-            showJumpList = false
-        }
-    }
 
     val sortedAlbums = remember(albums, albumSort, searchQuery) {
         val base = if (searchQuery.isBlank()) albums else albums.filter {
@@ -300,6 +298,104 @@ fun LibraryPivotScreen(
         else buildSectionHeaderIndexMap(sortedTracks) { it.title }
     }
 
+    val activeHeaderMap = when (currentLogicalTab) {
+        0 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
+        1 -> artistHeaderIndices
+        2 -> trackHeaderIndices
+        else -> emptyMap()
+    }
+    val activeListState = when (currentLogicalTab) {
+        0 -> albumListState
+        1 -> artistListState
+        else -> trackListState
+    }
+
+    fun openJumpList() {
+        jumpZoomJob?.cancel()
+        isJumpListClosing = false
+        jumpZoomOrigin = TransformOrigin.Center
+        jumpListMounted = true
+        jumpZoomJob = scope.launch {
+            val openMs = motionConfig.scaleDuration(170, isPage = true)
+            if (effectiveAnimationsEnabled && openMs > 0) {
+                jumpZoomProgress.snapTo(0f)
+                jumpZoomProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = openMs, easing = MetroEaseOut)
+                )
+            } else {
+                jumpZoomProgress.snapTo(1f)
+            }
+        }
+    }
+
+    fun selectJumpLetter(letter: Char, origin: TransformOrigin) {
+        if (isJumpListClosing) return
+        val targetIdx = activeHeaderMap[letter] ?: return
+        jumpZoomJob?.cancel()
+        jumpZoomOrigin = origin
+        isJumpListClosing = true
+        jumpZoomJob = scope.launch {
+            try {
+                activeListState.scrollToItem(targetIdx)
+                val closeMs = motionConfig.scaleDuration(180, isPage = true)
+                if (effectiveAnimationsEnabled && closeMs > 0) {
+                    jumpZoomProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = closeMs, easing = MetroTurnstileEaseOut)
+                    )
+                } else {
+                    jumpZoomProgress.snapTo(0f)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    jumpZoomProgress.snapTo(0f)
+                    isJumpListClosing = false
+                    jumpListMounted = false
+                }
+            }
+        }
+    }
+
+    fun dismissJumpList() {
+        if (!jumpListMounted || isJumpListClosing) return
+        jumpZoomJob?.cancel()
+        jumpZoomOrigin = TransformOrigin.Center
+        isJumpListClosing = true
+        jumpZoomJob = scope.launch {
+            try {
+                val closeMs = motionConfig.scaleDuration(180, isPage = true)
+                if (effectiveAnimationsEnabled && closeMs > 0) {
+                    jumpZoomProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = closeMs, easing = MetroTurnstileEaseOut)
+                    )
+                } else {
+                    jumpZoomProgress.snapTo(0f)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    jumpZoomProgress.snapTo(0f)
+                    isJumpListClosing = false
+                    jumpListMounted = false
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = jumpListMounted) {
+        dismissJumpList()
+    }
+
+    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, currentLogicalTab) {
+        if ((currentLogicalTab == 0 && albumsIsGrid) || currentLogicalTab !in 0..2) {
+            jumpZoomJob?.cancel()
+            jumpZoomProgress.snapTo(0f)
+            isJumpListClosing = false
+            jumpListMounted = false
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -327,6 +423,24 @@ fun LibraryPivotScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .then(
+                    if (jumpListMounted || jumpZoomProgress.value > 0.001f) {
+                        Modifier.graphicsLayer {
+                            val p = jumpZoomProgress.value
+                            val s = 1f - 0.14f * p
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (isJumpListClosing) {
+                                ((1f - p - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                            } else {
+                                (1f - p * 1.35f).coerceIn(0f, 1f)
+                            }
+                            transformOrigin = TransformOrigin.Center
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             MetroPivotHeader(
                 title = "COLLECTION",
@@ -353,7 +467,7 @@ fun LibraryPivotScreen(
                         showAlphabetHeaders = albumsAlphabetical,
                         animationsEnabled = effectiveAnimationsEnabled,
                         featherEnabled = featherEnabled,
-                        onOpenJumpList = { if (!albumsIsGrid) showJumpList = true },
+                        onOpenJumpList = { if (!albumsIsGrid) openJumpList() },
                         onLongClickAlbum = { album ->
                             val albumTracks = tracks.filter { it.album == album.album }.sortedBy { it.trackNumber }
                             if (albumTracks.isNotEmpty()) {
@@ -371,7 +485,7 @@ fun LibraryPivotScreen(
                         listState = artistListState,
                         showAlphabetHeaders = artistsAlphabetical,
                         animationsEnabled = featherEnabled,
-                        onOpenJumpList = { showJumpList = true },
+                        onOpenJumpList = ::openJumpList,
                         onLongClickArtist = { artist ->
                             val artistTracks = tracks.filter { it.artist == artist.artist }
                             if (artistTracks.isNotEmpty()) {
@@ -392,7 +506,7 @@ fun LibraryPivotScreen(
                         listState = trackListState,
                         showAlphabetHeaders = tracksAlphabetical,
                         animationsEnabled = featherEnabled,
-                        onOpenJumpList = { showJumpList = true },
+                        onOpenJumpList = ::openJumpList,
                         onLongClickTrack = { track ->
                             contextMenuTarget = ContextMenuTarget.Track(track)
                         },
@@ -554,54 +668,23 @@ fun LibraryPivotScreen(
                     )
                 }
             } else {
-                val miniEnterMs = motionConfig.scaleDuration(240)
-                val miniEnterFadeMs = motionConfig.scaleDuration(200)
-                val miniExitMs = motionConfig.scaleDuration(200)
-                val miniExitFadeMs = motionConfig.scaleDuration(160)
-                AnimatedVisibility(
-                    visible = !appBarExpanded,
-                    enter = if (!effectiveAnimationsEnabled || miniEnterMs <= 0) {
-                        EnterTransition.None
-                    } else {
-                        expandVertically(tween(miniEnterMs, easing = MetroEaseOut)) + fadeIn(tween(miniEnterFadeMs))
-                    },
-                    exit = if (!effectiveAnimationsEnabled || miniExitMs <= 0) {
-                        ExitTransition.None
-                    } else {
-                        shrinkVertically(tween(miniExitMs, easing = MetroEaseIn)) + fadeOut(tween(miniExitFadeMs))
-                    }
-                ) {
-                    miniPlayer?.invoke()
-                }
+                miniPlayer?.invoke()
                 MetroAppBar(
                     primaryActions = appBarActions,
-                    secondaryActions = secondaryActions,
-                    onExpandedChange = { appBarExpanded = it }
+                    secondaryActions = secondaryActions
                 )
             }
         }
 
-        if (showJumpList) {
-            val activeHeaderMap = when (currentLogicalTab) {
-                0 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
-                1 -> artistHeaderIndices
-                2 -> trackHeaderIndices
-                else -> emptyMap()
-            }
-            val activeListState = when (currentLogicalTab) {
-                0 -> albumListState
-                1 -> artistListState
-                else -> trackListState
-            }
+        if (jumpListMounted) {
             MetroAlphabetJumpList(
                 availableLetters = activeHeaderMap.keys,
-                onSelectLetter = { letter ->
-                    val targetIdx = activeHeaderMap[letter]
-                    if (targetIdx != null) {
-                        scope.launch { activeListState.animateScrollToItem(targetIdx) }
-                    }
-                },
-                onDismiss = { showJumpList = false }
+                onSelectLetter = { letter -> selectJumpLetter(letter, TransformOrigin.Center) },
+                onDismiss = ::dismissJumpList,
+                zoomProgress = { jumpZoomProgress.value },
+                isClosing = isJumpListClosing,
+                pivotOrigin = jumpZoomOrigin,
+                onSelectLetterWithOrigin = ::selectJumpLetter
             )
         }
 
@@ -1473,19 +1556,29 @@ private fun MetroAlphabetSectionHeader(
 ) {
     val colors = LocalMetroColors.current
     Box(
-        contentAlignment = Alignment.BottomStart,
+        contentAlignment = Alignment.CenterStart,
         modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
             .padding(top = 6.dp, bottom = 2.dp)
-            .size(38.dp)
-            .background(colors.accent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Text(
-            text = letter.lowercaseChar().toString(),
-            style = MaterialTheme.typography.headlineMedium,
-            color = colors.onAccent
-        )
+        Box(
+            contentAlignment = Alignment.BottomStart,
+            modifier = Modifier
+                .size(38.dp)
+                .background(colors.accent)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = letter.lowercaseChar().toString(),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.onAccent
+            )
+        }
     }
 }
 
