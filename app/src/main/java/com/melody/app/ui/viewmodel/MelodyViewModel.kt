@@ -25,8 +25,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.core.content.ContextCompat
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.AudiophileDspProcessor
@@ -295,7 +295,7 @@ class MelodyViewModel @Inject constructor(
     val uiReady: StateFlow<Boolean> = _uiReady.asStateFlow()
 
     private val _entranceCompleted = MutableStateFlow(false)
-    private var pendingControllerAction: ((MediaController) -> Unit)? = null
+    private val pendingControllerActions = mutableListOf<(MediaController) -> Unit>()
 
     private data class InitialPreloadResult(
         val prefs: androidx.datastore.preferences.core.Preferences,
@@ -750,12 +750,13 @@ class MelodyViewModel @Inject constructor(
         val future = MediaController.Builder(context, token).buildAsync()
         controllerFuture = future
         future.addListener({
-            val controller = future.get()
+            val controller = runCatching { future.get() }.getOrNull() ?: return@addListener
             mediaController = controller
             controllerReady.value = true
-            pendingControllerAction?.let { action ->
-                pendingControllerAction = null
-                action(controller)
+            if (pendingControllerActions.isNotEmpty()) {
+                val actions = pendingControllerActions.toList()
+                pendingControllerActions.clear()
+                actions.forEach { it(controller) }
             }
             controller.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -789,7 +790,7 @@ class MelodyViewModel @Inject constructor(
                     _playback.value = _playback.value.copy(repeatMode = repeatMode)
                 }
             })
-        }, MoreExecutors.directExecutor())
+        }, ContextCompat.getMainExecutor(context))
     }
 
     private fun observePlaybackRestore() {
@@ -1018,7 +1019,7 @@ class MelodyViewModel @Inject constructor(
         if (ctrl != null) {
             block(ctrl)
         } else {
-            pendingControllerAction = { connected -> block(connected) }
+            pendingControllerActions.add { connected -> block(connected) }
             ensureMediaControllerConnected()
         }
     }
@@ -1074,16 +1075,18 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun toggleShuffle() {
-        val ctrl = mediaController ?: return
-        ctrl.shuffleModeEnabled = !ctrl.shuffleModeEnabled
+        withController { ctrl ->
+            ctrl.shuffleModeEnabled = !ctrl.shuffleModeEnabled
+        }
     }
 
     fun cycleRepeatMode() {
-        val ctrl = mediaController ?: return
-        ctrl.repeatMode = when (ctrl.repeatMode) {
-            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
+        withController { ctrl ->
+            ctrl.repeatMode = when (ctrl.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
         }
     }
 
@@ -1142,33 +1145,35 @@ class MelodyViewModel @Inject constructor(
 
     fun playNext(tracks: List<TrackEntity>) {
         if (tracks.isEmpty()) return
-        val ctrl = mediaController ?: return
-        val q = _playback.value.queue.toMutableList()
-        if (q.isEmpty() || ctrl.mediaItemCount == 0) {
-            playTracks(tracks, 0)
-            return
+        withController { ctrl ->
+            val q = _playback.value.queue.toMutableList()
+            if (q.isEmpty() || ctrl.mediaItemCount == 0) {
+                playTracks(tracks, 0)
+                return@withController
+            }
+            val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, q.size)
+            val includeArt = _lockScreenAlbumArt.value
+            val items = tracks.map { it.toMediaItem(includeArtwork = includeArt) }
+            q.addAll(insertIdx, tracks)
+            ctrl.addMediaItems(insertIdx, items)
+            _playback.value = _playback.value.copy(queue = q)
         }
-        val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, q.size)
-        val includeArt = _lockScreenAlbumArt.value
-        val items = tracks.map { it.toMediaItem(includeArtwork = includeArt) }
-        q.addAll(insertIdx, tracks)
-        ctrl.addMediaItems(insertIdx, items)
-        _playback.value = _playback.value.copy(queue = q)
     }
 
     fun addToQueue(tracks: List<TrackEntity>) {
         if (tracks.isEmpty()) return
-        val ctrl = mediaController ?: return
-        val q = _playback.value.queue.toMutableList()
-        if (q.isEmpty() || ctrl.mediaItemCount == 0) {
-            playTracks(tracks, 0)
-            return
+        withController { ctrl ->
+            val q = _playback.value.queue.toMutableList()
+            if (q.isEmpty() || ctrl.mediaItemCount == 0) {
+                playTracks(tracks, 0)
+                return@withController
+            }
+            val includeArt = _lockScreenAlbumArt.value
+            val items = tracks.map { it.toMediaItem(includeArtwork = includeArt) }
+            q.addAll(tracks)
+            ctrl.addMediaItems(items)
+            _playback.value = _playback.value.copy(queue = q)
         }
-        val includeArt = _lockScreenAlbumArt.value
-        val items = tracks.map { it.toMediaItem(includeArtwork = includeArt) }
-        q.addAll(tracks)
-        ctrl.addMediaItems(items)
-        _playback.value = _playback.value.copy(queue = q)
     }
 
     fun clearQueueAfterCurrent() {

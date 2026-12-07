@@ -68,7 +68,9 @@ import com.melody.app.ui.metro.TurnstileTransition
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.metroAppLaunchEntrance
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.melody.app.ui.screens.EqualizerDspScreen
 import com.melody.app.ui.screens.HomeInstantSearchOverlay
 import com.melody.app.ui.screens.HomePanoramaScreen
@@ -383,14 +385,9 @@ class MainActivity : ComponentActivity() {
                 return@setContent
             }
 
-            var homePage by remember { mutableStateOf(startupTab.pageIndex) }
-            var hasUserSwipedHome by remember { mutableStateOf(false) }
-            LaunchedEffect(startupTab) {
-                if (!hasUserSwipedHome) {
-                    homePage = startupTab.pageIndex
-                }
-            }
-            var libraryTab by remember { mutableStateOf(0) }
+            var homePage by rememberSaveable { mutableIntStateOf(startupTab.pageIndex) }
+            var hasUserSwipedHome by rememberSaveable { mutableStateOf(false) }
+            var libraryTab by rememberSaveable { mutableIntStateOf(0) }
             val launchTracker = rememberSaveable(
                 saver = Saver(
                     save = { it.lastConsumedTrigger },
@@ -499,8 +496,7 @@ class MainActivity : ComponentActivity() {
                     LocalMetroBackdropHosted provides true
                 ) {
                     val shouldAnimateHostedBar = remember(appOpenTrigger) {
-                        route !is MelodyRoute.Home &&
-                            launchTracker.shouldPlay(appOpenTrigger, animationsEnabled)
+                        launchTracker.shouldPlay(appOpenTrigger, animationsEnabled)
                     }
                     val launchBarAnim = remember(appOpenTrigger, shouldAnimateHostedBar) {
                         Animatable(if (shouldAnimateHostedBar) 0f else 1f)
@@ -510,26 +506,32 @@ class MainActivity : ComponentActivity() {
                             launchBarAnim.snapTo(1f)
                             return@LaunchedEffect
                         }
-                        val barDelayMs = motionConfig.scaleDelay(
-                            WP8_ENTRANCE_BAR_DELAY_MS,
-                            isLaunch = true
-                        )
-                        val barMs = motionConfig.scaleDuration(
-                            WP8_ENTRANCE_BAR_MS,
-                            isLaunch = true
-                        )
-                        withFrameNanos { }
-                        if (barDelayMs > 0L) delay(barDelayMs)
-                        if (barMs > 0) {
-                            launchBarAnim.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(
-                                    durationMillis = barMs,
-                                    easing = MetroWp8PanoramaEaseOut
-                                )
+                        try {
+                            val barDelayMs = motionConfig.scaleDelay(
+                                WP8_ENTRANCE_BAR_DELAY_MS,
+                                isLaunch = true
                             )
-                        } else {
-                            launchBarAnim.snapTo(1f)
+                            val barMs = motionConfig.scaleDuration(
+                                WP8_ENTRANCE_BAR_MS,
+                                isLaunch = true
+                            )
+                            withFrameNanos { }
+                            if (barDelayMs > 0L) delay(barDelayMs)
+                            if (barMs > 0) {
+                                launchBarAnim.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(
+                                        durationMillis = barMs,
+                                        easing = MetroWp8PanoramaEaseOut
+                                    )
+                                )
+                            } else {
+                                launchBarAnim.snapTo(1f)
+                            }
+                        } finally {
+                            withContext(NonCancellable) {
+                                launchBarAnim.snapTo(1f)
+                            }
                         }
                     }
 

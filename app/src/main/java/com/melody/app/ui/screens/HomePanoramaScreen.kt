@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,11 +126,14 @@ import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import com.melody.app.ui.viewmodel.PlaybackUiState
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 private const val HOME_PANORAMA_PAGE_COUNT = 3
@@ -189,23 +193,10 @@ fun HomePanoramaScreen(
         pageCount = { HOME_PANORAMA_VIRTUAL_PAGE_COUNT }
     )
     val currentLogicalPage = wrapPanoramaPageIndex(pagerState.currentPage, HOME_PANORAMA_PAGE_COUNT)
-    LaunchedEffect(initialPage) {
-        val targetLogical = initialPage.coerceIn(0, HOME_PANORAMA_PAGE_COUNT - 1)
-        val currentLogical = wrapPanoramaPageIndex(pagerState.currentPage, HOME_PANORAMA_PAGE_COUNT)
-        if (currentLogical != targetLogical) {
-            val rawDelta = targetLogical - currentLogical
-            val shortestDelta = when {
-                rawDelta > HOME_PANORAMA_PAGE_COUNT / 2 -> rawDelta - HOME_PANORAMA_PAGE_COUNT
-                rawDelta < -(HOME_PANORAMA_PAGE_COUNT / 2) -> rawDelta + HOME_PANORAMA_PAGE_COUNT
-                else -> rawDelta
-            }
-            pagerState.scrollToPage(
-                (pagerState.currentPage + shortestDelta).coerceIn(0, HOME_PANORAMA_VIRTUAL_PAGE_COUNT - 1)
-            )
-        }
-    }
-    LaunchedEffect(currentLogicalPage) {
-        onPageChanged(currentLogicalPage)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { wrapPanoramaPageIndex(pagerState.settledPage, HOME_PANORAMA_PAGE_COUNT) }
+            .distinctUntilChanged()
+            .collect { onPageChanged(it) }
     }
 
     val entranceRunKey = remember(launchTrigger) {
@@ -225,58 +216,66 @@ fun HomePanoramaScreen(
             onEntranceComplete()
             return@LaunchedEffect
         }
-        onLaunchEntranceConsumed()
-        val scaleAlphaMs = motionConfig.scaleDuration(WP8_ENTRANCE_SCALE_ALPHA_MS, isLaunch = true)
-        val glideMs = motionConfig.scaleDuration(WP8_ENTRANCE_GLIDE_MS, isLaunch = true)
-        val barDelayMs = motionConfig.scaleDelay(WP8_ENTRANCE_BAR_DELAY_MS, isLaunch = true)
-        val barMs = motionConfig.scaleDuration(WP8_ENTRANCE_BAR_MS, isLaunch = true)
-        withFrameNanos { }
-        if (entranceRunKey == 0) {
+        try {
+            onLaunchEntranceConsumed()
+            val scaleAlphaMs = motionConfig.scaleDuration(WP8_ENTRANCE_SCALE_ALPHA_MS, isLaunch = true)
+            val glideMs = motionConfig.scaleDuration(WP8_ENTRANCE_GLIDE_MS, isLaunch = true)
+            val barDelayMs = motionConfig.scaleDelay(WP8_ENTRANCE_BAR_DELAY_MS, isLaunch = true)
+            val barMs = motionConfig.scaleDuration(WP8_ENTRANCE_BAR_MS, isLaunch = true)
             withFrameNanos { }
+            if (entranceRunKey == 0) {
+                withFrameNanos { }
+            }
+            coroutineScope {
+                launch {
+                    if (scaleAlphaMs > 0) {
+                        entranceScaleAlpha.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = scaleAlphaMs,
+                                easing = FastOutSlowInEasing
+                            )
+                        )
+                    } else {
+                        entranceScaleAlpha.snapTo(1f)
+                    }
+                }
+                launch {
+                    if (glideMs > 0) {
+                        entranceGlide.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = glideMs,
+                                easing = MetroWp8PanoramaEaseOut
+                            )
+                        )
+                    } else {
+                        entranceGlide.snapTo(1f)
+                    }
+                }
+                launch {
+                    delay(barDelayMs)
+                    if (barMs > 0) {
+                        entranceBottomBar.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = barMs,
+                                easing = MetroWp8PanoramaEaseOut
+                            )
+                        )
+                    } else {
+                        entranceBottomBar.snapTo(1f)
+                    }
+                }
+            }
+            onEntranceComplete()
+        } finally {
+            withContext(NonCancellable) {
+                entranceScaleAlpha.snapTo(1f)
+                entranceGlide.snapTo(1f)
+                entranceBottomBar.snapTo(1f)
+            }
         }
-        coroutineScope {
-            launch {
-                if (scaleAlphaMs > 0) {
-                    entranceScaleAlpha.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = scaleAlphaMs,
-                            easing = FastOutSlowInEasing
-                        )
-                    )
-                } else {
-                    entranceScaleAlpha.snapTo(1f)
-                }
-            }
-            launch {
-                if (glideMs > 0) {
-                    entranceGlide.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = glideMs,
-                            easing = MetroWp8PanoramaEaseOut
-                        )
-                    )
-                } else {
-                    entranceGlide.snapTo(1f)
-                }
-            }
-            launch {
-                delay(barDelayMs)
-                if (barMs > 0) {
-                    entranceBottomBar.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = barMs,
-                            easing = MetroWp8PanoramaEaseOut
-                        )
-                    )
-                } else {
-                    entranceBottomBar.snapTo(1f)
-                }
-            }
-        }
-        onEntranceComplete()
     }
 
     LaunchedEffect(effectiveAnimationsEnabled) {
