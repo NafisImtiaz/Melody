@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -83,7 +84,9 @@ import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.metroScreenBackground
+import com.melody.app.ui.metro.metroTilt
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
+import com.melody.app.ui.viewmodel.DeviceDspProfile
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import kotlinx.coroutines.launch
 
@@ -103,7 +106,10 @@ fun SettingsScreen(
     keepScreenOn: Boolean = false,
     lockScreenAlbumArt: Boolean = true,
     outputDevice: ActiveOutputDevice,
+    isBitExact: Boolean = false,
     dspConfig: DspConfig,
+    autoSwitchDsp: Boolean = true,
+    linkedProfile: DeviceDspProfile? = null,
     gaplessPlayback: Boolean = true,
     crossfadeSec: Int = 0,
     audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
@@ -145,6 +151,9 @@ fun SettingsScreen(
     onSetKeepScreenOn: (Boolean) -> Unit = {},
     onSetLockScreenAlbumArt: (Boolean) -> Unit = {},
     onToggleBitPerfect: (Boolean) -> Unit,
+    onUpdateDspConfig: (DspConfig) -> Unit = {},
+    onSetAutoSwitchDsp: (Boolean) -> Unit = {},
+    onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
     onSetGaplessPlayback: (Boolean) -> Unit = {},
     onSetReplayGainMode: (ReplayGainMode) -> Unit = {},
     onSetReplayGainPreAmpDb: (Float) -> Unit = {},
@@ -170,7 +179,8 @@ fun SettingsScreen(
     onImportBackup: () -> Unit = {},
     onClearArtworkCache: () -> Unit = {},
     onExportDebugLog: () -> String = { "" },
-    onCheckForUpdate: () -> Unit = {}
+    onCheckForUpdate: () -> Unit = {},
+    onOpenAudioInspection: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -395,6 +405,51 @@ fun SettingsScreen(
                         val bitPerfect = dspConfig.bitPerfectMode
                         val replayGainActive = !bitPerfect && dspConfig.replayGainMode != ReplayGainMode.OFF
 
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "audio inspection",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onBackgroundMuted
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .border(2.dp, colors.onBackground, RectangleShape)
+                                    .background(colors.background)
+                                    .metroTilt(onClick = onOpenAudioInspection)
+                                    .padding(horizontal = 14.dp)
+                            ) {
+                                Text(
+                                    text = outputDevice.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .border(
+                                            1.dp,
+                                            if (isBitExact) colors.accent else colors.onBackgroundMuted,
+                                            RectangleShape
+                                        )
+                                        .background(if (isBitExact) colors.accent else Color.Transparent)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = if (isBitExact) "BIT-EXACT" else "OS MIXER",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isBitExact) colors.onAccent else colors.onBackgroundMuted
+                                    )
+                                }
+                            }
+                        }
+
                         Text("active output device", style = metroSettingTitleStyle(), color = colors.onBackground)
                         Column(
                             modifier = Modifier
@@ -499,6 +554,65 @@ fun SettingsScreen(
                             selectedOption = dsdTargetPcmRate,
                             optionLabel = { it.label },
                             onSelect = onSetDsdTargetPcmRate
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+                        MetroSectionHeader("DSP & EFFECTS")
+
+                        MetroToggleSettingRow(
+                            title = "crossfeed",
+                            subtitle = "Natural speaker-like headphone staging",
+                            checked = dspConfig.crossfeedEnabled,
+                            enabled = !bitPerfect,
+                            onCheckedChange = { onUpdateDspConfig(dspConfig.copy(crossfeedEnabled = it)) }
+                        )
+
+                        if (dspConfig.crossfeedEnabled) {
+                            MetroSliderSettingRow(
+                                title = "crossfeed level",
+                                valueLabel = "${(dspConfig.crossfeedLevel * 100f).roundToInt()}%",
+                                subtitle = "Amount of cross-channel blending",
+                                value = dspConfig.crossfeedLevel.coerceIn(0f, 0.75f),
+                                onValueChange = { onUpdateDspConfig(dspConfig.copy(crossfeedLevel = it.coerceIn(0f, 0.75f))) },
+                                valueRange = 0f..0.75f,
+                                minLabel = "0%",
+                                maxLabel = "75%",
+                                enabled = !bitPerfect
+                            )
+                        }
+
+                        MetroSliderSettingRow(
+                            title = "stereo balance",
+                            valueLabel = when {
+                                dspConfig.balance < -0.05f -> "L ${(-dspConfig.balance * 100f).roundToInt()}%"
+                                dspConfig.balance > 0.05f -> "R ${(dspConfig.balance * 100f).roundToInt()}%"
+                                else -> "Center"
+                            },
+                            subtitle = "Shift left/right output balance",
+                            value = dspConfig.balance.coerceIn(-1f, 1f),
+                            onValueChange = { onUpdateDspConfig(dspConfig.copy(balance = it.coerceIn(-1f, 1f))) },
+                            valueRange = -1f..1f,
+                            minLabel = "L 100%",
+                            maxLabel = "R 100%",
+                            enabled = !bitPerfect
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "auto-assign eq/dsp to this device",
+                            subtitle = if (linkedProfile != null) {
+                                "Linked: ${linkedProfile.label}"
+                            } else {
+                                "Link current EQ/DSP profile to ${outputDevice.deviceKey}"
+                            },
+                            checked = linkedProfile != null,
+                            onCheckedChange = onToggleLinkCurrentDevice
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "auto-switch profiles by device",
+                            subtitle = "Automatically load saved EQ/DSP when output changes",
+                            checked = autoSwitchDsp,
+                            onCheckedChange = onSetAutoSwitchDsp
                         )
 
                         Spacer(Modifier.height(8.dp))

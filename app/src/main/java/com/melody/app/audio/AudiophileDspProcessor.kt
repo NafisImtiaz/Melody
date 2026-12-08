@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -30,13 +31,15 @@ data class DspConfig(
     val eqEnabled: Boolean = true,
     val bands: List<EqBandConfig> = defaultEqBands(),
     val preAmpDb: Float = 0f,
+    val autoPreAmpEnabled: Boolean = false,
     val crossfeedEnabled: Boolean = false,
     val crossfeedLevel: Float = 0.35f, // 0..1
     val balance: Float = 0f, // -1f (Left) .. +1f (Right)
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
     val replayGainPreAmpDb: Float = 0f,
     val currentTrackReplayGainDb: Float = 0f,
-    val currentAlbumReplayGainDb: Float = 0f
+    val currentAlbumReplayGainDb: Float = 0f,
+    val softLimiterEnabled: Boolean = true
 ) {
     companion object {
         val DEFAULT_FREQUENCIES = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
@@ -60,6 +63,9 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     private var config: DspConfig = DspConfig()
 
     @Volatile
+    private var activeSampleRateHz: Int = 48000
+
+    @Volatile
     var dopPassthroughActive: Boolean = false
 
     private val filters = Array(10) { BiquadFilter() }
@@ -80,6 +86,41 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     private val _spectrumFlow = MutableStateFlow(FloatArray(32))
     val spectrumFlow: StateFlow<FloatArray> = _spectrumFlow.asStateFlow()
 
+    private val totalBlocksProcessed = AtomicLong(0L)
+    private val modifiedBlocksCount = AtomicLong(0L)
+
+    fun getTotalBlocksProcessed(): Long = totalBlocksProcessed.get()
+
+    fun getModifiedBlocksCount(): Long = modifiedBlocksCount.get()
+
+    fun resetBlockCounters() {
+        totalBlocksProcessed.set(0L)
+        modifiedBlocksCount.set(0L)
+    }
+
+    fun isDspBypassed(): Boolean {
+        val cfg = config
+        if (cfg.bitPerfectMode || dopPassthroughActive) return true
+        return !hasAnyActiveStage(cfg)
+    }
+
+    private fun hasAnyActiveStage(cfg: DspConfig): Boolean {
+        if (cfg.softLimiterEnabled) return true
+        if (cfg.preAmpDb != 0f || cfg.balance != 0f) return true
+        if (cfg.replayGainMode != ReplayGainMode.OFF) return true
+        if (cfg.crossfeedEnabled && cfg.crossfeedLevel > 0f) return true
+        if (cfg.eqEnabled && cfg.bands.any {
+                it.enabled && (
+                    it.gainDb != 0f ||
+                        it.type == EqFilterType.LOW_CUT ||
+                        it.type == EqFilterType.HIGH_CUT ||
+                        it.type == EqFilterType.NOTCH
+                    )
+            }
+        ) return true
+        return false
+    }
+
     fun updateConfig(newConfig: DspConfig) {
         config = newConfig
         reconfigureFilters()
@@ -87,8 +128,9 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     fun getConfig(): DspConfig = config
 
-    private fun reconfigureFilters(sampleRateHz: Int = inputAudioFormat.sampleRate) {
-        val sr = sampleRateHz.takeIf { it > 0 } ?: 48000
+    private fun reconfigureFilters(sampleRateHz: Int = activeSampleRateHz) {
+        val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
+        activeSampleRateHz = sr
         val cfg = config
         cfg.bands.forEachIndexed { index, band ->
             if (index < filters.size) {
@@ -144,6 +186,10 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val cfg = config
+        totalBlocksProcessed.incrementAndGet()
+        if (!cfg.bitPerfectMode && !dopPassthroughActive && hasAnyActiveStage(cfg)) {
+            modifiedBlocksCount.incrementAndGet()
+        }
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         val encoding = inputAudioFormat.encoding
         val bytesPerSample = when (encoding) {
@@ -183,7 +229,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             ReplayGainMode.TRACK -> cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb
             ReplayGainMode.ALBUM -> cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb
         }
-        val masterGain = 10.0.pow(((cfg.preAmpDb + rgDb).coerceIn(-24f, 18f)) / 20.0)
+        val autoHeadroomDb = if (cfg.autoPreAmpEnabled && cfg.eqEnabled) {
+            -(cfg.bands.filter { it.enabled }.maxOfOrNull { it.gainDb }?.coerceAtLeast(0f) ?: 0f)
+        } else {
+            0f
+        }
+        val masterGain = 10.0.pow(((cfg.preAmpDb + autoHeadroomDb + rgDb).coerceIn(-24f, 18f)) / 20.0)
         val leftGain = if (cfg.balance > 0f) (1f - cfg.balance).toDouble() else 1.0
         val rightGain = if (cfg.balance < 0f) (1f + cfg.balance).toDouble() else 1.0
         val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
@@ -203,7 +254,13 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             if (cfg.eqEnabled) {
                 for (b in filters.indices) {
                     val band = cfg.bands.getOrNull(b)
-                    if (band != null && band.enabled && (band.gainDb != 0f || band.type == EqFilterType.LOW_CUT || band.type == EqFilterType.HIGH_CUT)) {
+                    if (band != null && band.enabled && (
+                            band.gainDb != 0f ||
+                                band.type == EqFilterType.LOW_CUT ||
+                                band.type == EqFilterType.HIGH_CUT ||
+                                band.type == EqFilterType.NOTCH
+                            )
+                    ) {
                         l = filters[b].processSample(0, l)
                         if (channels >= 2) {
                             r = filters[b].processSample(1, r)
@@ -229,8 +286,13 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 r = newR
             }
 
-            l = softLimit(l * leftGain)
-            r = softLimit(r * rightGain)
+            if (cfg.softLimiterEnabled) {
+                l = softLimit(l * leftGain)
+                r = softLimit(r * rightGain)
+            } else {
+                l = (l * leftGain).coerceIn(-1.0, 1.0)
+                r = (r * rightGain).coerceIn(-1.0, 1.0)
+            }
 
             writeSample(l)
             if (channels >= 2) {
@@ -252,7 +314,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     private fun softLimit(x: Double): Double {
-        return if (x > 0.95 || x < -0.95) tanh(x) else x
+        return if (x > 0.944 || x < -0.944) tanh(x) else x
     }
 
     private fun computeSpectrumBars() {

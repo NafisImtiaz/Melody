@@ -110,6 +110,8 @@ class LibraryRepository @Inject constructor(
         dao.updatePlaylistCoverArt(playlistId, coverArtUri)
     }
 
+    suspend fun renamePlaylist(playlistId: Long, name: String) = dao.renamePlaylist(playlistId, name)
+
     suspend fun deletePlaylist(playlistId: Long) = dao.deletePlaylist(playlistId)
 
     suspend fun saveEqPreset(preset: EqPresetEntity): Long = dao.upsertEqPreset(preset)

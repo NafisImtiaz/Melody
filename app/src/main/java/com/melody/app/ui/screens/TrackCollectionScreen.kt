@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
@@ -361,6 +362,7 @@ fun PlaylistDetailScreen(
     onAddToQueue: (List<TrackEntity>) -> Unit = {},
     onChangeArt: () -> Unit,
     onResetArt: () -> Unit,
+    onRenamePlaylist: (String) -> Unit = {},
     onDeletePlaylist: () -> Unit,
     miniPlayer: (@Composable () -> Unit)? = null
 ) {
@@ -375,6 +377,7 @@ fun PlaylistDetailScreen(
     var selectedRemoveIds by remember { mutableStateOf(emptySet<Long>()) }
     var showAddSongsPicker by remember { mutableStateOf(false) }
     var addSongSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var showRenameSheet by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showAddSongsPicker) {
         addSongSelectedIds = emptySet()
@@ -496,6 +499,13 @@ fun PlaylistDetailScreen(
                         icon = Icons.Default.Shuffle,
                         label = "shuffle",
                         onClick = { if (playlistTracks.isNotEmpty()) onShuffleAll() }
+                    )
+                )
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.Edit,
+                        label = "rename playlist",
+                        onClick = { showRenameSheet = true }
                     )
                 )
                 add(
@@ -737,6 +747,18 @@ fun PlaylistDetailScreen(
                 )
             }
         }
+    }
+
+    if (showRenameSheet) {
+        MetroPlaylistNameSheet(
+            title = "rename playlist",
+            initialName = playlist.name,
+            onSave = { newName ->
+                onRenamePlaylist(newName)
+                showRenameSheet = false
+            },
+            onDismiss = { showRenameSheet = false }
+        )
     }
 }
 

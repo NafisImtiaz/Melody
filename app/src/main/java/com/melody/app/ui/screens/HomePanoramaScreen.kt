@@ -433,6 +433,7 @@ fun HomePanoramaScreen(
                             visible = hasTrack && currentLogicalPage != 0,
                             playback = playback,
                             positionMsFlow = positionMsFlow,
+                            controlStyle = nowPlayingControlStyle,
                             onOpenNowPlaying = onOpenNowPlaying,
                             onTogglePlayPause = onTogglePlayPause,
                             onPrevious = onPrevious,

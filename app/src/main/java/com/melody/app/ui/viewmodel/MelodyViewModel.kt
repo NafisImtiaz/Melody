@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -30,6 +31,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
+import com.melody.app.audio.AudioInspectionLogic
+import com.melody.app.audio.AudioInspectionState
+import com.melody.app.audio.AudioStreamTelemetry
 import com.melody.app.audio.AudiophileDspProcessor
 import com.melody.app.audio.DsdConversionQuality
 import com.melody.app.audio.DsdTargetPcmRate
@@ -40,6 +44,7 @@ import com.melody.app.audio.MelodyPlaybackService
 import com.melody.app.audio.PlaybackSettingsManager
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.audio.UsbDacManager
+import com.melody.app.audio.UsbInspectionTelemetry
 import com.melody.app.data.AppUpdateManager
 import com.melody.app.data.LibraryRepository
 import com.melody.app.data.ReleaseInfo
@@ -121,6 +126,15 @@ private val KEY_SHOW_AUDIO_BADGE = booleanPreferencesKey("show_audio_quality_bad
 private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
 private val KEY_LOCK_SCREEN_ART = booleanPreferencesKey("lock_screen_album_art")
 private val KEY_BIT_PERFECT_MODE = booleanPreferencesKey("bit_perfect_mode")
+private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+private val KEY_EQ_BANDS_JSON = stringPreferencesKey("eq_bands_serialized")
+private val KEY_EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+private val KEY_EQ_AUTO_PREAMP = booleanPreferencesKey("eq_auto_preamp")
+private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("crossfeed_enabled")
+private val KEY_CROSSFEED_LEVEL = floatPreferencesKey("crossfeed_level")
+private val KEY_STEREO_BALANCE = floatPreferencesKey("stereo_balance")
+private val KEY_SOFT_LIMITER_ENABLED = booleanPreferencesKey("soft_limiter_enabled")
+private val KEY_RENEGOTIATE_ON_DAC_CONNECT = booleanPreferencesKey("renegotiate_on_dac_connect")
 private val KEY_GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
 private val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
 private val KEY_REPLAY_GAIN_PREAMP = floatPreferencesKey("replay_gain_preamp_db")
@@ -260,6 +274,15 @@ class MelodyViewModel @Inject constructor(
 
     private val _dsdTargetPcmRate = MutableStateFlow(DsdTargetPcmRate.RATE_88200)
     val dsdTargetPcmRate: StateFlow<DsdTargetPcmRate> = _dsdTargetPcmRate.asStateFlow()
+
+    private val _softLimiterEnabled = MutableStateFlow(true)
+    val softLimiterEnabled: StateFlow<Boolean> = _softLimiterEnabled.asStateFlow()
+
+    private val _renegotiateOnDacConnect = MutableStateFlow(true)
+    val renegotiateOnDacConnect: StateFlow<Boolean> = _renegotiateOnDacConnect.asStateFlow()
+
+    private val _audioInspectionBanner = MutableStateFlow<String?>(null)
+    val audioInspectionBanner: StateFlow<String?> = _audioInspectionBanner.asStateFlow()
 
     private val _resumeOnLaunch = MutableStateFlow(true)
     val resumeOnLaunch: StateFlow<Boolean> = _resumeOnLaunch.asStateFlow()
@@ -444,6 +467,16 @@ class MelodyViewModel @Inject constructor(
         _lockScreenAlbumArt.value = prefs[KEY_LOCK_SCREEN_ART] ?: true
 
         val bitPerfect = prefs[KEY_BIT_PERFECT_MODE] ?: false
+        val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
+        val savedBands = prefs[KEY_EQ_BANDS_JSON]?.let { deserializeBands(it) }?.takeIf { it.size == 10 }
+            ?: DspConfig.defaultEqBands()
+        val preAmpDb = (prefs[KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-15f, 15f)
+        val autoPreAmp = prefs[KEY_EQ_AUTO_PREAMP] ?: false
+        val crossfeedEnabled = prefs[KEY_CROSSFEED_ENABLED] ?: false
+        val crossfeedLevel = (prefs[KEY_CROSSFEED_LEVEL] ?: 0.35f).coerceIn(0f, 0.75f)
+        val stereoBalance = (prefs[KEY_STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f)
+        val softLimiter = prefs[KEY_SOFT_LIMITER_ENABLED] ?: true
+        val renegotiateDac = prefs[KEY_RENEGOTIATE_ON_DAC_CONNECT] ?: true
         val gapless = prefs[KEY_GAPLESS_PLAYBACK] ?: true
         val rgMode = prefs[KEY_REPLAY_GAIN_MODE]?.let { raw ->
             runCatching { ReplayGainMode.valueOf(raw) }.getOrNull()
@@ -466,6 +499,8 @@ class MelodyViewModel @Inject constructor(
         _audioFocusMode.value = focusMode
         _dsdConversionQuality.value = dsdQuality
         _dsdTargetPcmRate.value = dsdTargetRate
+        _softLimiterEnabled.value = softLimiter
+        _renegotiateOnDacConnect.value = renegotiateDac
         _resumeOnLaunch.value = resumeLaunch
         _pauseOnDisconnect.value = pauseDisconnect
         _autoPlayOnConnect.value = autoPlayConnect
@@ -524,6 +559,14 @@ class MelodyViewModel @Inject constructor(
         updateDspConfig(
             _dspConfig.value.copy(
                 bitPerfectMode = bitPerfect,
+                eqEnabled = eqEnabled,
+                bands = savedBands,
+                preAmpDb = preAmpDb,
+                autoPreAmpEnabled = autoPreAmp,
+                crossfeedEnabled = crossfeedEnabled,
+                crossfeedLevel = crossfeedLevel,
+                balance = stereoBalance,
+                softLimiterEnabled = softLimiter,
                 replayGainMode = rgMode,
                 replayGainPreAmpDb = rgPreAmp,
                 currentTrackReplayGainDb = preloaded.lastTrack?.replayGainTrackDb ?: _dspConfig.value.currentTrackReplayGainDb,
@@ -540,7 +583,8 @@ class MelodyViewModel @Inject constructor(
                 autoPlayOnConnect = autoPlayConnect,
                 volumeButtonSkip = volSkip,
                 dsdConversionQuality = dsdQuality,
-                dsdTargetPcmRate = dsdTargetRate
+                dsdTargetPcmRate = dsdTargetRate,
+                renegotiateOnDacConnect = renegotiateDac
             )
         }
     }
@@ -662,6 +706,16 @@ class MelodyViewModel @Inject constructor(
 
     private val _sleepTimerRemainingSec = MutableStateFlow(0)
     val sleepTimerRemainingSec: StateFlow<Int> = _sleepTimerRemainingSec.asStateFlow()
+
+    val audioInspectionState: StateFlow<AudioInspectionState> = combine(
+        usbDacManager.telemetry,
+        playbackSettingsManager.streamTelemetry,
+        _dspConfig,
+        _playback,
+        _positionMs
+    ) { usbTel, streamTel, dspCfg, pb, _ ->
+        buildAudioInspectionState(usbTel, streamTel, dspCfg, pb)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AudioInspectionState())
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -1267,6 +1321,12 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun renamePlaylist(playlistId: Long, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch { repository.renamePlaylist(playlistId, trimmed) }
+    }
+
     fun deletePlaylist(playlistId: Long) {
         viewModelScope.launch { repository.deletePlaylist(playlistId) }
     }
@@ -1404,6 +1464,8 @@ class MelodyViewModel @Inject constructor(
         viewModelScope.launch { repository.removeExcludedFolder(path) }
     }
 
+    private var eqPersistJob: Job? = null
+
     // DSP actions
     fun updateDspConfig(newConfig: DspConfig) {
         val prev = _dspConfig.value
@@ -1425,12 +1487,50 @@ class MelodyViewModel @Inject constructor(
                 context.playbackDataStore.edit { it[KEY_REPLAY_GAIN_PREAMP] = newConfig.replayGainPreAmpDb }
             }
         }
+        if (prev.eqEnabled != newConfig.eqEnabled ||
+            prev.bands != newConfig.bands ||
+            prev.preAmpDb != newConfig.preAmpDb ||
+            prev.autoPreAmpEnabled != newConfig.autoPreAmpEnabled ||
+            prev.crossfeedEnabled != newConfig.crossfeedEnabled ||
+            prev.crossfeedLevel != newConfig.crossfeedLevel ||
+            prev.balance != newConfig.balance
+        ) {
+            eqPersistJob?.cancel()
+            eqPersistJob = viewModelScope.launch(Dispatchers.IO) {
+                delay(200L)
+                context.playbackDataStore.edit { prefs ->
+                    prefs[KEY_EQ_ENABLED] = newConfig.eqEnabled
+                    prefs[KEY_EQ_BANDS_JSON] = serializeBands(newConfig.bands)
+                    prefs[KEY_EQ_PREAMP_DB] = newConfig.preAmpDb
+                    prefs[KEY_EQ_AUTO_PREAMP] = newConfig.autoPreAmpEnabled
+                    prefs[KEY_CROSSFEED_ENABLED] = newConfig.crossfeedEnabled
+                    prefs[KEY_CROSSFEED_LEVEL] = newConfig.crossfeedLevel
+                    prefs[KEY_STEREO_BALANCE] = newConfig.balance
+                }
+            }
+        }
     }
 
     fun setEqBandGain(index: Int, gainDb: Float) {
         _activePresetName.value = null
         val updated = _dspConfig.value.bands.map {
-            if (it.index == index) it.copy(gainDb = gainDb.coerceIn(-12f, 12f)) else it
+            if (it.index == index) it.copy(gainDb = gainDb.coerceIn(-15f, 15f)) else it
+        }
+        updateDspConfig(_dspConfig.value.copy(bands = updated))
+    }
+
+    fun setEqBandFrequency(index: Int, freqHz: Float) {
+        _activePresetName.value = null
+        val updated = _dspConfig.value.bands.map {
+            if (it.index == index) it.copy(frequencyHz = freqHz.coerceIn(20f, 20000f)) else it
+        }
+        updateDspConfig(_dspConfig.value.copy(bands = updated))
+    }
+
+    fun setEqBandQ(index: Int, q: Float) {
+        _activePresetName.value = null
+        val updated = _dspConfig.value.bands.map {
+            if (it.index == index) it.copy(q = q.coerceIn(0.3f, 10.0f)) else it
         }
         updateDspConfig(_dspConfig.value.copy(bands = updated))
     }
@@ -1443,9 +1543,49 @@ class MelodyViewModel @Inject constructor(
         updateDspConfig(_dspConfig.value.copy(bands = updated))
     }
 
-    fun resetEq() {
+    fun setEqBandEnabled(index: Int, enabled: Boolean) {
         _activePresetName.value = null
-        updateDspConfig(_dspConfig.value.copy(bands = DspConfig.defaultEqBands(), preAmpDb = 0f))
+        val updated = _dspConfig.value.bands.map {
+            if (it.index == index) it.copy(enabled = enabled) else it
+        }
+        updateDspConfig(_dspConfig.value.copy(bands = updated))
+    }
+
+    fun setPreAmpDb(db: Float) {
+        updateDspConfig(_dspConfig.value.copy(preAmpDb = db.coerceIn(-15f, 15f)))
+    }
+
+    fun setAutoPreAmpEnabled(enabled: Boolean) {
+        updateDspConfig(_dspConfig.value.copy(autoPreAmpEnabled = enabled))
+    }
+
+    fun applyBuiltInEqPreset(name: String, gains: FloatArray) {
+        val defaults = DspConfig.defaultEqBands()
+        val updated = defaults.mapIndexed { idx, band ->
+            val g = gains.getOrElse(idx) { 0f }.coerceIn(-15f, 15f)
+            band.copy(gainDb = g, enabled = true, type = EqFilterType.PEAKING)
+        }
+        _activePresetName.value = name
+        updateDspConfig(_dspConfig.value.copy(eqEnabled = true, bands = updated))
+    }
+
+    fun deleteEqPreset(preset: EqPresetEntity) {
+        if (_activePresetName.value == preset.name) {
+            _activePresetName.value = null
+        }
+        viewModelScope.launch {
+            repository.deleteEqPreset(preset.id)
+        }
+    }
+
+    fun resetEq() {
+        _activePresetName.value = "Flat"
+        updateDspConfig(
+            _dspConfig.value.copy(
+                bands = DspConfig.defaultEqBands(),
+                preAmpDb = 0f
+            )
+        )
     }
 
     fun saveEqPreset(name: String) {
@@ -1544,7 +1684,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     private fun serializeBands(bands: List<EqBandConfig>): String =
-        bands.joinToString(";") { "${it.frequencyHz},${it.gainDb},${it.q},${it.type.name}" }
+        bands.joinToString(";") { "${it.frequencyHz},${it.gainDb},${it.q},${it.type.name},${if (it.enabled) 1 else 0}" }
 
     private fun deserializeBands(raw: String): List<EqBandConfig> =
         raw.split(";").mapIndexedNotNull { idx, token ->
@@ -1555,7 +1695,8 @@ class MelodyViewModel @Inject constructor(
                 frequencyHz = parts[0].toFloatOrNull() ?: 1000f,
                 gainDb = parts[1].toFloatOrNull() ?: 0f,
                 q = parts[2].toFloatOrNull() ?: 1.41f,
-                type = runCatching { EqFilterType.valueOf(parts[3]) }.getOrDefault(EqFilterType.PEAKING)
+                type = runCatching { EqFilterType.valueOf(parts[3]) }.getOrDefault(EqFilterType.PEAKING),
+                enabled = parts.getOrNull(4)?.let { it != "0" } ?: true
             )
         }
 
@@ -1853,6 +1994,228 @@ class MelodyViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_VOLUME_BUTTON_SKIP] = enabled }
         }
+    }
+
+    fun setSoftLimiterEnabled(enabled: Boolean) {
+        _softLimiterEnabled.value = enabled
+        updateDspConfig(_dspConfig.value.copy(softLimiterEnabled = enabled))
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_SOFT_LIMITER_ENABLED] = enabled }
+        }
+    }
+
+    fun setRenegotiateOnDacConnect(enabled: Boolean) {
+        _renegotiateOnDacConnect.value = enabled
+        playbackSettingsManager.update { it.copy(renegotiateOnDacConnect = enabled) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_RENEGOTIATE_ON_DAC_CONNECT] = enabled }
+        }
+    }
+
+    fun setMediaVolumePercent(percent: Int) {
+        usbDacManager.setMediaVolumePercent(percent)
+    }
+
+    fun refreshMediaVolume() {
+        usbDacManager.refreshMediaVolume()
+    }
+
+    fun renegotiateAudioOutputNow() {
+        val stream = playbackSettingsManager.streamTelemetry.value
+        val track = _playback.value.currentTrack
+        val rate = stream.sourceSampleRateHz.takeIf { it > 0 } ?: track?.sampleRateHz ?: 0
+        val ch = stream.sourceChannelCount.takeIf { it > 0 } ?: 2
+        val bits = stream.sourceBitDepth.takeIf { it > 0 } ?: track?.bitDepth ?: 24
+        usbDacManager.renegotiateOutput(
+            bitPerfectEnabled = _dspConfig.value.bitPerfectMode,
+            sampleRateHz = rate,
+            channelCount = ch,
+            bitDepth = bits
+        )
+        showAudioInspectionBanner("output re-negotiated")
+    }
+
+    fun resetBitPerfectRoute() {
+        usbDacManager.resetBitPerfectRoute()
+        showAudioInspectionBanner("bit-perfect route reset")
+    }
+
+    fun readUsbDescriptors() {
+        usbDacManager.readUsbDescriptors()
+        showAudioInspectionBanner("usb descriptors scanned")
+    }
+
+    fun showAudioInspectionBanner(message: String) {
+        _audioInspectionBanner.value = message
+        viewModelScope.launch {
+            delay(2500L)
+            if (_audioInspectionBanner.value == message) {
+                _audioInspectionBanner.value = null
+            }
+        }
+    }
+
+    fun buildAudioInspectionReportText(): String {
+        val s = audioInspectionState.value
+        return buildString {
+            appendLine("MELODY AUDIO INSPECTION REPORT")
+            appendLine("device: ${s.deviceName} (${s.deviceTypeLabel}, type=${s.audioDeviceTypeInt})")
+            appendLine("events: connect=${s.connectEvents}, disconnect=${s.disconnectEvents}")
+            appendLine(
+                "capabilities: rates=${
+                    if (s.supportedSampleRatesHz.isEmpty()) "[UNKNOWN]" else s.supportedSampleRatesHz.joinToString { "${it}Hz" }
+                }, bits=${
+                    if (s.supportedBitDepths.isEmpty()) "[UNKNOWN]" else s.supportedBitDepths.joinToString { "${it}b" }
+                }, maxCh=${if (s.maxChannelCount > 0) s.maxChannelCount else "[UNKNOWN]"}"
+            )
+            appendLine("bit-perfect support: ${s.bitPerfectSupportNote}")
+            appendLine(
+                "source: ${
+                    if (!s.hasActiveTrack) "[UNKNOWN] no active track" else "${s.sourceSampleRateHz}Hz / ${if (s.sourceBitDepth > 0) "${s.sourceBitDepth}b" else "[UNKNOWN]"} / ${s.sourceChannelCount}ch (${s.sourceCodecLabel})"
+                }"
+            )
+            appendLine("requested bit-perfect: ${s.requestedBitPerfect}")
+            appendLine(
+                "stream granted: ${
+                    if (s.streamSampleRateHz > 0) "${s.streamSampleRateHz}Hz / ${s.streamChannelCount}ch (${s.streamEncodingLabel})" else "[UNKNOWN]"
+                }"
+            )
+            appendLine("android hardware rate: ${if (s.androidHardwareRateHz > 0) "${s.androidHardwareRateHz}Hz" else "[UNKNOWN]"}")
+            appendLine("resampling: ${s.resamplingSummary}")
+            appendLine("bit-exact: ${s.isBitExact} (${s.bitPerfectReason})")
+            appendLine("dsp: ${s.processingSummary} · modified ${s.dspModifiedBlocks} of ${s.dspTotalBlocks} blocks")
+            appendLine(
+                "buffer: hwFrames=${if (s.hardwareFramesPerBuffer > 0) s.hardwareFramesPerBuffer else "[UNKNOWN]"}, trackBytes=${if (s.audioTrackBufferBytes > 0) s.audioTrackBufferBytes else "[UNKNOWN]"}, ms=${s.audioTrackBufferMs?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "[UNKNOWN]"}, underruns=${s.underrunCount}"
+            )
+            appendLine("volume: ${s.volumePercent}% (step ${s.volumeRawStep}/${s.volumeMaxStep}, ${AudioInspectionLogic.formatVolumeDb(s.volumeDb)})")
+            appendLine("usb descriptors:")
+            appendLine(s.usbDescriptorsReport)
+            appendLine("log:")
+            if (s.events.isEmpty()) {
+                appendLine("none")
+            } else {
+                s.events.forEach { appendLine(it) }
+            }
+        }.trim()
+    }
+
+    private fun buildAudioInspectionState(
+        usbTel: UsbInspectionTelemetry,
+        streamTel: AudioStreamTelemetry,
+        dspCfg: DspConfig,
+        pb: PlaybackUiState
+    ): AudioInspectionState {
+        val activeTrack = pb.currentTrack
+        val hasTrack = activeTrack != null
+        val srcRate = streamTel.sourceSampleRateHz.takeIf { it > 0 } ?: activeTrack?.sampleRateHz ?: 0
+        val srcBits = streamTel.sourceBitDepth.takeIf { it > 0 } ?: activeTrack?.bitDepth ?: 0
+        val srcCh = streamTel.sourceChannelCount.takeIf { it > 0 } ?: if (hasTrack) 2 else 0
+        val srcCodec = if (streamTel.sourceCodecLabel != "[UNKNOWN]") {
+            streamTel.sourceCodecLabel
+        } else {
+            activeTrack?.format?.lowercase()?.takeIf { it.isNotBlank() } ?: "[UNKNOWN]"
+        }
+
+        val dspBypassed = dspProcessor.isDspBypassed()
+        val isBitExact = AudioInspectionLogic.evaluateBitExact(
+            sdkInt = Build.VERSION.SDK_INT,
+            isUsbDac = usbTel.isUsbDac,
+            bitPerfectMode = dspCfg.bitPerfectMode,
+            bitPerfectMixerGranted = usbTel.bitPerfectMixerGranted,
+            dspBypassed = dspBypassed,
+            playerVolume = streamTel.playerVolume,
+            sourceSampleRateHz = srcRate,
+            streamSampleRateHz = streamTel.streamSampleRateHz,
+            grantedMixerRateHz = usbTel.grantedMixerRateHz
+        )
+
+        val bitPerfectReason = when {
+            !hasTrack -> "[UNKNOWN] no active playback"
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                "[VERIFIED] android api ${Build.VERSION.SDK_INT} < 34 (no bit-perfect mixer api)"
+            !usbTel.isUsbDac -> "[VERIFIED] output is ${usbTel.deviceTypeLabel}, not a usb dac"
+            !dspCfg.bitPerfectMode -> "[VERIFIED] bit-perfect output request is off (os mixer)"
+            !usbTel.bitPerfectMixerGranted -> "[VERIFIED] android bit-perfect mixer not granted"
+            !dspBypassed -> "[VERIFIED] dsp stage active (not bypassed)"
+            streamTel.playerVolume != 1.0f -> "[VERIFIED] player gain != 1.0 (${streamTel.playerVolume})"
+            streamTel.streamSampleRateHz <= 0 || srcRate <= 0 -> "[UNKNOWN] awaiting audiotrack stream initialization"
+            streamTel.streamSampleRateHz != srcRate || streamTel.streamSampleRateHz != usbTel.grantedMixerRateHz ->
+                "[VERIFIED] rate mismatch (src=${srcRate}Hz, stream=${streamTel.streamSampleRateHz}Hz, mixer=${usbTel.grantedMixerRateHz}Hz)"
+            else -> "[VERIFIED] bit-exact usb audio path active at ${streamTel.streamSampleRateHz}Hz"
+        }
+
+        val resamplingSummary = when {
+            !hasTrack || streamTel.streamSampleRateHz <= 0 || usbTel.androidHardwareRateHz <= 0 ->
+                "[UNKNOWN] needs a playing track with a known rate"
+            isBitExact ->
+                "[VERIFIED] bit-exact usb passthrough at ${streamTel.streamSampleRateHz}Hz (mixer bypassed)"
+            streamTel.streamSampleRateHz == usbTel.androidHardwareRateHz ->
+                "[VERIFIED] stream ${streamTel.streamSampleRateHz}Hz matches hardware ${usbTel.androidHardwareRateHz}Hz via os mixer"
+            else ->
+                "[VERIFIED] resampled ${streamTel.streamSampleRateHz}Hz → ${usbTel.androidHardwareRateHz}Hz by android mixer"
+        }
+
+        val activeStages = buildList {
+            if (dspCfg.preAmpDb != 0f) add("pre-amp")
+            if (dspCfg.replayGainMode != ReplayGainMode.OFF) add("replaygain")
+            if (dspCfg.eqEnabled && dspCfg.bands.any { it.enabled && (it.gainDb != 0f || it.type != EqFilterType.PEAKING) }) add("eq")
+            if (dspCfg.crossfeedEnabled && dspCfg.crossfeedLevel > 0f) add("crossfeed")
+            if (dspCfg.balance != 0f) add("balance")
+            if (dspCfg.softLimiterEnabled) add("soft limiter")
+        }
+        val processingSummary = when {
+            dspCfg.bitPerfectMode -> "[VERIFIED] bypassed (bit-perfect mode)"
+            activeStages.isEmpty() -> "[VERIFIED] float32 pass-through (all dsp stages off)"
+            else -> "[VERIFIED] active: ${activeStages.joinToString(", ")}"
+        }
+
+        val bufferMs = AudioInspectionLogic.computeBufferMs(
+            bufferBytes = streamTel.audioTrackBufferBytes,
+            streamSampleRateHz = streamTel.streamSampleRateHz,
+            streamChannelCount = streamTel.streamChannelCount,
+            streamEncodingLabel = streamTel.streamEncodingLabel
+        )
+
+        return AudioInspectionState(
+            isUsbDac = usbTel.isUsbDac,
+            deviceName = usbTel.deviceName,
+            deviceTypeLabel = usbTel.deviceTypeLabel,
+            audioDeviceTypeInt = usbTel.audioDeviceTypeInt,
+            connectEvents = usbTel.connectEvents,
+            disconnectEvents = usbTel.disconnectEvents,
+            supportedSampleRatesHz = usbTel.supportedSampleRatesHz,
+            supportedBitDepths = usbTel.supportedBitDepths,
+            maxChannelCount = usbTel.maxChannelCount,
+            bitPerfectSupported = usbTel.bitPerfectSupported,
+            bitPerfectSupportNote = usbTel.bitPerfectSupportNote,
+            hasActiveTrack = hasTrack,
+            sourceSampleRateHz = srcRate,
+            sourceBitDepth = srcBits,
+            sourceChannelCount = srcCh,
+            sourceCodecLabel = srcCodec,
+            requestedBitPerfect = dspCfg.bitPerfectMode,
+            streamSampleRateHz = streamTel.streamSampleRateHz,
+            streamChannelCount = streamTel.streamChannelCount,
+            streamEncodingLabel = streamTel.streamEncodingLabel,
+            androidHardwareRateHz = usbTel.androidHardwareRateHz,
+            bitPerfectActive = dspCfg.bitPerfectMode && usbTel.bitPerfectMixerGranted,
+            isBitExact = isBitExact,
+            bitPerfectReason = bitPerfectReason,
+            resamplingSummary = resamplingSummary,
+            processingSummary = processingSummary,
+            dspTotalBlocks = dspProcessor.getTotalBlocksProcessed(),
+            dspModifiedBlocks = dspProcessor.getModifiedBlocksCount(),
+            hardwareFramesPerBuffer = usbTel.hardwareFramesPerBuffer,
+            audioTrackBufferBytes = streamTel.audioTrackBufferBytes,
+            audioTrackBufferMs = bufferMs,
+            underrunCount = streamTel.underrunCount,
+            volumePercent = usbTel.volumePercent,
+            volumeRawStep = usbTel.volumeRawStep,
+            volumeMaxStep = usbTel.volumeMaxStep,
+            volumeDb = usbTel.volumeDb,
+            usbDescriptorsReport = usbTel.usbDescriptorsReport,
+            events = usbTel.events
+        )
     }
 
     // Library & Diagnostics actions

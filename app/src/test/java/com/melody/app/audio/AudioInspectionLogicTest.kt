@@ -1,0 +1,190 @@
+package com.melody.app.audio
+
+import com.google.common.truth.Truth.assertThat
+import org.junit.Test
+
+class AudioInspectionLogicTest {
+
+    @Test
+    fun stepToPercent_and_percentToStep_clampStrictly0To100() {
+        for (maxStep in listOf(15, 25, 150, 160)) {
+            assertThat(AudioInspectionLogic.stepToPercent(0, maxStep)).isEqualTo(0)
+            assertThat(AudioInspectionLogic.stepToPercent(maxStep, maxStep)).isEqualTo(100)
+            assertThat(AudioInspectionLogic.stepToPercent(maxStep + 50, maxStep)).isEqualTo(100)
+            assertThat(AudioInspectionLogic.stepToPercent(-10, maxStep)).isEqualTo(0)
+
+            assertThat(AudioInspectionLogic.percentToStep(0, maxStep)).isEqualTo(0)
+            assertThat(AudioInspectionLogic.percentToStep(100, maxStep)).isEqualTo(maxStep)
+            assertThat(AudioInspectionLogic.percentToStep(140, maxStep)).isEqualTo(maxStep)
+            assertThat(AudioInspectionLogic.percentToStep(-20, maxStep)).isEqualTo(0)
+        }
+
+        // maxStep <= 0 returns 0 safely
+        assertThat(AudioInspectionLogic.stepToPercent(10, 0)).isEqualTo(0)
+        assertThat(AudioInspectionLogic.percentToStep(50, 0)).isEqualTo(0)
+        assertThat(AudioInspectionLogic.stepToPercent(10, -5)).isEqualTo(0)
+        assertThat(AudioInspectionLogic.percentToStep(50, -5)).isEqualTo(0)
+    }
+
+    @Test
+    fun formatVolumeDb_handlesFiniteMutedAndNull() {
+        assertThat(AudioInspectionLogic.formatVolumeDb(null)).isEqualTo("dB unavailable")
+        assertThat(AudioInspectionLogic.formatVolumeDb(Float.NaN)).isEqualTo("dB unavailable")
+        assertThat(AudioInspectionLogic.formatVolumeDb(Float.NEGATIVE_INFINITY)).isEqualTo("muted")
+        assertThat(AudioInspectionLogic.formatVolumeDb(Float.POSITIVE_INFINITY)).isEqualTo("dB unavailable")
+        assertThat(AudioInspectionLogic.formatVolumeDb(-12.5f)).isEqualTo("-12.5 dB")
+        assertThat(AudioInspectionLogic.formatVolumeDb(0.0f)).isEqualTo("0.0 dB")
+    }
+
+    @Test
+    fun evaluateBitExact_requiresAllSixConditionsSimultaneously() {
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isTrue()
+
+        // 1. API < 34
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 33,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+
+        // 2. Speaker (not USB DAC)
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = false,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+
+        // 3. bitPerfectMode off
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = false,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+
+        // 4. Mixer not granted
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = false,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+
+        // 5a. DSP active
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = false,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+
+        // 5b. player.volume != 1.0f
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 0.85f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+
+        // 6. Rate mismatch
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 48000,
+                grantedMixerRateHz = 96000
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun parseUacRawDescriptors_parsesUac1Uac2AndHandlesTruncatedOrMalformedBytes() {
+        // UAC1 Format Type I descriptor (14 bytes): 2 discrete rates (44100 Hz, 96000 Hz), 24-bit, 3-byte subslot
+        val uac1 = byteArrayOf(
+            0x0E, 0x24, 0x02, 0x01, 0x02, 0x03, 0x18, 0x02,
+            0x44, 0xAC.toByte(), 0x00, // 44100
+            0x00, 0x77, 0x01             // 96000
+        )
+        // UAC2 Format Type I descriptor (6 bytes): 32-bit, 4-byte subslot
+        val uac2 = byteArrayOf(
+            0x06, 0x24, 0x02, 0x01, 0x04, 0x20
+        )
+        val combined = uac1 + uac2
+        val parsed = AudioInspectionLogic.parseUacRawDescriptors(combined)
+        assertThat(parsed.bitResolutions).containsExactly(24, 32).inOrder()
+        assertThat(parsed.subslotSizes).containsExactly(3, 4).inOrder()
+        assertThat(parsed.sampleRatesHz).containsExactly(44100, 96000).inOrder()
+
+        // Truncated descriptor does not throw and extracts nothing from the incomplete block
+        val truncated = byteArrayOf(0x0E, 0x24, 0x02, 0x01, 0x02)
+        val parsedTruncated = AudioInspectionLogic.parseUacRawDescriptors(truncated)
+        assertThat(parsedTruncated.bitResolutions).isEmpty()
+        assertThat(parsedTruncated.sampleRatesHz).isEmpty()
+
+        // Zero-length malformed descriptor terminates safely
+        val zeroLen = byteArrayOf(0x00, 0x24, 0x02, 0x01)
+        val parsedZero = AudioInspectionLogic.parseUacRawDescriptors(zeroLen)
+        assertThat(parsedZero.bitResolutions).isEmpty()
+    }
+}

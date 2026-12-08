@@ -26,14 +26,26 @@ data class EqBandConfig(
 
 /**
  * Direct Form II Transposed Biquad IIR filter (RBJ Audio EQ Cookbook).
- * Processes stereo channels independently in 64-bit double precision to avoid quantization noise.
+ * Processes stereo channels independently in 64-bit double precision and publishes
+ * filter coefficients atomically via a `@Volatile` immutable snapshot so UI-thread
+ * slider drags are immediately visible to the ExoPlayer audio thread without torn reads.
  */
 class BiquadFilter {
-    private var b0 = 1.0
-    private var b1 = 0.0
-    private var b2 = 0.0
-    private var a1 = 0.0
-    private var a2 = 0.0
+
+    private data class BiquadCoeffs(
+        val b0: Double,
+        val b1: Double,
+        val b2: Double,
+        val a1: Double,
+        val a2: Double
+    ) {
+        companion object {
+            val IDENTITY = BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
+        }
+    }
+
+    @Volatile
+    private var coeffs: BiquadCoeffs = BiquadCoeffs.IDENTITY
 
     // State per channel (left = 0, right = 1)
     private val z1 = DoubleArray(2)
@@ -115,17 +127,35 @@ class BiquadFilter {
             }
         }
 
-        b0 = rawB0 / rawA0
-        b1 = rawB1 / rawA0
-        b2 = rawB2 / rawA0
-        a1 = rawA1 / rawA0
-        a2 = rawA2 / rawA0
+        if (rawA0 == 0.0 || !rawA0.isFinite()) {
+            coeffs = BiquadCoeffs.IDENTITY
+            return
+        }
+
+        val nb0 = rawB0 / rawA0
+        val nb1 = rawB1 / rawA0
+        val nb2 = rawB2 / rawA0
+        val na1 = rawA1 / rawA0
+        val na2 = rawA2 / rawA0
+        coeffs = if (nb0.isFinite() && nb1.isFinite() && nb2.isFinite() && na1.isFinite() && na2.isFinite()) {
+            BiquadCoeffs(nb0, nb1, nb2, na1, na2)
+        } else {
+            BiquadCoeffs.IDENTITY
+        }
     }
 
     fun processSample(channel: Int, input: Double): Double {
-        val out = b0 * input + z1[channel]
-        z1[channel] = b1 * input - a1 * out + z2[channel]
-        z2[channel] = b2 * input - a2 * out
+        val c = coeffs
+        val out = c.b0 * input + z1[channel]
+        val nextZ1 = c.b1 * input - c.a1 * out + z2[channel]
+        val nextZ2 = c.b2 * input - c.a2 * out
+        if (!out.isFinite() || !nextZ1.isFinite() || !nextZ2.isFinite()) {
+            z1[channel] = 0.0
+            z2[channel] = 0.0
+            return input
+        }
+        z1[channel] = nextZ1
+        z2[channel] = nextZ2
         return out
     }
 
@@ -138,16 +168,17 @@ class BiquadFilter {
      * Computes magnitude response in dB at [freqHz] for plotting the EQ curve.
      */
     fun magnitudeDbAt(freqHz: Float, sampleRateHz: Int): Double {
+        val c = coeffs
         val w = 2.0 * PI * freqHz / sampleRateHz.coerceAtLeast(8000)
         val cosW = cos(w)
         val cos2W = cos(2.0 * w)
         val sinW = sin(w)
         val sin2W = sin(2.0 * w)
 
-        val numRe = b0 + b1 * cosW + b2 * cos2W
-        val numIm = -(b1 * sinW + b2 * sin2W)
-        val denRe = 1.0 + a1 * cosW + a2 * cos2W
-        val denIm = -(a1 * sinW + a2 * sin2W)
+        val numRe = c.b0 + c.b1 * cosW + c.b2 * cos2W
+        val numIm = -(c.b1 * sinW + c.b2 * sin2W)
+        val denRe = 1.0 + c.a1 * cosW + c.a2 * cos2W
+        val denIm = -(c.a1 * sinW + c.a2 * sin2W)
 
         val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-18)
         return 10.0 * kotlin.math.log10(magSq.coerceAtLeast(1e-18))

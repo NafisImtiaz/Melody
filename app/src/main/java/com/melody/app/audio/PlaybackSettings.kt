@@ -21,7 +21,21 @@ data class PlaybackEngineSettings(
     val autoPlayOnConnect: Boolean = false,
     val volumeButtonSkip: Boolean = false,
     val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
-    val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200
+    val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    val renegotiateOnDacConnect: Boolean = true
+)
+
+data class AudioStreamTelemetry(
+    val sourceSampleRateHz: Int = 0,
+    val sourceChannelCount: Int = 0,
+    val sourceBitDepth: Int = 0,
+    val sourceCodecLabel: String = "[UNKNOWN]",
+    val streamSampleRateHz: Int = 0,
+    val streamChannelCount: Int = 0,
+    val streamEncodingLabel: String = "[UNKNOWN]",
+    val audioTrackBufferBytes: Int = 0,
+    val underrunCount: Int = 0,
+    val playerVolume: Float = 1.0f
 )
 
 @Singleton
@@ -29,7 +43,14 @@ class PlaybackSettingsManager @Inject constructor() {
     private val _settings = MutableStateFlow(PlaybackEngineSettings())
     val settings: StateFlow<PlaybackEngineSettings> = _settings.asStateFlow()
 
+    private val _streamTelemetry = MutableStateFlow(AudioStreamTelemetry())
+    val streamTelemetry: StateFlow<AudioStreamTelemetry> = _streamTelemetry.asStateFlow()
+
     fun update(transform: (PlaybackEngineSettings) -> PlaybackEngineSettings) {
         _settings.value = transform(_settings.value)
+    }
+
+    fun updateStreamTelemetry(transform: (AudioStreamTelemetry) -> AudioStreamTelemetry) {
+        _streamTelemetry.value = transform(_streamTelemetry.value)
     }
 }

@@ -158,6 +158,7 @@ fun LibraryPivotScreen(
     onOpenEqualizer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onCreatePlaylist: (String, List<Long>) -> Unit = { _, _ -> },
+    onRenamePlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (Long) -> Unit = {},
     playlistTracksFlow: (Long) -> Flow<List<TrackEntity>> = { flowOf(emptyList()) },
     onAddTracksToPlaylist: (Long, List<Long>) -> Unit = { _, _ -> },
@@ -214,6 +215,7 @@ fun LibraryPivotScreen(
     val jumpZoomProgress = remember { Animatable(0f) }
     var showSortDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var playlistPendingRename by remember { mutableStateOf<PlaylistEntity?>(null) }
     var tracksPendingPlaylist by remember { mutableStateOf<List<TrackEntity>?>(null) }
     var trackInfoTarget by remember { mutableStateOf<TrackEntity?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
@@ -602,6 +604,9 @@ fun LibraryPivotScreen(
                                         actionFeedback = "added ${plTracks.size} tracks to queue"
                                     })
                                 }
+                                add(MetroMenuOption("rename playlist") {
+                                    playlistPendingRename = pl
+                                })
                                 add(MetroMenuOption("delete playlist") {
                                     onDeletePlaylist(pl.id)
                                     actionFeedback = "deleted ${pl.name.lowercase()}"
@@ -783,6 +788,19 @@ fun LibraryPivotScreen(
                 onSelectGenreSort = { onSetGenreSort(it); showSortDialog = false },
                 onSelectPlaylistSort = { onSetPlaylistSort(it); showSortDialog = false },
                 onDismiss = { showSortDialog = false }
+            )
+        }
+
+        playlistPendingRename?.let { target ->
+            MetroPlaylistNameSheet(
+                title = "rename playlist",
+                initialName = target.name,
+                onSave = { newName ->
+                    onRenamePlaylist(target.id, newName)
+                    actionFeedback = "renamed to ${newName.lowercase()}"
+                    playlistPendingRename = null
+                },
+                onDismiss = { playlistPendingRename = null }
             )
         }
 
@@ -1218,144 +1236,161 @@ private fun PlaylistsPane(
     }
 
     if (showCreateDialog) {
-        val focusRequester = remember { FocusRequester() }
-        val keyboardController = LocalSoftwareKeyboardController.current
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            playlistName = ""
-            focusRequester.requestFocus()
-            keyboardController?.show()
-        }
-
-        Dialog(
-            onDismissRequest = {
-                keyboardController?.hide()
+        MetroPlaylistNameSheet(
+            title = "create playlist",
+            initialName = "",
+            onSave = { trimmed ->
                 onShowCreateDialogChange(false)
+                onCreatePlaylist(trimmed, emptyList())
             },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
+            onDismiss = { onShowCreateDialogChange(false) }
+        )
+    }
+}
+
+@Composable
+internal fun MetroPlaylistNameSheet(
+    title: String,
+    initialName: String = "",
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    var textValue by remember(initialName) { mutableStateOf(initialName) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    Dialog(
+        onDismissRequest = {
+            keyboardController?.hide()
+            onDismiss()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    keyboardController?.hide()
+                    onDismiss()
+                }
         ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) {
-                        keyboardController?.hide()
-                        onShowCreateDialogChange(false)
-                    }
+                    ) {}
+                    .background(colors.background)
             ) {
                 Column(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {}
-                        .background(colors.background)
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
                 ) {
-                    Column(
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.onBackground
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                            .height(48.dp)
+                            .border(2.dp, colors.accent)
+                            .background(colors.surface)
+                            .padding(horizontal = 12.dp)
                     ) {
-                        Text(
-                            text = "create playlist",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.onBackground
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .border(2.dp, colors.accent)
-                                .background(colors.surface)
-                                .padding(horizontal = 12.dp)
-                        ) {
-                            if (playlistName.isEmpty()) {
-                                Text(
-                                    text = "name",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.onBackgroundMuted
-                                )
-                            }
-                            BasicTextField(
-                                value = playlistName,
-                                onValueChange = { playlistName = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
-                                cursorBrush = SolidColor(colors.accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester)
+                        if (textValue.isEmpty()) {
+                            Text(
+                                text = "name",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onBackgroundMuted
                             )
                         }
-                        Spacer(Modifier.height(14.dp))
-                        val canSave = playlistName.isNotBlank()
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .background(if (canSave) colors.accent else colors.surfaceElevated)
-                                    .then(
-                                        if (canSave) {
-                                            Modifier.clickable {
-                                                val trimmed = playlistName.trim()
-                                                playlistName = ""
-                                                keyboardController?.hide()
-                                                onShowCreateDialogChange(false)
-                                                onCreatePlaylist(trimmed, emptyList())
-                                            }
-                                        } else {
-                                            Modifier
+                        BasicTextField(
+                            value = textValue,
+                            onValueChange = { textValue = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    val canSave = textValue.isNotBlank()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .background(if (canSave) colors.accent else colors.surfaceElevated)
+                                .then(
+                                    if (canSave) {
+                                        Modifier.clickable {
+                                            val trimmed = textValue.trim()
+                                            keyboardController?.hide()
+                                            onSave(trimmed)
                                         }
-                                    )
-                            ) {
-                                Text(
-                                    text = "save",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (canSave) colors.onAccent else colors.onBackgroundMuted
-                                )
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .border(1.5.dp, colors.onBackground)
-                                    .clickable {
-                                        keyboardController?.hide()
-                                        onShowCreateDialogChange(false)
+                                    } else {
+                                        Modifier
                                     }
-                            ) {
-                                Text(
-                                    text = "cancel",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.onBackground
                                 )
-                            }
+                        ) {
+                            Text(
+                                text = "save",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (canSave) colors.onAccent else colors.onBackgroundMuted
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .border(1.5.dp, colors.onBackground)
+                                .clickable {
+                                    keyboardController?.hide()
+                                    onDismiss()
+                                }
+                        ) {
+                            Text(
+                                text = "cancel",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackground
+                            )
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.5.dp)
-                            .background(colors.accent)
-                    )
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.5.dp)
+                        .background(colors.accent)
+                )
             }
         }
     }

@@ -762,7 +762,8 @@ data class MetroAppBarAction(
 
 data class MetroBottomBarConfig(
     val primaryActions: List<MetroAppBarAction> = emptyList(),
-    val secondaryActions: List<MetroAppBarAction> = emptyList()
+    val secondaryActions: List<MetroAppBarAction> = emptyList(),
+    val hideOverflow: Boolean = false
 )
 
 val LocalMetroBottomBarRegistrar = androidx.compose.runtime.staticCompositionLocalOf<((MetroBottomBarConfig) -> Unit)?> { null }
@@ -950,6 +951,7 @@ object MetroIcons {
 fun MetroAppBar(
     primaryActions: List<MetroAppBarAction>,
     secondaryActions: List<MetroAppBarAction> = emptyList(),
+    hideOverflow: Boolean = false,
     iconAlpha: () -> Float = { 1f },
     iconTranslationYDp: () -> Float = { 0f },
     collapseSignal: Int = 0,
@@ -1014,6 +1016,7 @@ fun MetroAppBar(
             }
             .navigationBarsPadding()
     ) {
+        val showOverflow = !hideOverflow && secondaryActions.isNotEmpty()
         val visiblePrimary = primaryActions.take(4)
         val slotWidth = if (visiblePrimary.size >= 4) 56.dp else 64.dp
         val slotSpacing = if (visiblePrimary.size >= 4) 10.dp else 16.dp
@@ -1026,7 +1029,7 @@ fun MetroAppBar(
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 44.dp, vertical = 11.dp)
+                    .padding(horizontal = if (showOverflow) 44.dp else 16.dp, vertical = 11.dp)
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
@@ -1133,32 +1136,34 @@ fun MetroAppBar(
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.Top,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 7.dp, end = 4.dp)
-                    .size(width = 40.dp, height = 24.dp)
-                    .graphicsLayer {
-                        alpha = iconAlpha()
-                        translationY = iconTranslationYDp().dp.toPx()
+            if (showOverflow) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 4.dp)
+                        .size(width = 40.dp, height = 24.dp)
+                        .graphicsLayer {
+                            alpha = iconAlpha()
+                            translationY = iconTranslationYDp().dp.toPx()
+                        }
+                        .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
+                        .padding(top = 2.dp)
+                ) {
+                    repeat(3) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .background(colors.onBackground, CircleShape)
+                        )
                     }
-                    .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
-                    .padding(top = 2.dp)
-            ) {
-                repeat(3) {
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .background(colors.onBackground, CircleShape)
-                    )
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = expanded && secondaryActions.isNotEmpty(),
+            visible = expanded && showOverflow,
             enter = if (!animationsActive || drawerExpandMs <= 0) {
                 EnterTransition.None
             } else {

@@ -94,6 +94,7 @@ import com.melody.app.ui.metro.metroTilt
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import com.melody.app.ui.screens.AudioInspectionScreen
 import com.melody.app.ui.screens.EqualizerDspScreen
 import com.melody.app.ui.screens.FolderDetailScreen
 import com.melody.app.ui.screens.HomeInstantSearchOverlay
@@ -129,6 +130,7 @@ sealed class MelodyRoute {
     data object Equalizer : MelodyRoute()
     data object Queue : MelodyRoute()
     data object Settings : MelodyRoute()
+    data object AudioInspection : MelodyRoute()
 }
 
 private fun MelodyRoute.hasBottomAppBar(): Boolean = when (this) {
@@ -144,7 +146,8 @@ private fun MelodyRoute.allowsMiniPlayer(homePage: Int): Boolean = when (this) {
     is MelodyRoute.FolderDetail,
     is MelodyRoute.Favourites,
     is MelodyRoute.MostPlayed,
-    is MelodyRoute.History -> true
+    is MelodyRoute.History,
+    is MelodyRoute.AudioInspection -> true
     else -> false
 }
 
@@ -838,6 +841,7 @@ class MainActivity : ComponentActivity() {
                                                     if (ids.isEmpty()) navigateTo(MelodyRoute.PlaylistDetail(newId))
                                                 }
                                             },
+                                            onRenamePlaylist = vm::renamePlaylist,
                                             onDeletePlaylist = vm::deletePlaylist,
                                             playlistTracksFlow = vm::playlistTracks,
                                             onAddTracksToPlaylist = vm::addTracksToPlaylist,
@@ -875,6 +879,7 @@ class MainActivity : ComponentActivity() {
                                                     playlistArtLauncher.launch("image/*")
                                                 },
                                                 onResetArt = { vm.clearPlaylistArt(playlist.id) },
+                                                onRenamePlaylist = { newName -> vm.renamePlaylist(playlist.id, newName) },
                                                 onDeletePlaylist = {
                                                     vm.deletePlaylist(playlist.id)
                                                     navigateBack()
@@ -1037,29 +1042,29 @@ class MainActivity : ComponentActivity() {
                                         val dspConfig by vm.dspConfig.collectAsState()
                                         val spectrumBars by vm.spectrumBars.collectAsState()
                                         val presets by vm.eqPresets.collectAsState()
-                                        val outputDevice by vm.outputDevice.collectAsState()
-                                        val autoSwitchDsp by vm.autoSwitchDsp.collectAsState()
-                                        val deviceProfiles by vm.deviceProfiles.collectAsState()
                                         val activePresetName by vm.activePresetName.collectAsState()
-                                        val dspBannerMessage by vm.dspBannerMessage.collectAsState()
                                         EqualizerDspScreen(
                                             dspConfig = dspConfig,
                                             spectrumBars = spectrumBars,
                                             presets = presets,
-                                            outputDevice = outputDevice,
-                                            autoSwitchDsp = autoSwitchDsp,
-                                            linkedProfile = deviceProfiles[outputDevice.deviceKey],
                                             activePresetName = activePresetName,
-                                            dspBannerMessage = dspBannerMessage,
                                             onBack = ::navigateBack,
-                                            onUpdateConfig = vm::updateDspConfig,
+                                            onToggleEqEnabled = { enabled ->
+                                                vm.updateDspConfig(dspConfig.copy(eqEnabled = enabled))
+                                            },
                                             onBandGainChange = vm::setEqBandGain,
+                                            onBandFrequencyChange = vm::setEqBandFrequency,
+                                            onBandQChange = vm::setEqBandQ,
                                             onBandTypeChange = vm::setEqBandType,
+                                            onBandEnabledChange = vm::setEqBandEnabled,
+                                            onPreAmpChange = vm::setPreAmpDb,
+                                            onAutoPreAmpChange = vm::setAutoPreAmpEnabled,
                                             onResetEq = vm::resetEq,
                                             onSavePreset = vm::saveEqPreset,
                                             onApplyPreset = vm::applyEqPreset,
-                                            onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
-                                            onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice
+                                            onApplyBuiltInPreset = vm::applyBuiltInEqPreset,
+                                            onDeletePreset = vm::deleteEqPreset,
+                                            onOpenAudioSettings = onOpenSettings
                                         )
                                     }
 
@@ -1081,7 +1086,10 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.Settings -> {
                                         val outputDevice by vm.outputDevice.collectAsState()
+                                        val audioInspectionState by vm.audioInspectionState.collectAsState()
                                         val dspConfig by vm.dspConfig.collectAsState()
+                                        val autoSwitchDsp by vm.autoSwitchDsp.collectAsState()
+                                        val deviceProfiles by vm.deviceProfiles.collectAsState()
                                         val isScanning by vm.isScanning.collectAsState()
                                         val minTrackDurationSec by vm.minTrackDurationSec.collectAsState()
                                         val excludedFolders by vm.excludedFolders.collectAsState()
@@ -1102,7 +1110,10 @@ class MainActivity : ComponentActivity() {
                                             keepScreenOn = keepScreenOn,
                                             lockScreenAlbumArt = lockScreenAlbumArt,
                                             outputDevice = outputDevice,
+                                            isBitExact = audioInspectionState.isBitExact,
                                             dspConfig = dspConfig,
+                                            autoSwitchDsp = autoSwitchDsp,
+                                            linkedProfile = deviceProfiles[outputDevice.deviceKey],
                                             gaplessPlayback = gaplessPlayback,
                                             crossfadeSec = crossfadeSec,
                                             audioFocusMode = audioFocusMode,
@@ -1142,6 +1153,9 @@ class MainActivity : ComponentActivity() {
                                             onSetKeepScreenOn = vm::setKeepScreenOn,
                                             onSetLockScreenAlbumArt = vm::setLockScreenAlbumArt,
                                             onToggleBitPerfect = vm::setBitPerfectMode,
+                                            onUpdateDspConfig = vm::updateDspConfig,
+                                            onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
+                                            onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice,
                                             onSetGaplessPlayback = vm::setGaplessPlayback,
                                             onSetReplayGainMode = vm::setReplayGainMode,
                                             onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
@@ -1169,7 +1183,31 @@ class MainActivity : ComponentActivity() {
                                                 vm.clearArtworkCache { msg -> libraryStatusMessage = msg }
                                             },
                                             onExportDebugLog = vm::buildDebugLog,
-                                            onCheckForUpdate = vm::checkForUpdatesManually
+                                            onCheckForUpdate = vm::checkForUpdatesManually,
+                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.AudioInspection -> {
+                                        val inspectionState by vm.audioInspectionState.collectAsState()
+                                        val softLimiterEnabled by vm.softLimiterEnabled.collectAsState()
+                                        val renegotiateOnDacConnect by vm.renegotiateOnDacConnect.collectAsState()
+                                        val audioInspectionBanner by vm.audioInspectionBanner.collectAsState()
+                                        AudioInspectionScreen(
+                                            state = inspectionState,
+                                            softLimiterEnabled = softLimiterEnabled,
+                                            renegotiateOnDacConnect = renegotiateOnDacConnect,
+                                            bannerMessage = audioInspectionBanner,
+                                            onToggleBitPerfect = vm::setBitPerfectMode,
+                                            onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
+                                            onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
+                                            onSetMediaVolumePercent = vm::setMediaVolumePercent,
+                                            onRefreshVolume = vm::refreshMediaVolume,
+                                            onRenegotiateNow = vm::renegotiateAudioOutputNow,
+                                            onResetBitPerfectRoute = vm::resetBitPerfectRoute,
+                                            onReadUsbDescriptors = vm::readUsbDescriptors,
+                                            onBuildReport = vm::buildAudioInspectionReportText,
+                                            onShowBanner = vm::showAudioInspectionBanner
                                         )
                                     }
                                 }
@@ -1197,6 +1235,7 @@ class MainActivity : ComponentActivity() {
                                     positionMsFlow = vm.positionMs,
                                     showAudioQualityBadge = showAudioQualityBadge,
                                     swipeToSkipEnabled = swipeMiniPlayerToSkip,
+                                    controlStyle = nowPlayingControlStyle,
                                     onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
                                     onTogglePlayPause = vm::togglePlayPause,
                                     onPrevious = vm::skipPrevious,
@@ -1206,8 +1245,16 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (displayedRoute.hasBottomAppBar()) {
-                            val effectiveSecondaryActions = remember(bottomBarConfig.secondaryActions, onOpenSettings) {
-                                if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
+                            val hideOverflow = bottomBarConfig.hideOverflow ||
+                                displayedRoute is MelodyRoute.AudioInspection
+                            val effectiveSecondaryActions = remember(
+                                bottomBarConfig.secondaryActions,
+                                hideOverflow,
+                                onOpenSettings
+                            ) {
+                                if (hideOverflow) {
+                                    emptyList()
+                                } else if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
                                     bottomBarConfig.secondaryActions
                                 } else {
                                     bottomBarConfig.secondaryActions + MetroAppBarAction(
@@ -1220,6 +1267,7 @@ class MainActivity : ComponentActivity() {
                             MetroAppBar(
                                 primaryActions = bottomBarConfig.primaryActions,
                                 secondaryActions = effectiveSecondaryActions,
+                                hideOverflow = hideOverflow,
                                 iconAlpha = { appBarTurnstileState.alpha * launchBarAnim.value },
                                 iconTranslationYDp = {
                                     appBarTurnstileState.translationYDp +

@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -21,7 +22,9 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -211,6 +214,10 @@ class MelodyPlaybackService : MediaLibraryService() {
 
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                dspProcessor.resetBlockCounters()
+                playbackSettingsManager.updateStreamTelemetry {
+                    it.copy(underrunCount = 0, playerVolume = player.volume)
+                }
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     if (!currentSettings.gaplessPlayback) {
                         serviceScope.launch {
@@ -229,10 +236,85 @@ class MelodyPlaybackService : MediaLibraryService() {
                 }
             }
 
+            override fun onVolumeChanged(volume: Float) {
+                playbackSettingsManager.updateStreamTelemetry { it.copy(playerVolume = volume) }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying && currentSettings.audioFocusMode == AudioFocusMode.PAUSE) {
                     requestPauseModeAudioFocus()
                 }
+            }
+        })
+
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?
+            ) {
+                val bitDepth = when (format.pcmEncoding) {
+                    C.ENCODING_PCM_8BIT -> 8
+                    C.ENCODING_PCM_16BIT -> 16
+                    C.ENCODING_PCM_24BIT -> 24
+                    C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
+                    else -> 0
+                }
+                val codec = format.sampleMimeType
+                    ?.removePrefix("audio/")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: format.codecs?.takeIf { it.isNotBlank() }
+                    ?: "[UNKNOWN]"
+                playbackSettingsManager.updateStreamTelemetry {
+                    it.copy(
+                        sourceSampleRateHz = format.sampleRate.coerceAtLeast(0),
+                        sourceChannelCount = format.channelCount.coerceAtLeast(0),
+                        sourceBitDepth = bitDepth,
+                        sourceCodecLabel = codec
+                    )
+                }
+                if (currentSettings.bitPerfectMode && usbDacManager.outputDevice.value.isUsbDac && format.sampleRate > 0) {
+                    usbDacManager.applyBitPerfectMixer(
+                        sampleRateHz = format.sampleRate,
+                        channelCount = format.channelCount.coerceAtLeast(1),
+                        bitDepth = if (bitDepth > 0) bitDepth else 24
+                    )
+                }
+            }
+
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                val encLabel = when (audioTrackConfig.encoding) {
+                    C.ENCODING_PCM_FLOAT -> "float32"
+                    C.ENCODING_PCM_24BIT -> "pcm24"
+                    C.ENCODING_PCM_32BIT -> "pcm32"
+                    C.ENCODING_PCM_16BIT -> "pcm16"
+                    else -> "enc(${audioTrackConfig.encoding})"
+                }
+                val chCount = Integer.bitCount(audioTrackConfig.channelConfig).coerceAtLeast(1)
+                playbackSettingsManager.updateStreamTelemetry {
+                    it.copy(
+                        streamSampleRateHz = audioTrackConfig.sampleRate.coerceAtLeast(0),
+                        streamChannelCount = chCount,
+                        streamEncodingLabel = encLabel,
+                        audioTrackBufferBytes = audioTrackConfig.bufferSize.coerceAtLeast(0),
+                        playerVolume = player.volume
+                    )
+                }
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                playbackSettingsManager.updateStreamTelemetry {
+                    it.copy(underrunCount = it.underrunCount + 1)
+                }
+                usbDacManager.logEvent("audio underrun detected")
             }
         })
 
@@ -241,6 +323,7 @@ class MelodyPlaybackService : MediaLibraryService() {
 
         registerDeviceConnectReceiver()
         observePlaybackSettings()
+        observeUsbRouteChanges()
         startCrossfadeLoop()
     }
 
@@ -263,9 +346,33 @@ class MelodyPlaybackService : MediaLibraryService() {
     private fun observePlaybackSettings() {
         serviceScope.launch {
             playbackSettingsManager.settings.collect { settings ->
+                val bitPerfectChanged = settings.bitPerfectMode != currentSettings.bitPerfectMode
                 val focusChanged = settings.audioFocusMode != currentSettings.audioFocusMode
                 currentSettings = settings
                 player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
+
+                if (bitPerfectChanged) {
+                    val tel = playbackSettingsManager.streamTelemetry.value
+                    if (settings.bitPerfectMode && usbDacManager.outputDevice.value.isUsbDac && tel.sourceSampleRateHz > 0) {
+                        usbDacManager.applyBitPerfectMixer(
+                            sampleRateHz = tel.sourceSampleRateHz,
+                            channelCount = tel.sourceChannelCount.coerceAtLeast(1),
+                            bitDepth = if (tel.sourceBitDepth > 0) tel.sourceBitDepth else 24
+                        )
+                    } else if (!settings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
+                        usbDacManager.resetBitPerfectRoute()
+                    }
+                    // Seamlessly re-trigger AudioSink configuration so EQ engages/bypasses immediately
+                    if (player.mediaItemCount > 0) {
+                        val idx = player.currentMediaItemIndex
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val wasPlaying = player.playWhenReady
+                        player.stop()
+                        player.prepare()
+                        player.seekTo(idx, pos)
+                        player.playWhenReady = wasPlaying
+                    }
+                }
 
                 if (focusChanged) {
                     applyAudioFocusMode(settings.audioFocusMode)
@@ -275,6 +382,43 @@ class MelodyPlaybackService : MediaLibraryService() {
                     fadeInUntilMs = 0L
                     player.volume = 1f
                 }
+            }
+        }
+    }
+
+    private fun observeUsbRouteChanges() {
+        serviceScope.launch {
+            var initialized = false
+            var wasUsbDac = false
+            usbDacManager.outputDevice.collect { device ->
+                if (!initialized) {
+                    initialized = true
+                    wasUsbDac = device.isUsbDac
+                    return@collect
+                }
+                if (!wasUsbDac && device.isUsbDac) {
+                    if (currentSettings.renegotiateOnDacConnect && player.mediaItemCount > 0) {
+                        val tel = playbackSettingsManager.streamTelemetry.value
+                        usbDacManager.renegotiateOutput(
+                            bitPerfectEnabled = currentSettings.bitPerfectMode,
+                            sampleRateHz = tel.sourceSampleRateHz,
+                            channelCount = tel.sourceChannelCount.coerceAtLeast(1),
+                            bitDepth = if (tel.sourceBitDepth > 0) tel.sourceBitDepth else 24
+                        )
+                    }
+                } else if (wasUsbDac && !device.isUsbDac) {
+                    val wasBitPerfectActive = currentSettings.bitPerfectMode ||
+                        dspProcessor.dopPassthroughActive ||
+                        usbDacManager.telemetry.value.bitPerfectMixerGranted
+                    if (wasBitPerfectActive) {
+                        if (player.isPlaying) {
+                            player.pause()
+                        }
+                        usbDacManager.resetBitPerfectRoute()
+                        usbDacManager.logEvent("usb dac unplugged — playback paused")
+                    }
+                }
+                wasUsbDac = device.isUsbDac
             }
         }
     }

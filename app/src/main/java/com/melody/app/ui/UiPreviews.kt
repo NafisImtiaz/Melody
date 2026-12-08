@@ -134,15 +134,22 @@ fun EqualizerDspPreview() {
     MetroTheme(themeMode = MetroThemeMode.DARK, accent = MetroAccent.CYAN) {
         EqualizerDspScreen(
             dspConfig = DspConfig(),
-            spectrumBars = FloatArray(24) { i -> 0.2f + 0.6f * kotlin.math.abs(kotlin.math.sin(i * 0.4f)) },
+            spectrumBars = FloatArray(32) { i -> 0.2f + 0.6f * kotlin.math.abs(kotlin.math.sin(i * 0.4f)) },
             presets = emptyList(),
             onBack = {},
-            onUpdateConfig = {},
+            onToggleEqEnabled = {},
             onBandGainChange = { _, _ -> },
+            onBandFrequencyChange = { _, _ -> },
+            onBandQChange = { _, _ -> },
             onBandTypeChange = { _, _ -> },
-            onApplyPreset = {},
+            onBandEnabledChange = { _, _ -> },
+            onPreAmpChange = {},
+            onAutoPreAmpChange = {},
+            onResetEq = {},
             onSavePreset = {},
-            onResetEq = {}
+            onApplyPreset = {},
+            onApplyBuiltInPreset = { _, _ -> },
+            onDeletePreset = {}
         )
     }
 }
