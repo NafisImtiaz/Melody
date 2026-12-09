@@ -55,6 +55,8 @@ data class UsbInspectionTelemetry(
     val bitPerfectSupportNote: String = "[UNKNOWN]",
     val bitPerfectMixerGranted: Boolean = false,
     val grantedMixerRateHz: Int = 0,
+    val grantedMixerEncoding: Int = AudioFormat.ENCODING_INVALID,
+    val grantedMixerChannelCount: Int = 0,
     val androidHardwareRateHz: Int = 0,
     val hardwareFramesPerBuffer: Int = 0,
     val volumePercent: Int = 0,
@@ -91,6 +93,12 @@ class UsbDacManager @Inject constructor(
 
     @Volatile
     private var grantedMixerRateHz = 0
+
+    @Volatile
+    private var grantedMixerEncoding = AudioFormat.ENCODING_INVALID
+
+    @Volatile
+    private var grantedMixerChannelCount = 0
 
     @Volatile
     private var bitPerfectMixerGranted = false
@@ -130,8 +138,7 @@ class UsbDacManager @Inject constructor(
             val usbRemoved = removedDevices?.any { isUsbAudioDevice(it) } == true
             if (usbRemoved) {
                 disconnectCounter++
-                bitPerfectMixerGranted = false
-                grantedMixerRateHz = 0
+                clearGrantedMixerState()
                 appendEvent("usb dac disconnected")
             }
             refresh()
@@ -175,78 +182,159 @@ class UsbDacManager @Inject constructor(
         refreshMediaVolume()
     }
 
+    fun getActiveUsbAudioDeviceInfo(): AudioDeviceInfo? = activeUsbDeviceInfo
+
     fun configureBitPerfectDopMixer(dopPcmSampleRateHz: Int): Boolean {
-        return applyBitPerfectMixer(
+        return findAndApplyBestBitPerfectMixer(
             sampleRateHz = dopPcmSampleRateHz,
             channelCount = 2,
-            bitDepth = 24
+            preferredEncodings = listOf(
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT
+            )
         ) != null
     }
 
-    fun applyBitPerfectMixer(sampleRateHz: Int, channelCount: Int, bitDepth: Int): Int? {
+    fun findAndApplyBestBitPerfectMixer(
+        sampleRateHz: Int,
+        channelCount: Int,
+        preferredEncodings: List<Int>
+    ): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            bitPerfectMixerGranted = false
-            grantedMixerRateHz = 0
+            clearGrantedMixerState()
             appendEvent("bit-perfect mixer unavailable (api < 34)")
             refreshTelemetrySnapshot()
             return null
         }
         val usb = activeUsbDeviceInfo
         if (usb == null) {
-            bitPerfectMixerGranted = false
-            grantedMixerRateHz = 0
+            clearGrantedMixerState()
             appendEvent("bit-perfect mixer skipped (no usb dac)")
             refreshTelemetrySnapshot()
             return null
         }
+        if (preferredEncodings.isEmpty() || sampleRateHz <= 0 || channelCount <= 0) {
+            clearGrantedMixerState()
+            refreshTelemetrySnapshot()
+            return null
+        }
+        val supportedEncodings = runCatching {
+            audioManager.getSupportedMixerAttributes(usb)
+                .asSequence()
+                .filter { attrs ->
+                    attrs.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                        attrs.format.sampleRate == sampleRateHz &&
+                        attrs.format.channelCount == channelCount
+                }
+                .map { it.format.encoding }
+                .toSet()
+        }.getOrElse {
+            clearGrantedMixerState()
+            appendEvent("bit-perfect mixer query error: ${it.javaClass.simpleName}")
+            refreshTelemetrySnapshot()
+            return null
+        }
+        val chosenEncoding = preferredEncodings.firstOrNull { it in supportedEncodings }
+        if (chosenEncoding == null) {
+            clearGrantedMixerState()
+            val prefLabels = preferredEncodings.joinToString(",") { AudioInspectionLogic.formatAudioEncoding(it) }
+            appendEvent(
+                "bit-perfect mixer refused (no match for ${sampleRateHz}Hz/${channelCount}ch in [$prefLabels])"
+            )
+            refreshTelemetrySnapshot()
+            return null
+        }
+        return if (applyBitPerfectMixerForEncoding(sampleRateHz, channelCount, chosenEncoding)) {
+            chosenEncoding
+        } else {
+            null
+        }
+    }
+
+    private fun clearGrantedMixerState() {
+        bitPerfectMixerGranted = false
+        grantedMixerRateHz = 0
+        grantedMixerEncoding = AudioFormat.ENCODING_INVALID
+        grantedMixerChannelCount = 0
+    }
+
+    fun applyBitPerfectMixerForEncoding(
+        sampleRateHz: Int,
+        channelCount: Int,
+        audioFormatEncoding: Int
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            clearGrantedMixerState()
+            appendEvent("bit-perfect mixer unavailable (api < 34)")
+            refreshTelemetrySnapshot()
+            return false
+        }
+        val usb = activeUsbDeviceInfo
+        if (usb == null) {
+            clearGrantedMixerState()
+            appendEvent("bit-perfect mixer skipped (no usb dac)")
+            refreshTelemetrySnapshot()
+            return false
+        }
+        if (bitPerfectMixerGranted &&
+            grantedMixerRateHz == sampleRateHz &&
+            grantedMixerEncoding == audioFormatEncoding &&
+            grantedMixerChannelCount == channelCount
+        ) {
+            return true
+        }
         val granted = runCatching {
-            val candidates = audioManager.getSupportedMixerAttributes(usb).filter { attrs ->
+            val match = audioManager.getSupportedMixerAttributes(usb).firstOrNull { attrs ->
                 attrs.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                    attrs.format.sampleRate == sampleRateHz
+                    attrs.format.sampleRate == sampleRateHz &&
+                    attrs.format.encoding == audioFormatEncoding &&
+                    attrs.format.channelCount == channelCount
             }
-            val preferredEncoding = when (bitDepth) {
-                16 -> AudioFormat.ENCODING_PCM_16BIT
-                24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-                32 -> AudioFormat.ENCODING_PCM_32BIT
-                else -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-            }
-            val match = candidates.firstOrNull {
-                it.format.encoding == preferredEncoding && it.format.channelCount == channelCount
-            } ?: candidates.firstOrNull {
-                it.format.encoding == preferredEncoding
-            } ?: candidates.firstOrNull {
-                it.format.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
-                    it.format.encoding == AudioFormat.ENCODING_PCM_32BIT ||
-                    it.format.encoding == AudioFormat.ENCODING_PCM_16BIT
-            } ?: candidates.firstOrNull()
 
             if (match == null) {
-                bitPerfectMixerGranted = false
-                grantedMixerRateHz = 0
-                appendEvent("bit-perfect mixer refused (no match for ${sampleRateHz}Hz)")
-                return@runCatching null
+                clearGrantedMixerState()
+                appendEvent(
+                    "bit-perfect mixer refused (no exact match for ${sampleRateHz}Hz/${channelCount}ch/enc=$audioFormatEncoding)"
+                )
+                return@runCatching false
             }
 
             val ok = audioManager.setPreferredMixerAttributes(mixerAudioAttributes, usb, match)
             if (ok) {
                 bitPerfectMixerGranted = true
                 grantedMixerRateHz = match.format.sampleRate
-                appendEvent("bit-perfect mixer granted (${match.format.sampleRate}Hz)")
-                match.format.sampleRate
+                grantedMixerEncoding = match.format.encoding
+                grantedMixerChannelCount = match.format.channelCount
+                appendEvent(
+                    "bit-perfect mixer granted (${match.format.sampleRate}Hz/${match.format.channelCount}ch/${AudioInspectionLogic.formatAudioEncoding(match.format.encoding)})"
+                )
+                true
             } else {
-                bitPerfectMixerGranted = false
-                grantedMixerRateHz = 0
+                clearGrantedMixerState()
                 appendEvent("bit-perfect mixer refused by audioManager")
-                null
+                false
             }
         }.getOrElse {
-            bitPerfectMixerGranted = false
-            grantedMixerRateHz = 0
+            clearGrantedMixerState()
             appendEvent("bit-perfect mixer error: ${it.javaClass.simpleName}")
-            null
+            false
         }
         refreshTelemetrySnapshot()
         return granted
+    }
+
+    fun applyBitPerfectMixer(sampleRateHz: Int, channelCount: Int, bitDepth: Int): Int? {
+        val preferredEncoding = when (bitDepth) {
+            16 -> AudioFormat.ENCODING_PCM_16BIT
+            24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+            32 -> AudioFormat.ENCODING_PCM_32BIT
+            else -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+        }
+        return if (applyBitPerfectMixerForEncoding(sampleRateHz, channelCount, preferredEncoding)) {
+            grantedMixerRateHz.takeIf { it > 0 }
+        } else {
+            null
+        }
     }
 
     fun clearPreferredDopMixer() {
@@ -262,8 +350,7 @@ class UsbDacManager @Inject constructor(
                 }
             }
         }
-        bitPerfectMixerGranted = false
-        grantedMixerRateHz = 0
+        clearGrantedMixerState()
         appendEvent("bit-perfect mixer attributes cleared")
         refreshTelemetrySnapshot()
     }
@@ -272,21 +359,26 @@ class UsbDacManager @Inject constructor(
         bitPerfectEnabled: Boolean,
         sampleRateHz: Int,
         channelCount: Int,
-        bitDepth: Int
+        bitDepth: Int = 16,
+        audioFormatEncoding: Int = AudioFormat.ENCODING_INVALID
     ) {
         scope.launch {
             val (device, _) = queryActiveState()
             _outputDevice.value = device
             if (bitPerfectEnabled && device.isUsbDac && sampleRateHz > 0) {
-                applyBitPerfectMixer(sampleRateHz, channelCount.coerceAtLeast(1), bitDepth)
+                val ch = channelCount.coerceAtLeast(1)
+                if (audioFormatEncoding != AudioFormat.ENCODING_INVALID) {
+                    applyBitPerfectMixerForEncoding(sampleRateHz, ch, audioFormatEncoding)
+                } else {
+                    applyBitPerfectMixer(sampleRateHz, ch, bitDepth)
+                }
             } else {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     activeUsbDeviceInfo?.let { usb ->
                         runCatching { audioManager.clearPreferredMixerAttributes(mixerAudioAttributes, usb) }
                     }
                 }
-                bitPerfectMixerGranted = false
-                grantedMixerRateHz = 0
+                clearGrantedMixerState()
                 appendEvent("output re-negotiated (${device.name})")
             }
             val (_, updatedTel) = queryActiveState()
@@ -462,32 +554,28 @@ class UsbDacManager @Inject constructor(
         val volPercent = AudioInspectionLogic.stepToPercent(step, maxStep)
 
         if (usbAudio != null) {
-            val dopRates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val supportedMixerAttrs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 runCatching {
                     audioManager.getSupportedMixerAttributes(usbAudio)
-                        .filter { attrs ->
-                            attrs.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                                (attrs.format.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
-                                    attrs.format.encoding == AudioFormat.ENCODING_PCM_32BIT)
-                        }
-                        .map { it.format.sampleRate }
-                        .toSet()
-                }.getOrDefault(emptySet())
-            } else {
-                emptySet()
-            }
-
-            val usbBitPerfectRates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                runCatching {
-                    audioManager.getSupportedMixerAttributes(usbAudio)
-                        .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
-                        .map { it.format.sampleRate }
-                        .distinct()
-                        .sorted()
                 }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }
+
+            val dopRates = supportedMixerAttrs
+                .filter { attrs ->
+                    attrs.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                        (attrs.format.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+                            attrs.format.encoding == AudioFormat.ENCODING_PCM_32BIT)
+                }
+                .map { it.format.sampleRate }
+                .toSet()
+
+            val usbBitPerfectRates = supportedMixerAttrs
+                .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+                .map { it.format.sampleRate }
+                .distinct()
+                .sorted()
 
             val usbProductName = usbManager.deviceList.values.firstOrNull { dev ->
                 (0 until dev.interfaceCount).any { idx ->
@@ -532,6 +620,8 @@ class UsbDacManager @Inject constructor(
                 bitPerfectSupportNote = bpNote,
                 bitPerfectMixerGranted = bitPerfectMixerGranted,
                 grantedMixerRateHz = grantedMixerRateHz,
+                grantedMixerEncoding = grantedMixerEncoding,
+                grantedMixerChannelCount = grantedMixerChannelCount,
                 androidHardwareRateHz = hwRate,
                 hardwareFramesPerBuffer = hwFrames,
                 volumePercent = volPercent,
@@ -597,6 +687,8 @@ class UsbDacManager @Inject constructor(
             bitPerfectSupportNote = bpNote,
             bitPerfectMixerGranted = false,
             grantedMixerRateHz = 0,
+            grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+            grantedMixerChannelCount = 0,
             androidHardwareRateHz = hwRate,
             hardwareFramesPerBuffer = hwFrames,
             volumePercent = volPercent,

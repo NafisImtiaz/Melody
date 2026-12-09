@@ -1,5 +1,6 @@
 package com.melody.app.audio
 
+import android.media.AudioFormat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +33,7 @@ data class AudioStreamTelemetry(
     val sourceCodecLabel: String = "[UNKNOWN]",
     val streamSampleRateHz: Int = 0,
     val streamChannelCount: Int = 0,
+    val streamEncoding: Int = AudioFormat.ENCODING_INVALID,
     val streamEncodingLabel: String = "[UNKNOWN]",
     val audioTrackBufferBytes: Int = 0,
     val underrunCount: Int = 0,

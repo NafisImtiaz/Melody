@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.media.AudioFormat
 import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.graphics.Color
@@ -48,6 +49,7 @@ import com.melody.app.audio.UsbInspectionTelemetry
 import com.melody.app.data.AppUpdateManager
 import com.melody.app.data.LibraryRepository
 import com.melody.app.data.ReleaseInfo
+import com.melody.app.data.parser.EqTextSerializer
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.screens.AlbumSortOption
 import com.melody.app.ui.screens.ArtistSortOption
@@ -130,6 +132,7 @@ private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
 private val KEY_EQ_BANDS_JSON = stringPreferencesKey("eq_bands_serialized")
 private val KEY_EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
 private val KEY_EQ_AUTO_PREAMP = booleanPreferencesKey("eq_auto_preamp")
+private val KEY_ACTIVE_EQ_PRESET = stringPreferencesKey("active_eq_preset_name")
 private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("crossfeed_enabled")
 private val KEY_CROSSFEED_LEVEL = floatPreferencesKey("crossfeed_level")
 private val KEY_STEREO_BALANCE = floatPreferencesKey("stereo_balance")
@@ -344,7 +347,7 @@ class MelodyViewModel @Inject constructor(
     private val _deviceProfiles = MutableStateFlow<Map<String, DeviceDspProfile>>(emptyMap())
     val deviceProfiles: StateFlow<Map<String, DeviceDspProfile>> = _deviceProfiles.asStateFlow()
 
-    private val _activePresetName = MutableStateFlow<String?>(null)
+    private val _activePresetName = MutableStateFlow<String?>("Flat")
     val activePresetName: StateFlow<String?> = _activePresetName.asStateFlow()
 
     private val _dspBannerMessage = MutableStateFlow<String?>(null)
@@ -470,8 +473,14 @@ class MelodyViewModel @Inject constructor(
         val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
         val savedBands = prefs[KEY_EQ_BANDS_JSON]?.let { deserializeBands(it) }?.takeIf { it.size == 10 }
             ?: DspConfig.defaultEqBands()
-        val preAmpDb = (prefs[KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-15f, 15f)
+        val preAmpDb = (prefs[KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f)
         val autoPreAmp = prefs[KEY_EQ_AUTO_PREAMP] ?: false
+        val savedActivePreset = if (prefs.contains(KEY_ACTIVE_EQ_PRESET)) {
+            prefs[KEY_ACTIVE_EQ_PRESET]?.takeIf { it.isNotBlank() }
+        } else {
+            "Flat"
+        }
+        _activePresetName.value = savedActivePreset
         val crossfeedEnabled = prefs[KEY_CROSSFEED_ENABLED] ?: false
         val crossfeedLevel = (prefs[KEY_CROSSFEED_LEVEL] ?: 0.35f).coerceIn(0f, 0.75f)
         val stereoBalance = (prefs[KEY_STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f)
@@ -1511,16 +1520,25 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    private fun setActivePresetName(name: String?) {
+        _activePresetName.value = name
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { prefs ->
+                prefs[KEY_ACTIVE_EQ_PRESET] = name.orEmpty()
+            }
+        }
+    }
+
     fun setEqBandGain(index: Int, gainDb: Float) {
-        _activePresetName.value = null
+        setActivePresetName(null)
         val updated = _dspConfig.value.bands.map {
-            if (it.index == index) it.copy(gainDb = gainDb.coerceIn(-15f, 15f)) else it
+            if (it.index == index) it.copy(gainDb = gainDb.coerceIn(-12f, 12f)) else it
         }
         updateDspConfig(_dspConfig.value.copy(bands = updated))
     }
 
     fun setEqBandFrequency(index: Int, freqHz: Float) {
-        _activePresetName.value = null
+        setActivePresetName(null)
         val updated = _dspConfig.value.bands.map {
             if (it.index == index) it.copy(frequencyHz = freqHz.coerceIn(20f, 20000f)) else it
         }
@@ -1528,7 +1546,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun setEqBandQ(index: Int, q: Float) {
-        _activePresetName.value = null
+        setActivePresetName(null)
         val updated = _dspConfig.value.bands.map {
             if (it.index == index) it.copy(q = q.coerceIn(0.3f, 10.0f)) else it
         }
@@ -1536,7 +1554,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun setEqBandType(index: Int, type: EqFilterType) {
-        _activePresetName.value = null
+        setActivePresetName(null)
         val updated = _dspConfig.value.bands.map {
             if (it.index == index) it.copy(type = type) else it
         }
@@ -1544,7 +1562,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun setEqBandEnabled(index: Int, enabled: Boolean) {
-        _activePresetName.value = null
+        setActivePresetName(null)
         val updated = _dspConfig.value.bands.map {
             if (it.index == index) it.copy(enabled = enabled) else it
         }
@@ -1552,7 +1570,8 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun setPreAmpDb(db: Float) {
-        updateDspConfig(_dspConfig.value.copy(preAmpDb = db.coerceIn(-15f, 15f)))
+        setActivePresetName(null)
+        updateDspConfig(_dspConfig.value.copy(preAmpDb = db.coerceIn(-12f, 12f)))
     }
 
     fun setAutoPreAmpEnabled(enabled: Boolean) {
@@ -1562,24 +1581,25 @@ class MelodyViewModel @Inject constructor(
     fun applyBuiltInEqPreset(name: String, gains: FloatArray) {
         val defaults = DspConfig.defaultEqBands()
         val updated = defaults.mapIndexed { idx, band ->
-            val g = gains.getOrElse(idx) { 0f }.coerceIn(-15f, 15f)
+            val g = gains.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
             band.copy(gainDb = g, enabled = true, type = EqFilterType.PEAKING)
         }
-        _activePresetName.value = name
+        setActivePresetName(name)
         updateDspConfig(_dspConfig.value.copy(eqEnabled = true, bands = updated))
     }
 
     fun deleteEqPreset(preset: EqPresetEntity) {
-        if (_activePresetName.value == preset.name) {
-            _activePresetName.value = null
-        }
+        val wasActive = _activePresetName.value == preset.name
         viewModelScope.launch {
             repository.deleteEqPreset(preset.id)
+        }
+        if (wasActive) {
+            resetEq()
         }
     }
 
     fun resetEq() {
-        _activePresetName.value = "Flat"
+        setActivePresetName("Flat")
         updateDspConfig(
             _dspConfig.value.copy(
                 bands = DspConfig.defaultEqBands(),
@@ -1593,13 +1613,13 @@ class MelodyViewModel @Inject constructor(
         val trimmed = name.trim()
         val cfg = _dspConfig.value
         val serialized = serializeBands(cfg.bands)
-        _activePresetName.value = trimmed
+        setActivePresetName(trimmed)
         viewModelScope.launch {
             repository.saveEqPreset(
                 EqPresetEntity(
                     name = trimmed,
                     bandsJson = serialized,
-                    preAmpDb = cfg.preAmpDb,
+                    preAmpDb = cfg.preAmpDb.coerceIn(-12f, 12f),
                     crossfeedEnabled = cfg.crossfeedEnabled,
                     crossfeedLevel = cfg.crossfeedLevel
                 )
@@ -1607,18 +1627,91 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun renameCurrentEqPreset(existingPreset: EqPresetEntity?, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        if (existingPreset != null) {
+            if (existingPreset.isBuiltIn) return
+            setActivePresetName(trimmed)
+            viewModelScope.launch {
+                repository.saveEqPreset(existingPreset.copy(name = trimmed))
+            }
+        } else {
+            saveEqPreset(trimmed)
+        }
+    }
+
     fun applyEqPreset(preset: EqPresetEntity) {
         val bands = deserializeBands(preset.bandsJson)
         if (bands.isNotEmpty()) {
-            _activePresetName.value = preset.name
+            setActivePresetName(preset.name)
             updateDspConfig(
                 _dspConfig.value.copy(
+                    eqEnabled = true,
                     bands = bands,
-                    preAmpDb = preset.preAmpDb,
+                    preAmpDb = preset.preAmpDb.coerceIn(-12f, 12f),
                     crossfeedEnabled = preset.crossfeedEnabled,
                     crossfeedLevel = preset.crossfeedLevel
                 )
             )
+        }
+    }
+
+    fun importEqFromUri(uri: Uri, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: throw IllegalStateException("unable to open file")
+                    EqTextSerializer.parseFromText(raw).getOrThrow()
+                }
+            }
+            result.onSuccess { imported ->
+                val defaults = DspConfig.defaultEqBands()
+                val updatedBands = defaults.mapIndexed { idx, band ->
+                    val g = imported.bandGains.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+                    band.copy(gainDb = g, enabled = true, type = EqFilterType.PEAKING)
+                }
+                setActivePresetName("Imported")
+                updateDspConfig(
+                    _dspConfig.value.copy(
+                        eqEnabled = true,
+                        preAmpDb = imported.preAmpDb.coerceIn(-12f, 12f),
+                        bands = updatedBands
+                    )
+                )
+                onResult("eq imported")
+            }.onFailure { err ->
+                val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "invalid eq file"
+                onResult("import failed: $msg")
+            }
+        }
+    }
+
+    fun exportCurrentEqToUri(uri: Uri, onResult: (String) -> Unit) {
+        val cfg = _dspConfig.value
+        val activeName = _activePresetName.value
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = EqTextSerializer.exportToText(
+                        presetName = activeName,
+                        preAmpDb = cfg.preAmpDb,
+                        bands = cfg.bands
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(text.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: throw IllegalStateException("unable to write file")
+                }
+            }
+            result.onSuccess {
+                onResult("eq exported")
+            }.onFailure { err ->
+                val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "write error"
+                onResult("export failed: $msg")
+            }
         }
     }
 
@@ -1648,7 +1741,7 @@ class MelodyViewModel @Inject constructor(
                 label = label,
                 eqEnabled = cfg.eqEnabled,
                 bandsSerialized = serializeBands(cfg.bands),
-                preAmpDb = cfg.preAmpDb,
+                preAmpDb = cfg.preAmpDb.coerceIn(-12f, 12f),
                 crossfeedEnabled = cfg.crossfeedEnabled,
                 crossfeedLevel = cfg.crossfeedLevel,
                 balance = cfg.balance
@@ -1670,12 +1763,12 @@ class MelodyViewModel @Inject constructor(
 
     private fun applyDeviceProfile(profile: DeviceDspProfile) {
         val bands = deserializeBands(profile.bandsSerialized).ifEmpty { _dspConfig.value.bands }
-        _activePresetName.value = profile.label.takeIf { it != "custom eq" }
+        setActivePresetName(profile.label.takeIf { it != "custom eq" })
         updateDspConfig(
             _dspConfig.value.copy(
                 eqEnabled = profile.eqEnabled,
                 bands = bands,
-                preAmpDb = profile.preAmpDb,
+                preAmpDb = profile.preAmpDb.coerceIn(-12f, 12f),
                 crossfeedEnabled = profile.crossfeedEnabled,
                 crossfeedLevel = profile.crossfeedLevel,
                 balance = profile.balance
@@ -1693,7 +1786,7 @@ class MelodyViewModel @Inject constructor(
             else EqBandConfig(
                 index = idx,
                 frequencyHz = parts[0].toFloatOrNull() ?: 1000f,
-                gainDb = parts[1].toFloatOrNull() ?: 0f,
+                gainDb = (parts[1].toFloatOrNull() ?: 0f).coerceIn(-12f, 12f),
                 q = parts[2].toFloatOrNull() ?: 1.41f,
                 type = runCatching { EqFilterType.valueOf(parts[3]) }.getOrDefault(EqFilterType.PEAKING),
                 enabled = parts.getOrNull(4)?.let { it != "0" } ?: true
@@ -2024,13 +2117,18 @@ class MelodyViewModel @Inject constructor(
         val stream = playbackSettingsManager.streamTelemetry.value
         val track = _playback.value.currentTrack
         val rate = stream.sourceSampleRateHz.takeIf { it > 0 } ?: track?.sampleRateHz ?: 0
-        val ch = stream.sourceChannelCount.takeIf { it > 0 } ?: 2
+        val ch = stream.streamChannelCount.takeIf { it > 0 }
+            ?: stream.sourceChannelCount.takeIf { it > 0 }
+            ?: 2
         val bits = stream.sourceBitDepth.takeIf { it > 0 } ?: track?.bitDepth ?: 24
+        val targetEncoding = stream.streamEncoding.takeIf { it != AudioFormat.ENCODING_INVALID }
+            ?: AudioFormat.ENCODING_INVALID
         usbDacManager.renegotiateOutput(
             bitPerfectEnabled = _dspConfig.value.bitPerfectMode,
             sampleRateHz = rate,
             channelCount = ch,
-            bitDepth = bits
+            bitDepth = bits,
+            audioFormatEncoding = targetEncoding
         )
         showAudioInspectionBanner("output re-negotiated")
     }
@@ -2126,7 +2224,11 @@ class MelodyViewModel @Inject constructor(
             playerVolume = streamTel.playerVolume,
             sourceSampleRateHz = srcRate,
             streamSampleRateHz = streamTel.streamSampleRateHz,
-            grantedMixerRateHz = usbTel.grantedMixerRateHz
+            grantedMixerRateHz = usbTel.grantedMixerRateHz,
+            streamEncoding = streamTel.streamEncoding,
+            grantedMixerEncoding = usbTel.grantedMixerEncoding,
+            streamChannelCount = streamTel.streamChannelCount,
+            grantedMixerChannelCount = usbTel.grantedMixerChannelCount
         )
 
         val bitPerfectReason = when {
@@ -2141,6 +2243,10 @@ class MelodyViewModel @Inject constructor(
             streamTel.streamSampleRateHz <= 0 || srcRate <= 0 -> "[UNKNOWN] awaiting audiotrack stream initialization"
             streamTel.streamSampleRateHz != srcRate || streamTel.streamSampleRateHz != usbTel.grantedMixerRateHz ->
                 "[VERIFIED] rate mismatch (src=${srcRate}Hz, stream=${streamTel.streamSampleRateHz}Hz, mixer=${usbTel.grantedMixerRateHz}Hz)"
+            streamTel.streamEncoding == AudioFormat.ENCODING_INVALID || streamTel.streamEncoding != usbTel.grantedMixerEncoding ->
+                "[VERIFIED] encoding mismatch (stream=${streamTel.streamEncodingLabel}, mixer=${AudioInspectionLogic.formatAudioEncoding(usbTel.grantedMixerEncoding)})"
+            streamTel.streamChannelCount <= 0 || streamTel.streamChannelCount != usbTel.grantedMixerChannelCount ->
+                "[VERIFIED] channel mismatch (stream=${streamTel.streamChannelCount}ch, mixer=${usbTel.grantedMixerChannelCount}ch)"
             else -> "[VERIFIED] bit-exact usb audio path active at ${streamTel.streamSampleRateHz}Hz"
         }
 

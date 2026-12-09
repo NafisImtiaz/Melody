@@ -1,5 +1,6 @@
 package com.melody.app.audio
 
+import android.media.AudioFormat
 import android.os.Build
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -85,6 +86,15 @@ object AudioInspectionLogic {
         return String.format(Locale.US, "%.1f dB", db)
     }
 
+    fun formatAudioEncoding(encoding: Int): String = when (encoding) {
+        AudioFormat.ENCODING_PCM_16BIT -> "pcm16"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "pcm24"
+        AudioFormat.ENCODING_PCM_32BIT -> "pcm32"
+        AudioFormat.ENCODING_PCM_FLOAT -> "float32"
+        AudioFormat.ENCODING_INVALID -> "invalid"
+        else -> "enc($encoding)"
+    }
+
     fun evaluateBitExact(
         sdkInt: Int,
         isUsbDac: Boolean,
@@ -94,7 +104,11 @@ object AudioInspectionLogic {
         playerVolume: Float,
         sourceSampleRateHz: Int,
         streamSampleRateHz: Int,
-        grantedMixerRateHz: Int
+        grantedMixerRateHz: Int,
+        streamEncoding: Int,
+        grantedMixerEncoding: Int,
+        streamChannelCount: Int,
+        grantedMixerChannelCount: Int
     ): Boolean {
         if (sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         if (!isUsbDac) return false
@@ -102,7 +116,10 @@ object AudioInspectionLogic {
         if (!bitPerfectMixerGranted) return false
         if (!dspBypassed || playerVolume != 1.0f) return false
         if (sourceSampleRateHz <= 0 || streamSampleRateHz <= 0 || grantedMixerRateHz <= 0) return false
-        return streamSampleRateHz == sourceSampleRateHz && streamSampleRateHz == grantedMixerRateHz
+        if (streamSampleRateHz != sourceSampleRateHz || streamSampleRateHz != grantedMixerRateHz) return false
+        if (streamEncoding == AudioFormat.ENCODING_INVALID || streamEncoding != grantedMixerEncoding) return false
+        if (streamChannelCount <= 0 || streamChannelCount != grantedMixerChannelCount) return false
+        return true
     }
 
     fun computeBufferMs(
