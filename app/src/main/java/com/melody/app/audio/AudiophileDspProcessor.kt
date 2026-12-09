@@ -12,9 +12,11 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -69,6 +71,19 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     var dopPassthroughActive: Boolean = false
 
     private val filters = Array(10) { BiquadFilter() }
+
+    // Pre-computed 96 log-spaced probe frequencies (20 Hz .. 20 kHz) for zero-allocation headroom detection
+    private val headroomProbeFreqs = FloatArray(96) { i ->
+        (20.0 * 1000.0.pow(i / 95.0)).toFloat()
+    }
+
+    @Volatile
+    private var autoHeadroomDb: Double = 0.0
+
+    @Volatile
+    private var gainSmoothingCoeff: Double = 1.0 - exp(-1.0 / (0.010 * 48000.0))
+
+    private var currentMasterGain: Double = 1.0
 
     // Crossfeed state (first-order 700Hz LP + circular delay ~300us)
     private var crossfeedDelayBufferL = DoubleArray(64)
@@ -134,21 +149,66 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     fun getConfig(): DspConfig = config
 
+    internal fun getAutoHeadroomDb(): Double = autoHeadroomDb
+
+    private fun computeTargetMasterGain(cfg: DspConfig): Double {
+        val rgDb = when (cfg.replayGainMode) {
+            ReplayGainMode.OFF -> 0.0
+            ReplayGainMode.TRACK -> (cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
+            ReplayGainMode.ALBUM -> (cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
+        }
+        val eqHeadroom = if (cfg.eqEnabled) autoHeadroomDb else 0.0
+        val preAmp = cfg.preAmpDb.coerceIn(-12f, 12f).toDouble()
+        val totalGainDb = (preAmp + eqHeadroom + rgDb).coerceIn(-36.0, 18.0)
+        return 10.0.pow(totalGainDb / 20.0)
+    }
+
     private fun reconfigureFilters(sampleRateHz: Int = activeSampleRateHz) {
         val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
         activeSampleRateHz = sr
         val cfg = config
         cfg.bands.forEachIndexed { index, band ->
             if (index < filters.size) {
+                val clampedGain = band.gainDb.coerceIn(-12f, 12f)
                 filters[index].configure(
                     type = band.type,
                     sampleRateHz = sr,
                     freqHz = band.frequencyHz,
-                    gainDb = if (cfg.eqEnabled && band.enabled) band.gainDb else 0f,
+                    gainDb = if (cfg.eqEnabled && band.enabled) clampedGain else 0f,
                     q = band.q
                 )
             }
         }
+
+        // Evaluate combined EQ magnitude response across 96 log-spaced frequencies (20 Hz .. 20 kHz)
+        // so overlapping boosted bands are attenuated automatically to prevent clipping.
+        var maxCombinedDb = 0.0
+        if (cfg.eqEnabled) {
+            val bands = cfg.bands
+            for (p in headroomProbeFreqs.indices) {
+                val freq = headroomProbeFreqs[p]
+                var totalDb = 0.0
+                for (b in filters.indices) {
+                    val band = bands.getOrNull(b)
+                    if (band != null && band.enabled && (
+                            band.gainDb != 0f ||
+                                band.type == EqFilterType.LOW_CUT ||
+                                band.type == EqFilterType.HIGH_CUT ||
+                                band.type == EqFilterType.NOTCH
+                            )
+                    ) {
+                        totalDb += filters[b].magnitudeDbAt(freq, sr)
+                    }
+                }
+                if (totalDb > maxCombinedDb) {
+                    maxCombinedDb = totalDb
+                }
+            }
+        }
+        val peakBoostDb = max(0.0, maxCombinedDb)
+        autoHeadroomDb = -peakBoostDb
+        gainSmoothingCoeff = 1.0 - exp(-1.0 / (0.010 * sr.toDouble()))
+
         // Crossfeed: ~300 microseconds delay, 700Hz low-pass
         crossfeedDelaySamples = ((0.00030 * sr).toInt()).coerceIn(4, 128)
         if (crossfeedDelayBufferL.size != crossfeedDelaySamples) {
@@ -263,17 +323,8 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             }
         }
 
-        val rgDb = when (cfg.replayGainMode) {
-            ReplayGainMode.OFF -> 0f
-            ReplayGainMode.TRACK -> cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb
-            ReplayGainMode.ALBUM -> cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb
-        }
-        val autoHeadroomDb = if (cfg.autoPreAmpEnabled && cfg.eqEnabled) {
-            -(cfg.bands.filter { it.enabled }.maxOfOrNull { it.gainDb }?.coerceAtLeast(0f) ?: 0f)
-        } else {
-            0f
-        }
-        val masterGain = 10.0.pow(((cfg.preAmpDb + autoHeadroomDb + rgDb).coerceIn(-24f, 18f)) / 20.0)
+        val targetMasterGain = computeTargetMasterGain(cfg)
+        val smoothCoeff = gainSmoothingCoeff
         val leftGain = if (cfg.balance > 0f) (1f - cfg.balance).toDouble() else 1.0
         val rightGain = if (cfg.balance < 0f) (1f + cfg.balance).toDouble() else 1.0
         val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
@@ -287,8 +338,14 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 readSample()
             }
 
-            l *= masterGain
-            r *= masterGain
+            val gainDiff = targetMasterGain - currentMasterGain
+            currentMasterGain = if (abs(gainDiff) < 1e-5) {
+                targetMasterGain
+            } else {
+                currentMasterGain + smoothCoeff * gainDiff
+            }
+            l *= currentMasterGain
+            r *= currentMasterGain
 
             if (cfg.eqEnabled) {
                 for (b in filters.indices) {
@@ -442,6 +499,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     override fun onFlush() {
         reconfigureFilters(inputAudioFormat.sampleRate)
+        currentMasterGain = computeTargetMasterGain(config)
         filters.forEach { it.reset() }
         crossfeedDelayBufferL.fill(0.0)
         crossfeedDelayBufferR.fill(0.0)

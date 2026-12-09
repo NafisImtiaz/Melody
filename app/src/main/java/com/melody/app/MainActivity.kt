@@ -1053,17 +1053,15 @@ class MainActivity : ComponentActivity() {
                                                 vm.updateDspConfig(dspConfig.copy(eqEnabled = enabled))
                                             },
                                             onBandGainChange = vm::setEqBandGain,
-                                            onBandFrequencyChange = vm::setEqBandFrequency,
-                                            onBandQChange = vm::setEqBandQ,
-                                            onBandTypeChange = vm::setEqBandType,
-                                            onBandEnabledChange = vm::setEqBandEnabled,
                                             onPreAmpChange = vm::setPreAmpDb,
-                                            onAutoPreAmpChange = vm::setAutoPreAmpEnabled,
                                             onResetEq = vm::resetEq,
                                             onSavePreset = vm::saveEqPreset,
+                                            onRenamePreset = vm::renameCurrentEqPreset,
                                             onApplyPreset = vm::applyEqPreset,
                                             onApplyBuiltInPreset = vm::applyBuiltInEqPreset,
                                             onDeletePreset = vm::deleteEqPreset,
+                                            onImportEq = vm::importEqFromUri,
+                                            onExportEq = vm::exportCurrentEqToUri,
                                             onOpenAudioSettings = onOpenSettings
                                         )
                                     }

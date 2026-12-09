@@ -1,17 +1,17 @@
 package com.melody.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,14 +23,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.melody.app.audio.BiquadFilter
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
@@ -74,15 +82,11 @@ import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroToggleSwitch
 import com.melody.app.ui.metro.metroScreenBackground
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
-
-private enum class EqTabMode(val label: String) {
-    GRAPHIC("graphic"),
-    PARAMETRIC("parametric")
-}
 
 private data class BuiltInEqPreset(
     val name: String,
@@ -94,53 +98,81 @@ private val BUILT_IN_EQ_PRESETS = listOf(
     BuiltInEqPreset("Bass Boost", floatArrayOf(6.0f, 5.0f, 3.5f, 1.5f, 0f, 0f, 0f, 0f, 0.5f, 1.0f)),
     BuiltInEqPreset("Treble Boost", floatArrayOf(0f, 0f, 0f, 0f, 0f, 1.0f, 2.5f, 4.0f, 5.5f, 6.0f)),
     BuiltInEqPreset("Vocal", floatArrayOf(-2.0f, -1.5f, -0.5f, 1.5f, 3.5f, 4.0f, 3.0f, 1.5f, 0f, -1.0f)),
-    BuiltInEqPreset("Rock", floatArrayOf(4.5f, 3.5f, 1.5f, -1.0f, -1.5f, 0.5f, 2.5f, 4.0f, 4.5f, 3.5f)),
-    BuiltInEqPreset("Jazz", floatArrayOf(3.0f, 2.0f, 1.0f, 2.0f, -1.0f, -1.0f, 0.5f, 2.0f, 3.0f, 3.5f)),
-    BuiltInEqPreset("Classical", floatArrayOf(3.5f, 2.5f, 1.5f, 0.5f, -0.5f, -0.5f, 0.5f, 2.0f, 3.0f, 4.0f)),
-    BuiltInEqPreset("Electronic", floatArrayOf(5.5f, 4.5f, 2.0f, 0f, -1.5f, 1.0f, 2.0f, 3.5f, 4.5f, 5.0f)),
-    BuiltInEqPreset("Acoustic", floatArrayOf(2.5f, 2.0f, 1.5f, 0.5f, 1.5f, 1.5f, 2.0f, 2.5f, 2.0f, 1.5f)),
     BuiltInEqPreset("V-Shape", floatArrayOf(5.0f, 4.0f, 2.0f, -1.0f, -2.5f, -2.0f, 0f, 2.5f, 4.5f, 5.5f))
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EqualizerDspScreen(
     dspConfig: DspConfig,
     spectrumBars: FloatArray,
     presets: List<EqPresetEntity>,
-    activePresetName: String? = null,
+    activePresetName: String? = "Flat",
     onBack: () -> Unit,
     onToggleEqEnabled: (Boolean) -> Unit,
     onBandGainChange: (Int, Float) -> Unit,
-    onBandFrequencyChange: (Int, Float) -> Unit,
-    onBandQChange: (Int, Float) -> Unit,
-    onBandTypeChange: (Int, EqFilterType) -> Unit,
-    onBandEnabledChange: (Int, Boolean) -> Unit,
     onPreAmpChange: (Float) -> Unit,
-    onAutoPreAmpChange: (Boolean) -> Unit,
     onResetEq: () -> Unit,
     onSavePreset: (String) -> Unit,
+    onRenamePreset: (EqPresetEntity?, String) -> Unit = { _, _ -> },
     onApplyPreset: (EqPresetEntity) -> Unit,
     onApplyBuiltInPreset: (String, FloatArray) -> Unit,
     onDeletePreset: (EqPresetEntity) -> Unit,
+    onImportEq: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    onExportEq: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
     onOpenAudioSettings: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
-    var activeTab by remember { mutableStateOf(EqTabMode.GRAPHIC) }
     var selectedBandIndex by remember { mutableIntStateOf(0) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf("") }
+    var builtInMenuExpanded by remember { mutableStateOf(false) }
+    var savedMenuExpanded by remember { mutableStateOf(false) }
+    var showManagePresetsSheet by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(3000L)
+            statusBanner = null
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportEq(uri) { msg -> statusBanner = msg }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            onExportEq(uri) { msg -> statusBanner = msg }
+        }
+    }
 
     val eqControlsEnabled = dspConfig.eqEnabled && !dspConfig.bitPerfectMode
 
-    val eqPrimaryActions = remember(dspConfig.eqEnabled, dspConfig.bitPerfectMode, onResetEq, onToggleEqEnabled) {
+    val activeBuiltInMatch = BUILT_IN_EQ_PRESETS.firstOrNull {
+        it.name.equals(activePresetName, ignoreCase = true)
+    }
+    val builtInDisplayLabel = activeBuiltInMatch?.name ?: "Custom"
+
+    val activeSavedMatch = presets.firstOrNull { it.name == activePresetName }
+    val savedDropdownLabel = when {
+        presets.isEmpty() -> "no saved presets"
+        activeSavedMatch != null -> activeSavedMatch.name
+        else -> "select saved preset"
+    }
+
+    val canRenameCurrent = activeBuiltInMatch == null && (activeSavedMatch == null || !activeSavedMatch.isBuiltIn)
+
+    val eqPrimaryActions = remember(onResetEq) {
         listOf(
-            MetroAppBarAction(
-                icon = Icons.Default.GraphicEq,
-                label = if (dspConfig.eqEnabled) "eq on" else "eq off",
-                active = dspConfig.eqEnabled && !dspConfig.bitPerfectMode,
-                onClick = { if (!dspConfig.bitPerfectMode) onToggleEqEnabled(!dspConfig.eqEnabled) }
-            ),
             MetroAppBarAction(
                 icon = Icons.Default.Save,
                 label = "save preset",
@@ -154,13 +186,30 @@ fun EqualizerDspScreen(
         )
     }
 
+    val eqSecondaryActions = remember(canRenameCurrent, activeSavedMatch) {
+        listOf(
+            MetroAppBarAction(
+                icon = Icons.Default.Edit,
+                label = "rename preset",
+                onClick = {
+                    if (canRenameCurrent) {
+                        renameInput = activeSavedMatch?.name.orEmpty()
+                        showRenameDialog = true
+                    } else {
+                        statusBanner = "default presets cannot be renamed"
+                    }
+                }
+            )
+        )
+    }
+
     val registerBottomBar = LocalMetroBottomBarRegistrar.current
     if (registerBottomBar != null) {
-        LaunchedEffect(eqPrimaryActions) {
+        LaunchedEffect(eqPrimaryActions, eqSecondaryActions) {
             registerBottomBar(
                 MetroBottomBarConfig(
                     primaryActions = eqPrimaryActions,
-                    secondaryActions = emptyList()
+                    secondaryActions = eqSecondaryActions
                 )
             )
         }
@@ -172,7 +221,7 @@ fun EqualizerDspScreen(
             .metroScreenBackground()
             .statusBarsPadding()
     ) {
-        // Header + inline Master EQ switch
+        // 1. Header + Master EQ Switch
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -208,7 +257,7 @@ fun EqualizerDspScreen(
                 .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Read-only Bit-Perfect bypass notice (keeps DAC/bit-perfect settings separated in Settings)
+            // Read-only Bit-Perfect bypass notice
             if (dspConfig.bitPerfectMode) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -235,7 +284,7 @@ fun EqualizerDspScreen(
                 }
             }
 
-            // Live FFT Spectrum + Interactive Combined EQ Response Graph
+            // 2. Live FFT Spectrum + Interactive Combined EQ Response Graph (+12 / 0 dB / -12)
             EqResponseGraph(
                 dspConfig = dspConfig,
                 spectrumBars = spectrumBars,
@@ -246,403 +295,416 @@ fun EqualizerDspScreen(
                 surfaceColor = colors.surface
             )
 
-            // 2-Tab Mode Switcher: graphic | parametric
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // 3. Pre-Amp Control (-12.0 dB to +12.0 dB; automatic anti-clipping headroom is always on)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.border, RectangleShape)
+                    .background(colors.surfaceElevated)
+                    .padding(12.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "pre-amp",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onBackground
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%+.1f dB", dspConfig.preAmpDb.coerceIn(-12f, 12f)),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.accent
+                    )
+                }
+                MetroSlider(
+                    value = dspConfig.preAmpDb.coerceIn(-12f, 12f),
+                    onValueChange = { raw ->
+                        val snapped = (raw * 2f).roundToInt() / 2f
+                        onPreAmpChange(snapped.coerceIn(-12f, 12f))
+                    },
+                    valueRange = -12f..12f,
+                    enabled = eqControlsEnabled
+                )
+            }
+
+            // 4. 10-Band Graphic EQ Vertical Faders (-12 dB to +12 dB)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                EqTabMode.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(40.dp)
-                            .border(
-                                2.dp,
-                                if (selected) colors.accent else colors.border,
-                                RectangleShape
-                            )
-                            .background(if (selected) colors.accent else Color.Transparent)
-                            .clickable { activeTab = tab }
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (selected) colors.onAccent else colors.onBackground
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "10-BAND GRAPHIC FADERS",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.accent
+                    )
+                    Text(
+                        text = "double-tap fader to reset",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onBackgroundMuted
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.border, RectangleShape)
+                        .background(colors.surface)
+                        .padding(horizontal = 6.dp, vertical = 10.dp)
+                ) {
+                    dspConfig.bands.forEach { band ->
+                        VerticalEqFaderColumn(
+                            band = band,
+                            selected = selectedBandIndex == band.index,
+                            enabled = eqControlsEnabled && band.enabled,
+                            onSelect = { selectedBandIndex = band.index },
+                            onGainChange = { newGain ->
+                                selectedBandIndex = band.index
+                                onBandGainChange(band.index, newGain)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
-            when (activeTab) {
-                EqTabMode.GRAPHIC -> {
-                    // Pre-Amp + Auto Headroom strip
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+            // 5. Dropdown: presets (5 built-in presets)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackgroundMuted
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, colors.border, RectangleShape)
+                            .border(
+                                2.dp,
+                                if (builtInMenuExpanded) colors.accent else colors.border,
+                                RectangleShape
+                            )
                             .background(colors.surfaceElevated)
-                            .padding(12.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "pre-amp",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onBackground
-                            )
-                            Text(
-                                text = String.format(Locale.US, "%+.1f dB", dspConfig.preAmpDb),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.accent
-                            )
-                        }
-                        MetroSlider(
-                            value = dspConfig.preAmpDb.coerceIn(-15f, 15f),
-                            onValueChange = { raw ->
-                                val snapped = (raw * 2f).roundToInt() / 2f
-                                onPreAmpChange(snapped.coerceIn(-15f, 15f))
-                            },
-                            valueRange = -15f..15f,
-                            enabled = eqControlsEnabled
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(
-                                    text = "auto headroom",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onBackground
-                                )
-                                Text(
-                                    text = "Automatically attenuate by peak boost to prevent clipping",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onBackgroundMuted
-                                )
+                            .clickable(enabled = !dspConfig.bitPerfectMode) {
+                                builtInMenuExpanded = true
                             }
-                            MetroToggleSwitch(
-                                checked = dspConfig.autoPreAmpEnabled,
-                                enabled = eqControlsEnabled,
-                                onCheckedChange = onAutoPreAmpChange
-                            )
-                        }
-                    }
-
-                    // 10-Band Vertical Fader Rack (all 10 bands visible side-by-side)
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "10-BAND GRAPHIC FADERS",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.accent
-                            )
-                            Text(
-                                text = "double-tap fader to reset",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onBackgroundMuted
-                            )
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, colors.border, RectangleShape)
-                                .background(colors.surface)
-                                .padding(horizontal = 6.dp, vertical = 10.dp)
-                        ) {
-                            dspConfig.bands.forEach { band ->
-                                VerticalEqFaderColumn(
-                                    band = band,
-                                    selected = selectedBandIndex == band.index,
-                                    enabled = eqControlsEnabled && band.enabled,
-                                    onSelect = { selectedBandIndex = band.index },
-                                    onGainChange = { newGain ->
-                                        selectedBandIndex = band.index
-                                        onBandGainChange(band.index, newGain)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-
-                    // Built-In + Custom Presets Strip
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "PRESETS",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.accent
+                            text = builtInDisplayLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (!dspConfig.bitPerfectMode) colors.onBackground else colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
-                        ) {
-                            BUILT_IN_EQ_PRESETS.forEach { preset ->
-                                MetroButton(
-                                    text = preset.name,
-                                    accent = activePresetName.equals(preset.name, ignoreCase = true),
-                                    enabled = !dspConfig.bitPerfectMode,
-                                    onClick = { onApplyBuiltInPreset(preset.name, preset.gains) }
-                                )
-                            }
-                        }
-
-                        if (presets.isNotEmpty()) {
-                            Text(
-                                text = "SAVED PRESETS",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onBackgroundMuted
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.horizontalScroll(rememberScrollState())
-                            ) {
-                                presets.forEach { preset ->
-                                    val isSelected = activePresetName == preset.name
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .border(
-                                                2.dp,
-                                                if (isSelected) colors.accent else colors.onBackground,
-                                                RectangleShape
-                                            )
-                                            .background(if (isSelected) colors.accent.copy(alpha = 0.14f) else Color.Transparent)
-                                    ) {
-                                        Text(
-                                            text = preset.name.lowercase(),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = if (isSelected) colors.accent else colors.onBackground,
-                                            modifier = Modifier
-                                                .clickable(enabled = !dspConfig.bitPerfectMode) { onApplyPreset(preset) }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Delete preset",
-                                            tint = colors.onBackgroundMuted,
-                                            modifier = Modifier
-                                                .clickable { onDeletePreset(preset) }
-                                                .padding(end = 8.dp)
-                                                .size(16.dp)
-                                        )
-                                    }
+                        Icon(
+                            imageVector = if (builtInMenuExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Expand presets",
+                            tint = colors.onBackgroundMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = builtInMenuExpanded,
+                        onDismissRequest = { builtInMenuExpanded = false },
+                        shape = RectangleShape,
+                        containerColor = colors.surfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth(0.88f)
+                            .border(1.dp, colors.border, RectangleShape)
+                    ) {
+                        BUILT_IN_EQ_PRESETS.forEach { preset ->
+                            val isSelected = activeBuiltInMatch?.name == preset.name
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isSelected) colors.accent else colors.onBackground
+                                    )
+                                },
+                                onClick = {
+                                    builtInMenuExpanded = false
+                                    onApplyBuiltInPreset(preset.name, preset.gains)
                                 }
-                            }
+                            )
                         }
                     }
                 }
+            }
 
-                EqTabMode.PARAMETRIC -> {
-                    val safeIdx = selectedBandIndex.coerceIn(0, (dspConfig.bands.size - 1).coerceAtLeast(0))
-                    val band = dspConfig.bands.getOrNull(safeIdx)
-
-                    // 10-band selector row
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
+            // 6. Dropdown: load saved preset
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "load saved preset",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackgroundMuted
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    val savedEnabled = presets.isNotEmpty() && !dspConfig.bitPerfectMode
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                2.dp,
+                                if (savedMenuExpanded) colors.accent else colors.border,
+                                RectangleShape
+                            )
+                            .background(colors.surfaceElevated)
+                            .clickable(enabled = savedEnabled) {
+                                savedMenuExpanded = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
-                        dspConfig.bands.forEach { b ->
-                            val isSel = b.index == safeIdx
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .width(62.dp)
-                                    .border(
-                                        2.dp,
-                                        when {
-                                            isSel -> colors.accent
-                                            !b.enabled -> colors.border
-                                            else -> colors.onBackgroundMuted
-                                        },
-                                        RectangleShape
-                                    )
-                                    .background(if (isSel) colors.accent else Color.Transparent)
-                                    .clickable { selectedBandIndex = b.index }
-                                    .padding(vertical = 6.dp)
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = savedDropdownLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (savedEnabled && activeSavedMatch != null) {
+                                colors.accent
+                            } else if (savedEnabled) {
+                                colors.onBackground
+                            } else {
+                                colors.onBackgroundMuted
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (savedMenuExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Expand saved presets",
+                            tint = colors.onBackgroundMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = savedMenuExpanded,
+                        onDismissRequest = { savedMenuExpanded = false },
+                        shape = RectangleShape,
+                        containerColor = colors.surfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth(0.88f)
+                            .border(1.dp, colors.border, RectangleShape)
+                    ) {
+                        presets.forEach { preset ->
+                            val isSelected = activePresetName == preset.name
+                            DropdownMenuItem(
+                                text = {
                                     Text(
-                                        text = "B${b.index + 1}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSel) colors.onAccent else colors.onBackgroundMuted
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isSelected) colors.accent else colors.onBackground
                                     )
-                                    Text(
-                                        text = formatFreqCompact(b.frequencyHz),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSel) colors.onAccent else colors.onBackground,
-                                        maxLines = 1
-                                    )
+                                },
+                                onClick = {
+                                    savedMenuExpanded = false
+                                    onApplyPreset(preset)
                                 }
-                            }
+                            )
                         }
                     }
+                }
+            }
 
-                    if (band != null) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, colors.border, RectangleShape)
-                                .background(colors.surfaceElevated)
-                                .padding(14.dp)
-                        ) {
-                            // Band Enable toggle
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "band ${band.index + 1} enabled",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.onBackground
-                                )
-                                MetroToggleSwitch(
-                                    checked = band.enabled,
-                                    enabled = eqControlsEnabled,
-                                    onCheckedChange = { onBandEnabledChange(band.index, it) }
-                                )
-                            }
+            // 7. Manage Saved Presets (opens 75% screen-height modal pop-up)
+            MetroActionRow(
+                label = "saved presets",
+                trailing = "${presets.size}",
+                onClick = { showManagePresetsSheet = true }
+            )
 
-                            // Filter Type selector
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "FILTER TYPE",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.accent
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    EqFilterType.entries.forEach { type ->
-                                        val isType = band.type == type
-                                        Box(
-                                            modifier = Modifier
-                                                .border(
-                                                    1.dp,
-                                                    if (isType) colors.accent else colors.border,
-                                                    RectangleShape
-                                                )
-                                                .background(if (isType) colors.accent else Color.Transparent)
-                                                .clickable(enabled = eqControlsEnabled && band.enabled) {
-                                                    onBandTypeChange(band.index, type)
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = type.label.lowercase(),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isType) colors.onAccent else colors.onBackground
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+            // 8. Import EQ from text file
+            MetroActionRow(
+                label = "import eq",
+                enabled = !dspConfig.bitPerfectMode,
+                onClick = { importLauncher.launch(arrayOf("text/plain", "*/*")) }
+            )
 
-                            // Logarithmic Frequency slider (20 Hz .. 20 kHz)
-                            val freqFraction = (ln(band.frequencyHz.coerceIn(20f, 20000f) / 20.0) / ln(1000.0)).toFloat().coerceIn(0f, 1f)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("frequency", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                                    Text(
-                                        text = "${band.frequencyHz.roundToInt()} Hz",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.accent
-                                    )
-                                }
-                                MetroSlider(
-                                    value = freqFraction,
-                                    onValueChange = { frac ->
-                                        val hz = (20.0 * 1000.0.pow(frac.coerceIn(0f, 1f).toDouble())).toFloat()
-                                        onBandFrequencyChange(band.index, hz.roundToInt().toFloat().coerceIn(20f, 20000f))
-                                    },
-                                    valueRange = 0f..1f,
-                                    enabled = eqControlsEnabled && band.enabled
-                                )
-                            }
+            // 9. Export current EQ as text file
+            MetroActionRow(
+                label = "export current eq as text",
+                onClick = { exportLauncher.launch("melody_eq.txt") }
+            )
 
-                            // Gain slider (-15 .. +15 dB)
-                            val gainApplies = band.type == EqFilterType.PEAKING ||
-                                band.type == EqFilterType.LOW_SHELF ||
-                                band.type == EqFilterType.HIGH_SHELF
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("gain", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                                    Text(
-                                        text = if (gainApplies) String.format(Locale.US, "%+.1f dB", band.gainDb) else "n/a",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (gainApplies) colors.accent else colors.onBackgroundMuted
-                                    )
-                                }
-                                MetroSlider(
-                                    value = band.gainDb.coerceIn(-15f, 15f),
-                                    onValueChange = { raw ->
-                                        val snapped = (raw * 2f).roundToInt() / 2f
-                                        onBandGainChange(band.index, snapped.coerceIn(-15f, 15f))
-                                    },
-                                    valueRange = -15f..15f,
-                                    enabled = eqControlsEnabled && band.enabled && gainApplies
-                                )
-                            }
-
-                            // Q factor slider (0.30 .. 10.00)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("q factor", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                                    Text(
-                                        text = String.format(Locale.US, "%.2f", band.q),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.accent
-                                    )
-                                }
-                                MetroSlider(
-                                    value = band.q.coerceIn(0.3f, 10.0f),
-                                    onValueChange = { raw ->
-                                        val snapped = (raw * 20f).roundToInt() / 20f
-                                        onBandQChange(band.index, snapped.coerceIn(0.3f, 10.0f))
-                                    },
-                                    valueRange = 0.3f..10.0f,
-                                    enabled = eqControlsEnabled && band.enabled
-                                )
-                            }
-                        }
-                    }
+            // Inline import/export status banner
+            if (statusBanner != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.accent, RectangleShape)
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = statusBanner.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.accent
+                    )
                 }
             }
         }
 
         if (registerBottomBar == null) {
-            MetroAppBar(primaryActions = eqPrimaryActions)
+            MetroAppBar(
+                primaryActions = eqPrimaryActions,
+                secondaryActions = eqSecondaryActions
+            )
+        }
+    }
+
+    // 75% Height Modal Pop-Up: Manage Saved Presets
+    if (showManagePresetsSheet) {
+        Dialog(
+            onDismissRequest = { showManagePresetsSheet = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable { showManagePresetsSheet = false }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.75f)
+                        .border(2.dp, colors.border, RectangleShape)
+                        .background(colors.surface)
+                        .clickable(enabled = false) {}
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "MANAGE CUSTOM EQ",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
+                                color = colors.onBackgroundMuted
+                            )
+                            Text(
+                                text = "saved presets",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.onBackground
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(2.dp, colors.border, RectangleShape)
+                                .clickable { showManagePresetsSheet = false }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close saved presets",
+                                tint = colors.onBackground,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    if (presets.isEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "no saved custom presets yet",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            items(presets, key = { it.id }) { preset ->
+                                val isActive = activePresetName == preset.name
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            2.dp,
+                                            if (isActive) colors.accent else colors.border,
+                                            RectangleShape
+                                        )
+                                        .background(colors.surfaceElevated)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable(enabled = !dspConfig.bitPerfectMode) {
+                                                onApplyPreset(preset)
+                                                showManagePresetsSheet = false
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                                    ) {
+                                        Text(
+                                            text = preset.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (isActive) colors.accent else colors.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isActive) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "active",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.accent
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clickable { onDeletePreset(preset) }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Delete preset ${preset.name}",
+                                            tint = colors.onBackgroundMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -679,6 +741,90 @@ fun EqualizerDspScreen(
             }
         )
     }
+
+    if (showRenameDialog) {
+        val trimmedRename = renameInput.trim()
+        val conflictsWithBuiltIn = BUILT_IN_EQ_PRESETS.any {
+            it.name.equals(trimmedRename, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            shape = RectangleShape,
+            containerColor = colors.surface,
+            titleContentColor = colors.onBackground,
+            title = { Text("rename eq preset") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        placeholder = { Text("new preset name") },
+                        singleLine = true,
+                        shape = RectangleShape
+                    )
+                    if (conflictsWithBuiltIn) {
+                        Text(
+                            text = "cannot use a default preset name",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                MetroButton(
+                    text = "rename",
+                    accent = true,
+                    enabled = trimmedRename.isNotEmpty() && !conflictsWithBuiltIn,
+                    onClick = {
+                        onRenamePreset(activeSavedMatch, trimmedRename)
+                        statusBanner = "preset renamed to $trimmedRename"
+                        renameInput = ""
+                        showRenameDialog = false
+                    }
+                )
+            },
+            dismissButton = {
+                MetroButton(
+                    text = "cancel",
+                    onClick = { showRenameDialog = false }
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun MetroActionRow(
+    label: String,
+    trailing: String? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(2.dp, if (enabled) colors.onBackground else colors.border, RectangleShape)
+            .background(colors.surfaceElevated)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) colors.onBackground else colors.onBackgroundMuted
+        )
+        if (trailing != null) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.accent
+            )
+        }
+    }
 }
 
 @Composable
@@ -696,9 +842,9 @@ private fun VerticalEqFaderColumn(
     val currentOnSelect by rememberUpdatedState(onSelect)
     var trackHeightPx by remember { mutableIntStateOf(1) }
 
-    val clampedGain = band.gainDb.coerceIn(-15f, 15f)
-    // fraction 0f = top (+15 dB), 0.5f = center (0 dB), 1f = bottom (-15 dB)
-    val topFraction = (15f - clampedGain) / 30f
+    val clampedGain = band.gainDb.coerceIn(-12f, 12f)
+    // fraction 0f = top (+12 dB), 0.5f = center (0 dB), 1f = bottom (-12 dB)
+    val topFraction = (12f - clampedGain) / 24f
     val thumbHeightDp = 14.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val usablePx = (trackHeightPx.toFloat() - thumbHeightPx).coerceAtLeast(1f)
@@ -732,8 +878,8 @@ private fun VerticalEqFaderColumn(
                         onTap = { offset ->
                             val h = size.height.toFloat().coerceAtLeast(1f)
                             val frac = (offset.y / h).coerceIn(0f, 1f)
-                            val gain = ((15f - frac * 30f) * 2f).roundToInt() / 2f
-                            currentOnGainChange(gain.coerceIn(-15f, 15f))
+                            val gain = ((12f - frac * 24f) * 2f).roundToInt() / 2f
+                            currentOnGainChange(gain.coerceIn(-12f, 12f))
                         }
                     )
                 }
@@ -745,8 +891,8 @@ private fun VerticalEqFaderColumn(
                         change.consume()
                         val h = size.height.toFloat().coerceAtLeast(1f)
                         val frac = (change.position.y / h).coerceIn(0f, 1f)
-                        val gain = ((15f - frac * 30f) * 2f).roundToInt() / 2f
-                        currentOnGainChange(gain.coerceIn(-15f, 15f))
+                        val gain = ((12f - frac * 24f) * 2f).roundToInt() / 2f
+                        currentOnGainChange(gain.coerceIn(-12f, 12f))
                     }
                 }
         ) {
@@ -829,7 +975,11 @@ private fun EqResponseGraph(
                     type = band.type,
                     sampleRateHz = 48000,
                     freqHz = band.frequencyHz,
-                    gainDb = if (dspConfig.eqEnabled && !dspConfig.bitPerfectMode && band.enabled) band.gainDb else 0f,
+                    gainDb = if (dspConfig.eqEnabled && !dspConfig.bitPerfectMode && band.enabled) {
+                        band.gainDb.coerceIn(-12f, 12f)
+                    } else {
+                        0f
+                    },
                     q = band.q
                 )
             }
@@ -853,7 +1003,7 @@ private fun EqResponseGraph(
                 val h = size.height
                 val midY = h / 2f
 
-                // Horizontal dB gridlines (+15, +7.5, 0, -7.5, -15)
+                // Horizontal dB gridlines (+12, +6, 0, -6, -12)
                 listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach { frac ->
                     val y = frac * h
                     drawLine(
@@ -902,7 +1052,7 @@ private fun EqResponseGraph(
                             }
                         }
                     }
-                    val y = (midY - (totalDb.toFloat() / 15f) * midY).coerceIn(0f, h)
+                    val y = (midY - (totalDb.toFloat() / 12f) * midY).coerceIn(0f, h)
                     val x = frac * w
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
@@ -915,8 +1065,12 @@ private fun EqResponseGraph(
                 // Band marker nodes
                 dspConfig.bands.forEach { band ->
                     val xFrac = (ln(band.frequencyHz.coerceIn(20f, 20000f) / 20.0) / ln(1000.0)).toFloat().coerceIn(0f, 1f)
-                    val gainForNode = if (dspConfig.eqEnabled && !dspConfig.bitPerfectMode && band.enabled) band.gainDb else 0f
-                    val y = (midY - (gainForNode / 15f) * midY).coerceIn(4f, h - 4f)
+                    val gainForNode = if (dspConfig.eqEnabled && !dspConfig.bitPerfectMode && band.enabled) {
+                        band.gainDb.coerceIn(-12f, 12f)
+                    } else {
+                        0f
+                    }
+                    val y = (midY - (gainForNode / 12f) * midY).coerceIn(4f, h - 4f)
                     val isSel = band.index == selectedBandIndex
                     val nodeSize = if (isSel) 9.dp.toPx() else 6.dp.toPx()
                     drawRect(
@@ -932,9 +1086,9 @@ private fun EqResponseGraph(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxHeight()
             ) {
-                Text("+15", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
+                Text("+12", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
                 Text("0 dB", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
-                Text("-15", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
+                Text("-12", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
             }
         }
     }

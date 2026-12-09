@@ -74,7 +74,8 @@ class AudiophileDspProcessorTest {
         flatProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
         val flatRms = measurePcm16Rms(flatProc.output)
 
-        // +12 dB at 1000 Hz (band index 5)
+        // +12 dB at 1000 Hz (band index 5): always-on auto-headroom attenuates overall gain by ~12 dB
+        // so 1 kHz stays near unity (~flat) while unboosted 125 Hz drops by ~12 dB (relative +12 dB boost).
         val boostProc = AudiophileDspProcessor()
         val boostBands = DspConfig.defaultEqBands().map {
             if (it.index == 5) it.copy(gainDb = 12f) else it
@@ -84,7 +85,11 @@ class AudiophileDspProcessorTest {
         assertThat(boostOutFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         boostProc.flush()
         boostProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
-        val boostRms = measurePcm16Rms(boostProc.output)
+        val boost1kRms = measurePcm16Rms(boostProc.output)
+
+        boostProc.flush()
+        boostProc.queueInput(generateStereoFloatSine(125.0, sr, frames))
+        val boost125Rms = measurePcm16Rms(boostProc.output)
 
         // -12 dB at 1000 Hz (band index 5)
         val cutProc = AudiophileDspProcessor()
@@ -98,10 +103,11 @@ class AudiophileDspProcessorTest {
         cutProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
         val cutRms = measurePcm16Rms(cutProc.output)
 
-        // +12 dB is ~3.98x amplitude; -12 dB is ~0.25x amplitude
-        assertThat(boostRms / flatRms).isGreaterThan(3.5)
+        // +12 dB relative boost (1 kHz vs unboosted 125 Hz is ~3.98x); -12 dB cut is ~0.25x
+        assertThat(boost1kRms / boost125Rms).isGreaterThan(3.5)
+        assertThat(boost1kRms).isWithin(0.03).of(flatRms)
         assertThat(cutRms / flatRms).isLessThan(0.30)
-        assertThat(boostProc.getModifiedBlocksCount()).isEqualTo(1L)
+        assertThat(boostProc.getModifiedBlocksCount()).isEqualTo(2L)
     }
 
     @Test
@@ -152,7 +158,7 @@ class AudiophileDspProcessorTest {
             DspConfig(
                 eqEnabled = true,
                 bands = boostBands,
-                autoPreAmpEnabled = true,
+                autoPreAmpEnabled = false,
                 softLimiterEnabled = false
             )
         )
@@ -161,8 +167,45 @@ class AudiophileDspProcessorTest {
         proc.flush()
         proc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.5f))
         val rms = measurePcm16Rms(proc.output)
-        // 0.5 sine RMS is ~0.353; with +12 dB boost and -12 dB auto-headroom, RMS stays near ~0.353
+        // 0.5 sine RMS is ~0.353; with +12 dB boost and automatic -12 dB headroom, RMS stays near ~0.353
         assertThat(rms).isWithin(0.06).of(0.353)
+    }
+
+    @Test
+    fun overlappingBoostedBands_autoHeadroomPreventsClippingWithoutManualFlag() {
+        val sr = 48000
+        val frames = 4096
+        val proc = AudiophileDspProcessor()
+        val overlappingBands = DspConfig.defaultEqBands().map {
+            if (it.index == 0 || it.index == 1) it.copy(gainDb = 12f) else it
+        }
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                bands = overlappingBands,
+                autoPreAmpEnabled = false,
+                softLimiterEnabled = false
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        // Combined 31 Hz + 62 Hz at +12 dB overlaps > +12 dB, so headroom must be strictly below -12 dB
+        assertThat(proc.getAutoHeadroomDb()).isLessThan(-12.0)
+
+        proc.queueInput(generateStereoFloatSine(45.0, sr, frames, amplitude = 0.9f))
+        val copy = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        val totalShorts = copy.remaining() / 2
+        val skipSamples = 1024 * 2
+        var maxAbs = 0.0
+        for (i in 0 until totalShorts) {
+            val v = kotlin.math.abs(copy.short / 32767.0)
+            if (i >= skipSamples && v > maxAbs) {
+                maxAbs = v
+            }
+        }
+        assertThat(maxAbs).isGreaterThan(0.5)
+        assertThat(maxAbs).isLessThan(0.98)
     }
 
     @Test
