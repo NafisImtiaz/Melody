@@ -1,5 +1,6 @@
 package com.melody.app.audio
 
+import android.media.AudioFormat
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -37,7 +38,7 @@ class AudioInspectionLogicTest {
     }
 
     @Test
-    fun evaluateBitExact_requiresAllSixConditionsSimultaneously() {
+    fun evaluateBitExact_requiresAllConditionsSimultaneously() {
         assertThat(
             AudioInspectionLogic.evaluateBitExact(
                 sdkInt = 34,
@@ -48,7 +49,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isTrue()
 
@@ -63,7 +68,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
 
@@ -78,7 +87,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
 
@@ -93,7 +106,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
 
@@ -108,7 +125,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
 
@@ -123,7 +144,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
 
@@ -138,7 +163,11 @@ class AudioInspectionLogicTest {
                 playerVolume = 0.85f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 96000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
 
@@ -153,7 +182,87 @@ class AudioInspectionLogicTest {
                 playerVolume = 1.0f,
                 sourceSampleRateHz = 96000,
                 streamSampleRateHz = 48000,
-                grantedMixerRateHz = 96000
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
+            )
+        ).isFalse()
+
+        // 7. Encoding mismatch (PCM 16-bit stream vs 24-bit packed mixer)
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
+            )
+        ).isFalse()
+
+        // 8. Channel count mismatch
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 1
+            )
+        ).isFalse()
+
+        // 9a. Stream encoding invalid
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_INVALID,
+                grantedMixerEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
+            )
+        ).isFalse()
+
+        // 9b. Granted mixer encoding invalid (even if both are invalid)
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 34,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = true,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 96000,
+                streamEncoding = AudioFormat.ENCODING_INVALID,
+                grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 2
             )
         ).isFalse()
     }

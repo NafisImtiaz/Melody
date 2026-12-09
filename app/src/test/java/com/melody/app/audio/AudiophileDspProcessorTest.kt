@@ -25,14 +25,14 @@ class AudiophileDspProcessorTest {
         return buf
     }
 
-    private fun measureFloatRms(buf: ByteBuffer, skipFrames: Int = 256): Double {
+    private fun measurePcm16Rms(buf: ByteBuffer, skipFrames: Int = 256): Double {
         val copy = buf.duplicate().order(ByteOrder.nativeOrder())
-        val totalFloats = copy.remaining() / 4
-        val startIdx = (skipFrames * 2).coerceAtMost(totalFloats)
+        val totalShorts = copy.remaining() / 2
+        val startIdx = (skipFrames * 2).coerceAtMost(totalShorts)
         var sumSq = 0.0
         var count = 0
-        for (i in 0 until totalFloats) {
-            val v = copy.float
+        for (i in 0 until totalShorts) {
+            val v = copy.short / 32767.0
             assertThat(v.isFinite()).isTrue()
             if (i >= startIdx) {
                 sumSq += v * v
@@ -43,6 +43,24 @@ class AudiophileDspProcessorTest {
     }
 
     @Test
+    fun configure_outputsPcm16BitForAllSupportedPcmInputs() {
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(DspConfig(bitPerfectMode = false, eqEnabled = true))
+        val supportedEncodings = listOf(
+            C.ENCODING_PCM_16BIT,
+            C.ENCODING_PCM_24BIT,
+            C.ENCODING_PCM_32BIT,
+            C.ENCODING_PCM_FLOAT
+        )
+        for (encoding in supportedEncodings) {
+            val outFmt = proc.configure(AudioProcessor.AudioFormat(48000, 2, encoding))
+            assertThat(outFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
+            assertThat(outFmt.sampleRate).isEqualTo(48000)
+            assertThat(outFmt.channelCount).isEqualTo(2)
+        }
+    }
+
+    @Test
     fun peakingBoostAndCut_measurablyAlter1kHzSineRms() {
         val sr = 48000
         val frames = 2048
@@ -50,10 +68,11 @@ class AudiophileDspProcessorTest {
         // Flat baseline
         val flatProc = AudiophileDspProcessor()
         flatProc.updateConfig(DspConfig(eqEnabled = true, softLimiterEnabled = false))
-        flatProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        val flatOutFmt = flatProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        assertThat(flatOutFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         flatProc.flush()
         flatProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
-        val flatRms = measureFloatRms(flatProc.output)
+        val flatRms = measurePcm16Rms(flatProc.output)
 
         // +12 dB at 1000 Hz (band index 5)
         val boostProc = AudiophileDspProcessor()
@@ -61,10 +80,11 @@ class AudiophileDspProcessorTest {
             if (it.index == 5) it.copy(gainDb = 12f) else it
         }
         boostProc.updateConfig(DspConfig(eqEnabled = true, bands = boostBands, softLimiterEnabled = false))
-        boostProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        val boostOutFmt = boostProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        assertThat(boostOutFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         boostProc.flush()
         boostProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
-        val boostRms = measureFloatRms(boostProc.output)
+        val boostRms = measurePcm16Rms(boostProc.output)
 
         // -12 dB at 1000 Hz (band index 5)
         val cutProc = AudiophileDspProcessor()
@@ -72,10 +92,11 @@ class AudiophileDspProcessorTest {
             if (it.index == 5) it.copy(gainDb = -12f) else it
         }
         cutProc.updateConfig(DspConfig(eqEnabled = true, bands = cutBands, softLimiterEnabled = false))
-        cutProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        val cutOutFmt = cutProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        assertThat(cutOutFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         cutProc.flush()
         cutProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
-        val cutRms = measureFloatRms(cutProc.output)
+        val cutRms = measurePcm16Rms(cutProc.output)
 
         // +12 dB is ~3.98x amplitude; -12 dB is ~0.25x amplitude
         assertThat(boostRms / flatRms).isGreaterThan(3.5)
@@ -90,20 +111,22 @@ class AudiophileDspProcessorTest {
 
         val flatProc = AudiophileDspProcessor()
         flatProc.updateConfig(DspConfig(eqEnabled = false, softLimiterEnabled = false))
-        flatProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        val flatOutFmt = flatProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        assertThat(flatOutFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         flatProc.flush()
         flatProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
-        val flatRms = measureFloatRms(flatProc.output)
+        val flatRms = measurePcm16Rms(flatProc.output)
 
         val notchProc = AudiophileDspProcessor()
         val notchBands = DspConfig.defaultEqBands().map {
             if (it.index == 5) it.copy(type = EqFilterType.NOTCH, gainDb = 0f, q = 2.0f) else it
         }
         notchProc.updateConfig(DspConfig(eqEnabled = true, bands = notchBands, softLimiterEnabled = false))
-        notchProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        val notchOutFmt = notchProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        assertThat(notchOutFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         notchProc.flush()
         notchProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
-        val notchRms = measureFloatRms(notchProc.output)
+        val notchRms = measurePcm16Rms(notchProc.output)
 
         assertThat(notchRms / flatRms).isLessThan(0.15)
     }
@@ -133,10 +156,11 @@ class AudiophileDspProcessorTest {
                 softLimiterEnabled = false
             )
         )
-        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        val outFmt = proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        assertThat(outFmt.encoding).isEqualTo(C.ENCODING_PCM_16BIT)
         proc.flush()
         proc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.5f))
-        val rms = measureFloatRms(proc.output)
+        val rms = measurePcm16Rms(proc.output)
         // 0.5 sine RMS is ~0.353; with +12 dB boost and -12 dB auto-headroom, RMS stays near ~0.353
         assertThat(rms).isWithin(0.06).of(0.353)
     }

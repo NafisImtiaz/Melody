@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.media.AudioFormat
 import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.graphics.Color
@@ -2024,13 +2025,18 @@ class MelodyViewModel @Inject constructor(
         val stream = playbackSettingsManager.streamTelemetry.value
         val track = _playback.value.currentTrack
         val rate = stream.sourceSampleRateHz.takeIf { it > 0 } ?: track?.sampleRateHz ?: 0
-        val ch = stream.sourceChannelCount.takeIf { it > 0 } ?: 2
+        val ch = stream.streamChannelCount.takeIf { it > 0 }
+            ?: stream.sourceChannelCount.takeIf { it > 0 }
+            ?: 2
         val bits = stream.sourceBitDepth.takeIf { it > 0 } ?: track?.bitDepth ?: 24
+        val targetEncoding = stream.streamEncoding.takeIf { it != AudioFormat.ENCODING_INVALID }
+            ?: AudioFormat.ENCODING_INVALID
         usbDacManager.renegotiateOutput(
             bitPerfectEnabled = _dspConfig.value.bitPerfectMode,
             sampleRateHz = rate,
             channelCount = ch,
-            bitDepth = bits
+            bitDepth = bits,
+            audioFormatEncoding = targetEncoding
         )
         showAudioInspectionBanner("output re-negotiated")
     }
@@ -2126,7 +2132,11 @@ class MelodyViewModel @Inject constructor(
             playerVolume = streamTel.playerVolume,
             sourceSampleRateHz = srcRate,
             streamSampleRateHz = streamTel.streamSampleRateHz,
-            grantedMixerRateHz = usbTel.grantedMixerRateHz
+            grantedMixerRateHz = usbTel.grantedMixerRateHz,
+            streamEncoding = streamTel.streamEncoding,
+            grantedMixerEncoding = usbTel.grantedMixerEncoding,
+            streamChannelCount = streamTel.streamChannelCount,
+            grantedMixerChannelCount = usbTel.grantedMixerChannelCount
         )
 
         val bitPerfectReason = when {
@@ -2141,6 +2151,10 @@ class MelodyViewModel @Inject constructor(
             streamTel.streamSampleRateHz <= 0 || srcRate <= 0 -> "[UNKNOWN] awaiting audiotrack stream initialization"
             streamTel.streamSampleRateHz != srcRate || streamTel.streamSampleRateHz != usbTel.grantedMixerRateHz ->
                 "[VERIFIED] rate mismatch (src=${srcRate}Hz, stream=${streamTel.streamSampleRateHz}Hz, mixer=${usbTel.grantedMixerRateHz}Hz)"
+            streamTel.streamEncoding == AudioFormat.ENCODING_INVALID || streamTel.streamEncoding != usbTel.grantedMixerEncoding ->
+                "[VERIFIED] encoding mismatch (stream=${streamTel.streamEncodingLabel}, mixer=${AudioInspectionLogic.formatAudioEncoding(usbTel.grantedMixerEncoding)})"
+            streamTel.streamChannelCount <= 0 || streamTel.streamChannelCount != usbTel.grantedMixerChannelCount ->
+                "[VERIFIED] channel mismatch (stream=${streamTel.streamChannelCount}ch, mixer=${usbTel.grantedMixerChannelCount}ch)"
             else -> "[VERIFIED] bit-exact usb audio path active at ${streamTel.streamSampleRateHz}Hz"
         }
 

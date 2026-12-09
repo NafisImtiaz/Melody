@@ -164,10 +164,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         if (!supported) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        val outEncoding = when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
-            else -> C.ENCODING_PCM_FLOAT
-        }
+        val outEncoding = C.ENCODING_PCM_16BIT
         val outFormat = AudioProcessor.AudioFormat(
             inputAudioFormat.sampleRate,
             inputAudioFormat.channelCount,
