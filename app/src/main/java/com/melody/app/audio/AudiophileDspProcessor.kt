@@ -82,7 +82,13 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     // FFT Spectrum analyzer state (256-point real FFT -> 32 display bins)
     private val fftSize = 256
     private val fftBuffer = FloatArray(fftSize)
+    private val fftReal = FloatArray(fftSize)
+    private val fftImag = FloatArray(fftSize)
+    private val hannWindow = FloatArray(fftSize) { i ->
+        0.5f * (1f - cos(2.0 * PI * i / (fftSize - 1)).toFloat())
+    }
     private var fftWritePos = 0
+    private var lastFftUpdateNs = 0L
     private val _spectrumFlow = MutableStateFlow(FloatArray(32))
     val spectrumFlow: StateFlow<FloatArray> = _spectrumFlow.asStateFlow()
 
@@ -199,6 +205,42 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val frameCount = remaining / (bytesPerSample * channels)
 
         val outBuffer = replaceOutputBuffer(frameCount * channels * outBytesPerSample)
+        val fftSubscribed = _spectrumFlow.subscriptionCount.value > 0
+
+        val isFastPassThrough = !cfg.eqEnabled &&
+            !cfg.softLimiterEnabled &&
+            cfg.preAmpDb == 0f &&
+            cfg.balance == 0f &&
+            cfg.replayGainMode == ReplayGainMode.OFF &&
+            !cfg.crossfeedEnabled &&
+            encoding == outEncoding
+
+        if (isFastPassThrough) {
+            val copyBytes = frameCount * channels * bytesPerSample
+            val srcSlice = inputBuffer.duplicate()
+            srcSlice.limit(srcSlice.position() + copyBytes)
+            outBuffer.put(srcSlice)
+            if (fftSubscribed && System.nanoTime() - lastFftUpdateNs >= FFT_THROTTLE_NS && encoding == C.ENCODING_PCM_16BIT) {
+                val tapSlice = inputBuffer.duplicate().order(inputBuffer.order())
+                tapSlice.limit(tapSlice.position() + copyBytes)
+                for (frame in 0 until frameCount) {
+                    val l = tapSlice.short / 32768.0
+                    val r = if (channels >= 2) tapSlice.short / 32768.0 else l
+                    for (extra in 2 until channels) {
+                        tapSlice.short
+                    }
+                    fftBuffer[fftWritePos++] = ((l + r) * 0.5).toFloat()
+                    if (fftWritePos >= fftSize) {
+                        fftWritePos = 0
+                        computeSpectrumBars()
+                        break
+                    }
+                }
+            }
+            inputBuffer.position(inputBuffer.position() + copyBytes)
+            outBuffer.flip()
+            return
+        }
 
         fun readSample(): Double = when (encoding) {
             C.ENCODING_PCM_16BIT -> inputBuffer.short / 32768.0
@@ -299,27 +341,40 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 writeSample(0.0)
             }
 
-            // Feed mono sum to FFT ring buffer
-            fftBuffer[fftWritePos++] = ((l + r) * 0.5).toFloat()
-            if (fftWritePos >= fftSize) {
-                fftWritePos = 0
-                computeSpectrumBars()
+            // Feed mono sum to FFT ring buffer only when a collector is subscribed
+            if (fftSubscribed) {
+                fftBuffer[fftWritePos++] = ((l + r) * 0.5).toFloat()
+                if (fftWritePos >= fftSize) {
+                    fftWritePos = 0
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastFftUpdateNs >= FFT_THROTTLE_NS) {
+                        lastFftUpdateNs = nowNs
+                        computeSpectrumBars()
+                    }
+                }
             }
         }
 
         outBuffer.flip()
     }
 
-    private fun softLimit(x: Double): Double {
-        return if (x > 0.944 || x < -0.944) tanh(x) else x
+    internal fun softLimit(x: Double): Double {
+        val threshold = 0.944
+        val headroom = 1.0 - threshold
+        return when {
+            x > threshold -> threshold + headroom * tanh((x - threshold) / headroom)
+            x < -threshold -> -threshold - headroom * tanh((-x - threshold) / headroom)
+            else -> x
+        }
     }
 
     private fun computeSpectrumBars() {
-        val real = FloatArray(fftSize)
-        val imag = FloatArray(fftSize)
+        lastFftUpdateNs = System.nanoTime()
+        val real = fftReal
+        val imag = fftImag
         for (i in 0 until fftSize) {
-            val hann = 0.5f * (1f - cos(2.0 * PI * i / (fftSize - 1)).toFloat())
-            real[i] = fftBuffer[i] * hann
+            real[i] = fftBuffer[i] * hannWindow[i]
+            imag[i] = 0f
         }
 
         // Bit-reversal permutation
@@ -379,6 +434,10 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             bars[b] = ((db + 60f) / 60f).coerceIn(0f, 1f)
         }
         _spectrumFlow.value = bars
+    }
+
+    companion object {
+        private const val FFT_THROTTLE_NS = 33_000_000L
     }
 
     override fun onFlush() {

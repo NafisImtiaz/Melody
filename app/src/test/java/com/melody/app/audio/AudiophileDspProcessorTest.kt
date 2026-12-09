@@ -164,4 +164,30 @@ class AudiophileDspProcessorTest {
         // 0.5 sine RMS is ~0.353; with +12 dB boost and -12 dB auto-headroom, RMS stays near ~0.353
         assertThat(rms).isWithin(0.06).of(0.353)
     }
+
+    @Test
+    fun softLimit_isContinuousMonotonicAndBoundedAcrossThreshold() {
+        val proc = AudiophileDspProcessor()
+        val yBelow = proc.softLimit(0.943)
+        val yAt = proc.softLimit(0.944)
+        val yAbove = proc.softLimit(0.945)
+        val yHot = proc.softLimit(1.5)
+
+        // Below and at threshold are exact identity
+        assertThat(yBelow).isWithin(1e-9).of(0.943)
+        assertThat(yAt).isWithin(1e-9).of(0.944)
+        // Continuous across 0.944 (no sudden drop like old tanh(0.944) ≈ 0.737)
+        assertThat(yAbove).isGreaterThan(yAt)
+        assertThat(yAbove - yAt).isLessThan(0.002)
+        // Monotonically increasing and bounded within [-1.0, 1.0]
+        assertThat(yHot).isGreaterThan(yAbove)
+        assertThat(yHot).isAtMost(1.0)
+
+        // Symmetric for negative samples
+        assertThat(proc.softLimit(-0.943)).isWithin(1e-9).of(-0.943)
+        assertThat(proc.softLimit(-0.944)).isWithin(1e-9).of(-0.944)
+        assertThat(proc.softLimit(-0.945)).isLessThan(-0.944)
+        assertThat(proc.softLimit(-1.5)).isAtLeast(-1.0)
+        assertThat(proc.softLimit(-1.5)).isLessThan(proc.softLimit(-0.945))
+    }
 }
