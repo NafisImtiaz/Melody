@@ -22,3 +22,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "Melody"
 include(":app")
+include(":decent-usb-audio-driver")
+project(":decent-usb-audio-driver").projectDir = file("third_party/decent-player/decent-usb-audio-driver")
+include(":decent-usb-audio-wrapper-media3")
+project(":decent-usb-audio-wrapper-media3").projectDir = file("third_party/decent-player/decent-usb-audio-wrapper-media3")

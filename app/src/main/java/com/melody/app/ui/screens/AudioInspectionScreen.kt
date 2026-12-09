@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
+import com.melody.app.audio.DirectUsbVolumeMode
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBarAction
@@ -149,8 +150,18 @@ fun AudioInspectionScreen(
         }
     }
 
-    var volumeSliderValue by remember(state.volumePercent) {
-        mutableFloatStateOf(state.volumePercent.coerceIn(0, 100).toFloat())
+    var volumeSliderValue by remember {
+        mutableFloatStateOf(
+            if (state.directUsbActive) state.directUsbVolumePercent.coerceIn(0, 100).toFloat()
+            else state.volumePercent.coerceIn(0, 100).toFloat()
+        )
+    }
+    LaunchedEffect(state.volumePercent, state.directUsbActive, state.directUsbVolumePercent) {
+        volumeSliderValue = if (state.directUsbActive) {
+            state.directUsbVolumePercent.coerceIn(0, 100).toFloat()
+        } else {
+            state.volumePercent.coerceIn(0, 100).toFloat()
+        }
     }
 
     LazyColumn(
@@ -220,20 +231,27 @@ fun AudioInspectionScreen(
                 else -> MetroAmber
             }
 
-            val outputStageVal = if (state.hasActiveTrack && state.streamSampleRateHz > 0) "AudioTrack" else "idle"
-            val outputBarColor = if (state.hasActiveTrack && state.streamSampleRateHz > 0) {
-                MetroGreen
-            } else {
-                colors.onBackgroundMuted.copy(alpha = 0.35f)
+            val outputStageVal = when {
+                state.directUsbActive -> "Direct USB"
+                state.hasActiveTrack && state.streamSampleRateHz > 0 -> "AudioTrack"
+                else -> "idle"
+            }
+            val outputBarColor = when {
+                state.directUsbActive -> MetroGreen
+                state.hasActiveTrack && state.streamSampleRateHz > 0 -> MetroGreen
+                else -> colors.onBackgroundMuted.copy(alpha = 0.35f)
             }
 
             val androidStageVal = when {
+                state.directUsbActive && state.isBitExact -> "bypassed"
+                state.directUsbActive -> "uac2 (vol)"
                 !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> "idle"
                 state.isBitExact -> "bit-exact"
                 else -> "resamples"
             }
             val androidBarColor = when (androidStageVal) {
-                "bit-exact" -> MetroGreen
+                "bit-exact", "bypassed" -> MetroGreen
+                "uac2 (vol)" -> MetroAmber
                 "resamples" -> MetroCrimson
                 else -> colors.onBackgroundMuted.copy(alpha = 0.35f)
             }
@@ -390,16 +408,26 @@ fun AudioInspectionScreen(
         // 7. VOLUME
         item {
             InspectionSection(title = "VOLUME") {
-                val dbText = AudioInspectionLogic.formatVolumeDb(state.volumeDb)
-                TaggedLine(
-                    "[VERIFIED]",
-                    "android media volume ${state.volumePercent}% ($dbText for this output)"
-                )
-                Text(
-                    text = "melody cannot tell whether a dac applies this in hardware or android applies it in software.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onBackgroundMuted
-                )
+                if (state.directUsbActive) {
+                    val db = AudioInspectionLogic.formatVolumeDb(state.directUsbVolumeDb)
+                    val line = if (state.directUsbVolumeMode == DirectUsbVolumeMode.HARDWARE_UAC2) {
+                        "direct usb hardware volume (uac2 feature unit) · ${state.directUsbVolumePercent}% ($db)"
+                    } else {
+                        "direct usb 32-bit digital volume · ${state.directUsbVolumePercent}% ($db)"
+                    }
+                    TaggedLine("[VERIFIED]", line)
+                } else {
+                    val dbText = AudioInspectionLogic.formatVolumeDb(state.volumeDb)
+                    TaggedLine(
+                        "[VERIFIED]",
+                        "android media volume ${state.volumePercent}% ($dbText for this output)"
+                    )
+                    Text(
+                        text = "melody cannot tell whether a dac applies this in hardware or android applies it in software.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onBackgroundMuted
+                    )
+                }
             }
         }
 
@@ -431,7 +459,7 @@ fun AudioInspectionScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "android media volume",
+                            text = if (state.directUsbActive) "direct usb volume" else "android media volume",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onBackground
                         )

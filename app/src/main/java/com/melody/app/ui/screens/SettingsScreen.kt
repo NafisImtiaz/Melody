@@ -1,5 +1,6 @@
 package com.melody.app.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -115,6 +116,7 @@ fun SettingsScreen(
     audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
     dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
     dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    directUsbDriverEnabled: Boolean = false,
     resumeOnLaunch: Boolean = true,
     pauseOnDisconnect: Boolean = true,
     autoPlayOnConnect: Boolean = false,
@@ -151,6 +153,7 @@ fun SettingsScreen(
     onSetKeepScreenOn: (Boolean) -> Unit = {},
     onSetLockScreenAlbumArt: (Boolean) -> Unit = {},
     onToggleBitPerfect: (Boolean) -> Unit,
+    onSetDirectUsbDriverEnabled: (Boolean) -> Unit = {},
     onUpdateDspConfig: (DspConfig) -> Unit = {},
     onSetAutoSwitchDsp: (Boolean) -> Unit = {},
     onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
@@ -472,6 +475,14 @@ fun SettingsScreen(
                             subtitle = "Disable DSP/effects to output unmodified PCM to the DAC",
                             checked = bitPerfect,
                             onCheckedChange = onToggleBitPerfect
+                        )
+
+                        MetroToggleSettingRow(
+                            title = "direct usb dac driver (uac 2.0)",
+                            subtitle = "bypass android resampling via exclusive usb access (android 10+)",
+                            checked = directUsbDriverEnabled,
+                            onCheckedChange = onSetDirectUsbDriverEnabled,
+                            enabled = bitPerfect && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         )
 
                         MetroToggleSettingRow(

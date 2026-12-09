@@ -116,6 +116,7 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.common)
     implementation(libs.media3.ffmpeg.decoder)
+    implementation(project(":decent-usb-audio-wrapper-media3"))
 
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)

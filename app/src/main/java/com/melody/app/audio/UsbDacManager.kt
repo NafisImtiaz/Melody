@@ -453,12 +453,12 @@ class UsbDacManager @Inject constructor(
 
         if (rawSummary != null) {
             val bitsText = if (rawSummary.bitResolutions.isNotEmpty()) {
-                rawSummary.bitResolutions.joinToString(", ") { "${it}-bit" }
+                "[${rawSummary.bitResolutions.joinToString(", ") { "${it}-bit" }}]"
             } else "[UNKNOWN]"
             val ratesText = if (rawSummary.sampleRatesHz.isNotEmpty()) {
-                rawSummary.sampleRatesHz.joinToString(", ") { "${it}Hz" }
+                "[${rawSummary.sampleRatesHz.joinToString(", ") { "${it}Hz" }}]"
             } else "[UNKNOWN]"
-            sb.append("[VERIFIED] uac format I: bits=[$bitsText] · rates=[$ratesText]")
+            sb.append("[VERIFIED] uac format I: bits=$bitsText · rates=$ratesText")
             appendEvent("usb descriptors read: $prod")
         } else {
             sb.append("[UNKNOWN] raw uac descriptors unavailable")
@@ -506,6 +506,52 @@ class UsbDacManager @Inject constructor(
             usbDescriptorsReportText = buildDeviceSummaryWithoutRaw(device) +
                 "\n[UNKNOWN] could not request usb permission."
             refreshTelemetrySnapshot()
+        }
+    }
+
+    fun requestUsbAudioPermission(onResult: (Boolean) -> Unit) {
+        val device = usbManager.deviceList.values.firstOrNull { dev ->
+            (0 until dev.interfaceCount).any { idx ->
+                dev.getInterface(idx).interfaceClass == android.hardware.usb.UsbConstants.USB_CLASS_AUDIO
+            }
+        }
+        if (device == null) {
+            onResult(false)
+            return
+        }
+        if (usbManager.hasPermission(device)) {
+            onResult(true)
+            return
+        }
+        val action = "${context.packageName}.USB_DIRECT_PERMISSION"
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != action) return
+                runCatching { context.unregisterReceiver(this) }
+                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) &&
+                    usbManager.hasPermission(device)
+                appendEvent(if (granted) "direct usb host permission granted" else "direct usb host permission denied")
+                refreshTelemetrySnapshot()
+                onResult(granted)
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(action),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        val permIntent = Intent(action).setPackage(context.packageName)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pi = PendingIntent.getBroadcast(context, 1, permIntent, flags)
+        appendEvent("requesting direct usb host permission")
+        runCatching { usbManager.requestPermission(device, pi) }.onFailure {
+            runCatching { context.unregisterReceiver(receiver) }
+            onResult(false)
         }
     }
 
