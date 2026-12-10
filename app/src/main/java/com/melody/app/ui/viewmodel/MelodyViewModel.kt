@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbManager
 import android.media.AudioFormat
 import android.net.Uri
 import android.os.Build
@@ -36,6 +38,7 @@ import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
 import com.melody.app.audio.AudioStreamTelemetry
 import com.melody.app.audio.AudiophileDspProcessor
+import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DirectUsbVolumeController
 import com.melody.app.audio.DirectUsbVolumeMath
 import com.melody.app.audio.DirectUsbVolumeMode
@@ -144,6 +147,7 @@ private val KEY_ACTIVE_EQ_PRESET = stringPreferencesKey("active_eq_preset_name")
 private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("crossfeed_enabled")
 private val KEY_CROSSFEED_LEVEL = floatPreferencesKey("crossfeed_level")
 private val KEY_STEREO_BALANCE = floatPreferencesKey("stereo_balance")
+private val KEY_MONO_DOWNMIX = booleanPreferencesKey("mono_downmix_enabled")
 private val KEY_SOFT_LIMITER_ENABLED = booleanPreferencesKey("soft_limiter_enabled")
 private val KEY_RENEGOTIATE_ON_DAC_CONNECT = booleanPreferencesKey("renegotiate_on_dac_connect")
 private val KEY_GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
@@ -489,7 +493,8 @@ class MelodyViewModel @Inject constructor(
         val savedBands = prefs[KEY_EQ_BANDS_JSON]?.let { deserializeBands(it) }?.takeIf { it.size == 10 }
             ?: DspConfig.defaultEqBands()
         val preAmpDb = (prefs[KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f)
-        val autoPreAmp = prefs[KEY_EQ_AUTO_PREAMP] ?: false
+        val autoPreAmp = prefs[KEY_EQ_AUTO_PREAMP] ?: true
+        val monoDownmix = prefs[KEY_MONO_DOWNMIX] ?: false
         val savedActivePreset = if (prefs.contains(KEY_ACTIVE_EQ_PRESET)) {
             prefs[KEY_ACTIVE_EQ_PRESET]?.takeIf { it.isNotBlank() }
         } else {
@@ -592,6 +597,7 @@ class MelodyViewModel @Inject constructor(
                 crossfeedEnabled = crossfeedEnabled,
                 crossfeedLevel = crossfeedLevel,
                 balance = stereoBalance,
+                monoDownmixEnabled = monoDownmix,
                 softLimiterEnabled = softLimiter,
                 replayGainMode = rgMode,
                 replayGainPreAmpDb = rgPreAmp,
@@ -720,6 +726,13 @@ class MelodyViewModel @Inject constructor(
     // DSP & Output Device
     private val _dspConfig = MutableStateFlow(dspProcessor.getConfig())
     val dspConfig: StateFlow<DspConfig> = _dspConfig.asStateFlow()
+
+    val bitPerfectOutputMode: StateFlow<BitPerfectOutputMode> = combine(
+        _dspConfig,
+        _directUsbDriverEnabled
+    ) { dsp, direct ->
+        BitPerfectOutputMode.fromFlags(dsp.bitPerfectMode, direct)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, BitPerfectOutputMode.OFF)
 
     val spectrumBars: StateFlow<FloatArray> = dspProcessor.spectrumFlow
     val outputDevice: StateFlow<ActiveOutputDevice> = usbDacManager.outputDevice
@@ -1532,13 +1545,20 @@ class MelodyViewModel @Inject constructor(
                 context.playbackDataStore.edit { it[KEY_REPLAY_GAIN_PREAMP] = newConfig.replayGainPreAmpDb }
             }
         }
+        if (prev.softLimiterEnabled != newConfig.softLimiterEnabled) {
+            _softLimiterEnabled.value = newConfig.softLimiterEnabled
+            viewModelScope.launch(Dispatchers.IO) {
+                context.playbackDataStore.edit { it[KEY_SOFT_LIMITER_ENABLED] = newConfig.softLimiterEnabled }
+            }
+        }
         if (prev.eqEnabled != newConfig.eqEnabled ||
             prev.bands != newConfig.bands ||
             prev.preAmpDb != newConfig.preAmpDb ||
             prev.autoPreAmpEnabled != newConfig.autoPreAmpEnabled ||
             prev.crossfeedEnabled != newConfig.crossfeedEnabled ||
             prev.crossfeedLevel != newConfig.crossfeedLevel ||
-            prev.balance != newConfig.balance
+            prev.balance != newConfig.balance ||
+            prev.monoDownmixEnabled != newConfig.monoDownmixEnabled
         ) {
             eqPersistJob?.cancel()
             eqPersistJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1551,6 +1571,7 @@ class MelodyViewModel @Inject constructor(
                     prefs[KEY_CROSSFEED_ENABLED] = newConfig.crossfeedEnabled
                     prefs[KEY_CROSSFEED_LEVEL] = newConfig.crossfeedLevel
                     prefs[KEY_STEREO_BALANCE] = newConfig.balance
+                    prefs[KEY_MONO_DOWNMIX] = newConfig.monoDownmixEnabled
                 }
             }
         }
@@ -1612,6 +1633,24 @@ class MelodyViewModel @Inject constructor(
 
     fun setAutoPreAmpEnabled(enabled: Boolean) {
         updateDspConfig(_dspConfig.value.copy(autoPreAmpEnabled = enabled))
+    }
+
+    fun setMonoDownmixEnabled(enabled: Boolean) {
+        updateDspConfig(_dspConfig.value.copy(monoDownmixEnabled = enabled))
+    }
+
+    fun resetEffects() {
+        updateDspConfig(
+            _dspConfig.value.copy(
+                replayGainMode = ReplayGainMode.OFF,
+                replayGainPreAmpDb = 0f,
+                softLimiterEnabled = true,
+                crossfeedEnabled = false,
+                crossfeedLevel = 0.35f,
+                balance = 0f,
+                monoDownmixEnabled = false
+            )
+        )
     }
 
     fun applyBuiltInEqPreset(name: String, gains: FloatArray) {
@@ -2033,21 +2072,46 @@ class MelodyViewModel @Inject constructor(
     }
 
     // Audio & Playback settings actions
-    fun setBitPerfectMode(enabled: Boolean) {
-        updateDspConfig(_dspConfig.value.copy(bitPerfectMode = enabled))
+    fun setBitPerfectOutputMode(mode: BitPerfectOutputMode) {
+        if (mode == BitPerfectOutputMode.DIRECT_USB) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                showAudioInspectionBanner("direct usb requires android 10+")
+                return
+            }
+            val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+            val attachedAudioDevice = usbManager?.deviceList?.values?.firstOrNull { dev ->
+                (0 until dev.interfaceCount).any { idx ->
+                    dev.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
+                }
+            }
+            if (attachedAudioDevice != null && !usbManager.hasPermission(attachedAudioDevice)) {
+                usbDacManager.requestUsbAudioPermission { granted ->
+                    if (granted) {
+                        applyBitPerfectOutputMode(BitPerfectOutputMode.DIRECT_USB)
+                        playbackSettingsManager.notifyReprepareRequested()
+                    } else {
+                        showAudioInspectionBanner("usb permission denied")
+                    }
+                }
+                return
+            }
+        }
+        applyBitPerfectOutputMode(mode)
     }
 
-    fun setDirectUsbDriverEnabled(enabled: Boolean) {
-        _directUsbDriverEnabled.value = enabled
-        playbackSettingsManager.update { it.copy(directUsbDriverEnabled = enabled) }
-        viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_DIRECT_USB_DRIVER] = enabled }
+    private fun applyBitPerfectOutputMode(target: BitPerfectOutputMode) {
+        _directUsbDriverEnabled.value = target.directUsbDriverEnabled
+        playbackSettingsManager.update {
+            it.copy(
+                bitPerfectMode = target.bitPerfectMode,
+                directUsbDriverEnabled = target.directUsbDriverEnabled
+            )
         }
-        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            usbDacManager.requestUsbAudioPermission { granted ->
-                if (granted) {
-                    playbackSettingsManager.notifyReprepareRequested()
-                }
+        updateDspConfig(_dspConfig.value.copy(bitPerfectMode = target.bitPerfectMode))
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit {
+                it[KEY_BIT_PERFECT_MODE] = target.bitPerfectMode
+                it[KEY_DIRECT_USB_DRIVER] = target.directUsbDriverEnabled
             }
         }
     }
@@ -2241,7 +2305,13 @@ class MelodyViewModel @Inject constructor(
                     if (!s.hasActiveTrack) "[UNKNOWN] no active track" else "${s.sourceSampleRateHz}Hz / ${if (s.sourceBitDepth > 0) "${s.sourceBitDepth}b" else "[UNKNOWN]"} / ${s.sourceChannelCount}ch (${s.sourceCodecLabel})"
                 }"
             )
-            appendLine("requested bit-perfect: ${s.requestedBitPerfect}")
+            appendLine(
+                if (s.directUsbActive) {
+                    "requested: direct usb uac 2.0"
+                } else {
+                    "requested bit-perfect: ${s.requestedBitPerfect}"
+                }
+            )
             appendLine(
                 "stream granted: ${
                     if (s.streamSampleRateHz > 0) "${s.streamSampleRateHz}Hz / ${s.streamChannelCount}ch (${s.streamEncodingLabel})" else "[UNKNOWN]"
@@ -2336,7 +2406,7 @@ class MelodyViewModel @Inject constructor(
             streamTel.directUsbActive &&
                 directUsbVol.mode == DirectUsbVolumeMode.DIGITAL_32BIT &&
                 (directUsbVol.muted || directUsbVol.percent < 100) ->
-                "[VERIFIED] direct usb bypasses resampling, but 32-bit digital volume is attenuating at ${directUsbVol.percent}% (set 100% for bit-exact)"
+                "[VERIFIED] android resampling bypassed (uac 2.0), but 32-bit digital volume is attenuating at ${directUsbVol.percent}% (set 100% for bit-exact)"
             streamTel.directUsbActive && isBitExact ->
                 "[VERIFIED] direct usb uac 2.0 bit-exact passthrough active at ${effectiveStreamRate}Hz"
             streamTel.directUsbActive ->
@@ -2358,18 +2428,13 @@ class MelodyViewModel @Inject constructor(
             else -> "[VERIFIED] bit-exact usb audio path active at ${effectiveStreamRate}Hz"
         }
 
-        val resamplingSummary = when {
-            streamTel.directUsbActive && effectiveStreamRate > 0 ->
-                "[VERIFIED] direct usb uac 2.0 bypasses android mixer at ${effectiveStreamRate}Hz"
-            !hasTrack || effectiveStreamRate <= 0 || usbTel.androidHardwareRateHz <= 0 ->
-                "[UNKNOWN] needs a playing track with a known rate"
-            isBitExact ->
-                "[VERIFIED] bit-exact usb passthrough at ${effectiveStreamRate}Hz (mixer bypassed)"
-            effectiveStreamRate == usbTel.androidHardwareRateHz ->
-                "[VERIFIED] stream ${effectiveStreamRate}Hz matches hardware ${usbTel.androidHardwareRateHz}Hz via os mixer"
-            else ->
-                "[VERIFIED] resampled ${effectiveStreamRate}Hz → ${usbTel.androidHardwareRateHz}Hz by android mixer"
-        }
+        val resamplingSummary = AudioInspectionLogic.formatResamplingSummary(
+            directUsbActive = streamTel.directUsbActive,
+            hasActiveTrack = hasTrack,
+            isBitExact = isBitExact,
+            streamSampleRateHz = effectiveStreamRate,
+            androidHardwareRateHz = usbTel.androidHardwareRateHz
+        )
 
         val activeStages = buildList {
             if (dspCfg.preAmpDb != 0f) add("pre-amp")

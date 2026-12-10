@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +55,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
+import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DirectUsbVolumeMode
+import com.melody.app.ui.metro.BitPerfectOutputSelector
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBarAction
@@ -72,10 +76,11 @@ private val MetroCrimson = Color(0xFFE74C3C)
 @Composable
 fun AudioInspectionScreen(
     state: AudioInspectionState,
+    bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
     softLimiterEnabled: Boolean,
     renegotiateOnDacConnect: Boolean,
     bannerMessage: String?,
-    onToggleBitPerfect: (Boolean) -> Unit,
+    onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     onSetRenegotiateOnDacConnect: (Boolean) -> Unit,
     onSetSoftLimiterEnabled: (Boolean) -> Unit,
     onSetMediaVolumePercent: (Int) -> Unit,
@@ -116,22 +121,22 @@ fun AudioInspectionScreen(
             listOf(
                 MetroAppBarAction(
                     icon = Icons.Default.Sync,
-                    label = "re-negotiate",
+                    label = "re-sync",
                     onClick = onRenegotiateNow
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.RestartAlt,
-                    label = "reset route",
+                    label = "reset",
                     onClick = onResetBitPerfectRoute
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.Usb,
-                    label = "usb descriptors",
+                    label = "usb info",
                     onClick = onReadUsbDescriptors
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.ContentCopy,
-                    label = "copy report",
+                    label = "copy",
                     onClick = {
                         clipboard.setText(AnnotatedString(onBuildReport()))
                         onShowBanner("audio report copied")
@@ -211,18 +216,18 @@ fun AudioInspectionScreen(
             val sourceStageVal = if (!state.hasActiveTrack || state.sourceSampleRateHz <= 0) {
                 "?"
             } else if (state.sourceSampleRateHz >= 2_822_400) {
-                state.sourceCodecLabel.lowercase()
+                "${state.sourceCodecLabel.lowercase()}\n1-bit"
             } else {
                 val rateK = formatRateShort(state.sourceSampleRateHz)
-                val bits = if (state.sourceBitDepth > 0) "${state.sourceBitDepth}b" else "?b"
-                "$rateK/$bits"
+                val bits = if (state.sourceBitDepth > 0) "${state.sourceBitDepth}-bit" else "?b"
+                "$rateK\n$bits"
             }
             val sourceBarColor = if (state.hasActiveTrack) colors.accent else colors.onBackgroundMuted.copy(alpha = 0.35f)
 
             val melodyStageVal = when {
                 !state.hasActiveTrack -> "idle"
-                state.requestedBitPerfect && state.isBitExact -> "bypass"
-                state.streamEncodingLabel != "[UNKNOWN]" -> state.streamEncodingLabel
+                !state.directUsbActive && state.requestedBitPerfect && state.isBitExact -> "bypass"
+                state.streamEncodingLabel != "[UNKNOWN]" -> state.streamEncodingLabel.replace(" ", "\n")
                 else -> "float32"
             }
             val melodyBarColor = when {
@@ -232,8 +237,8 @@ fun AudioInspectionScreen(
             }
 
             val outputStageVal = when {
-                state.directUsbActive -> "Direct USB"
-                state.hasActiveTrack && state.streamSampleRateHz > 0 -> "AudioTrack"
+                state.directUsbActive -> "direct\nusb"
+                state.hasActiveTrack && state.streamSampleRateHz > 0 -> "audio\ntrack"
                 else -> "idle"
             }
             val outputBarColor = when {
@@ -243,17 +248,17 @@ fun AudioInspectionScreen(
             }
 
             val androidStageVal = when {
-                state.directUsbActive && state.isBitExact -> "bypassed"
-                state.directUsbActive -> "uac2 (vol)"
+                state.directUsbActive -> "uac2\nbypass"
                 !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> "idle"
                 state.isBitExact -> "bit-exact"
-                else -> "resamples"
+                state.androidHardwareRateHz > 0 -> "${formatRateShort(state.androidHardwareRateHz)}\nmix"
+                else -> "os\nmix"
             }
-            val androidBarColor = when (androidStageVal) {
-                "bit-exact", "bypassed" -> MetroGreen
-                "uac2 (vol)" -> MetroAmber
-                "resamples" -> MetroCrimson
-                else -> colors.onBackgroundMuted.copy(alpha = 0.35f)
+            val androidBarColor = when {
+                state.directUsbActive -> MetroGreen
+                !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> colors.onBackgroundMuted.copy(alpha = 0.35f)
+                state.isBitExact -> MetroGreen
+                else -> MetroCrimson
             }
 
             val deviceBarColor = when {
@@ -263,14 +268,16 @@ fun AudioInspectionScreen(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
             ) {
-                SignalStageTile("SOURCE", sourceStageVal, sourceBarColor, Modifier.weight(1f))
-                SignalStageTile("MELODY", melodyStageVal, melodyBarColor, Modifier.weight(1f))
-                SignalStageTile("OUTPUT", outputStageVal, outputBarColor, Modifier.weight(1f))
-                SignalStageTile("ANDROID", androidStageVal, androidBarColor, Modifier.weight(1f))
-                SignalStageTile("DEVICE", state.deviceTypeLabel, deviceBarColor, Modifier.weight(1f))
+                SignalStageTile("SOURCE", sourceStageVal, sourceBarColor, Modifier.weight(1f).fillMaxHeight())
+                SignalStageTile("MELODY", melodyStageVal, melodyBarColor, Modifier.weight(1f).fillMaxHeight())
+                SignalStageTile("OUTPUT", outputStageVal, outputBarColor, Modifier.weight(1f).fillMaxHeight())
+                SignalStageTile("ANDROID", androidStageVal, androidBarColor, Modifier.weight(1f).fillMaxHeight())
+                SignalStageTile("DEVICE", state.deviceTypeLabel, deviceBarColor, Modifier.weight(1f).fillMaxHeight())
             }
         }
 
@@ -345,7 +352,13 @@ fun AudioInspectionScreen(
                 TaggedLine(if (state.hasActiveTrack && state.sourceSampleRateHz > 0) "[VERIFIED]" else "[UNKNOWN]", "source: $srcText")
                 TaggedLine(
                     "[REQUESTED]",
-                    "by melody: ${if (state.requestedBitPerfect) "bit-perfect passthrough" else "os mixer (float32 dsp)"}"
+                    "by melody: ${
+                        when {
+                            state.directUsbActive -> "direct usb uac 2.0"
+                            state.requestedBitPerfect -> "bit-perfect passthrough"
+                            else -> "os mixer (float32 dsp)"
+                        }
+                    }"
                 )
                 val grantedText = if (state.streamSampleRateHz > 0) {
                     "${state.streamSampleRateHz} Hz / ${state.streamChannelCount}ch (${state.streamEncodingLabel})"
@@ -434,10 +447,9 @@ fun AudioInspectionScreen(
         // 8. CONTROLS
         item {
             InspectionSection(title = "CONTROLS") {
-                InspectionToggleRow(
-                    label = "bit-perfect output request",
-                    checked = state.requestedBitPerfect,
-                    onCheckedChange = onToggleBitPerfect
+                BitPerfectOutputSelector(
+                    selectedMode = bitPerfectOutputMode,
+                    onSelectMode = onSelectBitPerfectOutputMode
                 )
                 InspectionToggleRow(
                     label = "re-negotiate when dac connects",
@@ -542,8 +554,9 @@ private fun SignalStageTile(
     ) {
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .padding(horizontal = 5.dp, vertical = 6.dp)
         ) {
             Text(
                 text = label,
@@ -557,9 +570,12 @@ private fun SignalStageTile(
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelMedium,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 13.sp,
                 color = colors.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                softWrap = true
             )
         }
         Box(

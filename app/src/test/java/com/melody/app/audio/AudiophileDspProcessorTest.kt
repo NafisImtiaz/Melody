@@ -158,7 +158,7 @@ class AudiophileDspProcessorTest {
             DspConfig(
                 eqEnabled = true,
                 bands = boostBands,
-                autoPreAmpEnabled = false,
+                autoPreAmpEnabled = true,
                 softLimiterEnabled = false
             )
         )
@@ -172,7 +172,42 @@ class AudiophileDspProcessorTest {
     }
 
     @Test
-    fun overlappingBoostedBands_autoHeadroomPreventsClippingWithoutManualFlag() {
+    fun dspConfig_autoPreAmpEnabledDefaultsToTrue_andDisablingStopsHeadroomAttenuation() {
+        assertThat(DspConfig().autoPreAmpEnabled).isTrue()
+
+        val sr = 48000
+        val frames = 2048
+        val boostBands = DspConfig.defaultEqBands().map {
+            if (it.index == 5) it.copy(gainDb = 12f) else it
+        }
+
+        val flatProc = AudiophileDspProcessor()
+        flatProc.updateConfig(DspConfig(eqEnabled = true, softLimiterEnabled = false))
+        flatProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        flatProc.flush()
+        flatProc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.1f))
+        val flatRms = measurePcm16Rms(flatProc.output)
+
+        val unattenuatedProc = AudiophileDspProcessor()
+        unattenuatedProc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                bands = boostBands,
+                autoPreAmpEnabled = false,
+                softLimiterEnabled = false
+            )
+        )
+        unattenuatedProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        unattenuatedProc.flush()
+        assertThat(unattenuatedProc.getAutoHeadroomDb()).isEqualTo(0.0)
+        unattenuatedProc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.1f))
+        val unattenuatedRms = measurePcm16Rms(unattenuatedProc.output)
+
+        assertThat(unattenuatedRms / flatRms).isGreaterThan(3.5)
+    }
+
+    @Test
+    fun overlappingBoostedBands_autoHeadroomPreventsClipping() {
         val sr = 48000
         val frames = 4096
         val proc = AudiophileDspProcessor()
@@ -183,7 +218,7 @@ class AudiophileDspProcessorTest {
             DspConfig(
                 eqEnabled = true,
                 bands = overlappingBands,
-                autoPreAmpEnabled = false,
+                autoPreAmpEnabled = true,
                 softLimiterEnabled = false
             )
         )
@@ -232,5 +267,37 @@ class AudiophileDspProcessorTest {
         assertThat(proc.softLimit(-0.945)).isLessThan(-0.944)
         assertThat(proc.softLimit(-1.5)).isAtLeast(-1.0)
         assertThat(proc.softLimit(-1.5)).isLessThan(proc.softLimit(-0.945))
+    }
+
+    @Test
+    fun monoDownmix_outputsIdenticalMidSignalOnBothChannels() {
+        val sr = 48000
+        val frames = 128
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                softLimiterEnabled = false,
+                monoDownmixEnabled = true
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        val input = ByteBuffer.allocate(frames * 2 * 4).order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) {
+            input.putFloat(0.6f)
+            input.putFloat(-0.2f)
+        }
+        input.flip()
+        proc.queueInput(input)
+
+        val out = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) {
+            val l = out.short / 32767.0
+            val r = out.short / 32767.0
+            assertThat(l).isEqualTo(r)
+            assertThat(l).isWithin(0.005).of(0.2)
+        }
     }
 }

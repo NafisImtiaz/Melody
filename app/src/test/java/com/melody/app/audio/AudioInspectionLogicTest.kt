@@ -389,4 +389,39 @@ class AudioInspectionLogicTest {
             )
         ).isFalse()
     }
+
+    @Test
+    fun formatResamplingSummary_directUsbWithAttenuatedDigitalVolume_reportsBypassedWhileNotBitExact() {
+        val isBitExact = AudioInspectionLogic.evaluateBitExact(
+            sdkInt = 34,
+            isUsbDac = true,
+            bitPerfectMode = true,
+            bitPerfectMixerGranted = false,
+            dspBypassed = true,
+            playerVolume = 1.0f,
+            sourceSampleRateHz = 96000,
+            streamSampleRateHz = 96000,
+            grantedMixerRateHz = 0,
+            streamEncoding = AudioFormat.ENCODING_INVALID,
+            grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+            streamChannelCount = 2,
+            grantedMixerChannelCount = 0,
+            directUsbActive = true,
+            directUsbVolumeMode = DirectUsbVolumeMode.DIGITAL_32BIT,
+            directUsbVolumePercent = 50,
+            directUsbMuted = false
+        )
+        assertThat(isBitExact).isFalse()
+
+        val summary = AudioInspectionLogic.formatResamplingSummary(
+            directUsbActive = true,
+            hasActiveTrack = true,
+            isBitExact = isBitExact,
+            streamSampleRateHz = 96000,
+            androidHardwareRateHz = 48000
+        )
+        assertThat(summary).isEqualTo("[VERIFIED] bypassed — direct usb uac 2.0 at 96000Hz")
+        assertThat(summary).doesNotContain("os mixer")
+        assertThat(summary).doesNotContain("resampled")
+    }
 }

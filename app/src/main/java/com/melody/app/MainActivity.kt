@@ -334,7 +334,7 @@ class MainActivity : ComponentActivity() {
             val audioFocusMode by vm.audioFocusMode.collectAsState()
             val dsdConversionQuality by vm.dsdConversionQuality.collectAsState()
             val dsdTargetPcmRate by vm.dsdTargetPcmRate.collectAsState()
-            val directUsbDriverEnabled by vm.directUsbDriverEnabled.collectAsState()
+            val bitPerfectOutputMode by vm.bitPerfectOutputMode.collectAsState()
             val resumeOnLaunch by vm.resumeOnLaunch.collectAsState()
             val pauseOnDisconnect by vm.pauseOnDisconnect.collectAsState()
             val autoPlayOnConnect by vm.autoPlayOnConnect.collectAsState()
@@ -587,6 +587,7 @@ class MainActivity : ComponentActivity() {
                 val onOpenEqualizer = remember { { navigateTo(MelodyRoute.Equalizer) } }
                 var showQueueSheet by remember { mutableStateOf(false) }
                 val onOpenQueue = remember { { showQueueSheet = true } }
+                var settingsSelectedTab by rememberSaveable { mutableIntStateOf(0) }
                 val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
                 val onPlayAndOpen = remember(vm) {
                     { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
@@ -1103,7 +1104,22 @@ class MainActivity : ComponentActivity() {
                                             onDeletePreset = vm::deleteEqPreset,
                                             onImportEq = vm::importEqFromUri,
                                             onExportEq = vm::exportCurrentEqToUri,
-                                            onOpenAudioSettings = onOpenSettings
+                                            onOpenAudioSettings = onOpenSettings,
+                                            onToggleAutoPreAmp = vm::setAutoPreAmpEnabled,
+                                            onSetReplayGainMode = vm::setReplayGainMode,
+                                            onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
+                                            onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
+                                            onSetCrossfeedEnabled = { enabled ->
+                                                vm.updateDspConfig(dspConfig.copy(crossfeedEnabled = enabled))
+                                            },
+                                            onSetCrossfeedLevel = { level ->
+                                                vm.updateDspConfig(dspConfig.copy(crossfeedLevel = level.coerceIn(0f, 0.75f)))
+                                            },
+                                            onSetBalance = { bal ->
+                                                vm.updateDspConfig(dspConfig.copy(balance = bal.coerceIn(-1f, 1f)))
+                                            },
+                                            onSetMonoDownmixEnabled = vm::setMonoDownmixEnabled,
+                                            onResetEffects = vm::resetEffects
                                         )
                                     }
 
@@ -1150,6 +1166,7 @@ class MainActivity : ComponentActivity() {
                                             lockScreenAlbumArt = lockScreenAlbumArt,
                                             outputDevice = outputDevice,
                                             isBitExact = audioInspectionState.isBitExact,
+                                            isDirectUsbActive = audioInspectionState.directUsbActive,
                                             dspConfig = dspConfig,
                                             autoSwitchDsp = autoSwitchDsp,
                                             linkedProfile = deviceProfiles[outputDevice.deviceKey],
@@ -1158,7 +1175,7 @@ class MainActivity : ComponentActivity() {
                                             audioFocusMode = audioFocusMode,
                                             dsdConversionQuality = dsdConversionQuality,
                                             dsdTargetPcmRate = dsdTargetPcmRate,
-                                            directUsbDriverEnabled = directUsbDriverEnabled,
+                                            bitPerfectOutputMode = bitPerfectOutputMode,
                                             resumeOnLaunch = resumeOnLaunch,
                                             pauseOnDisconnect = pauseOnDisconnect,
                                             autoPlayOnConnect = autoPlayOnConnect,
@@ -1192,8 +1209,7 @@ class MainActivity : ComponentActivity() {
                                             onSetShowAudioQualityBadge = vm::setShowAudioQualityBadge,
                                             onSetKeepScreenOn = vm::setKeepScreenOn,
                                             onSetLockScreenAlbumArt = vm::setLockScreenAlbumArt,
-                                            onToggleBitPerfect = vm::setBitPerfectMode,
-                                            onSetDirectUsbDriverEnabled = vm::setDirectUsbDriverEnabled,
+                                            onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                             onUpdateDspConfig = vm::updateDspConfig,
                                             onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
                                             onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice,
@@ -1225,21 +1241,25 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onExportDebugLog = vm::buildDebugLog,
                                             onCheckForUpdate = vm::checkForUpdatesManually,
-                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) }
+                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) },
+                                            initialTab = settingsSelectedTab,
+                                            onTabSelected = { settingsSelectedTab = it }
                                         )
                                     }
 
                                     is MelodyRoute.AudioInspection -> {
                                         val inspectionState by vm.audioInspectionState.collectAsState()
+                                        val bitPerfectMode by vm.bitPerfectOutputMode.collectAsState()
                                         val softLimiterEnabled by vm.softLimiterEnabled.collectAsState()
                                         val renegotiateOnDacConnect by vm.renegotiateOnDacConnect.collectAsState()
                                         val audioInspectionBanner by vm.audioInspectionBanner.collectAsState()
                                         AudioInspectionScreen(
                                             state = inspectionState,
+                                            bitPerfectOutputMode = bitPerfectMode,
                                             softLimiterEnabled = softLimiterEnabled,
                                             renegotiateOnDacConnect = renegotiateOnDacConnect,
                                             bannerMessage = audioInspectionBanner,
-                                            onToggleBitPerfect = vm::setBitPerfectMode,
+                                            onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                             onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                             onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
                                             onSetMediaVolumePercent = vm::setMediaVolumePercent,

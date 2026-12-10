@@ -13,6 +13,41 @@ enum class AudioFocusMode(val label: String) {
     IGNORE("ignore")
 }
 
+enum class BitPerfectOutputMode(
+    val label: String,
+    val subtitle: String,
+    val bitPerfectMode: Boolean,
+    val directUsbDriverEnabled: Boolean
+) {
+    OFF(
+        label = "off",
+        subtitle = "standard android output with eq and dsp active",
+        bitPerfectMode = false,
+        directUsbDriverEnabled = false
+    ),
+    ANDROID_NATIVE(
+        label = "android native",
+        subtitle = "bypasses eq/dsp and requests android 14+ native bit-perfect mixer",
+        bitPerfectMode = true,
+        directUsbDriverEnabled = false
+    ),
+    DIRECT_USB(
+        label = "direct usb",
+        subtitle = "exclusive uac 2.0 usb driver bypassing android resampling (android 10+)",
+        bitPerfectMode = true,
+        directUsbDriverEnabled = true
+    );
+
+    companion object {
+        fun fromFlags(bitPerfectMode: Boolean, directUsbDriverEnabled: Boolean): BitPerfectOutputMode =
+            when {
+                !bitPerfectMode -> OFF
+                directUsbDriverEnabled -> DIRECT_USB
+                else -> ANDROID_NATIVE
+            }
+    }
+}
+
 data class PlaybackEngineSettings(
     val bitPerfectMode: Boolean = false,
     val directUsbDriverEnabled: Boolean = false,
@@ -25,7 +60,10 @@ data class PlaybackEngineSettings(
     val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
     val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
     val renegotiateOnDacConnect: Boolean = true
-)
+) {
+    val bitPerfectOutputMode: BitPerfectOutputMode
+        get() = BitPerfectOutputMode.fromFlags(bitPerfectMode, directUsbDriverEnabled)
+}
 
 data class AudioStreamTelemetry(
     val sourceSampleRateHz: Int = 0,

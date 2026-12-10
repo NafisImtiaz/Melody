@@ -101,6 +101,27 @@ object AudioInspectionLogic {
         else -> "enc($encoding)"
     }
 
+    fun formatResamplingSummary(
+        directUsbActive: Boolean,
+        hasActiveTrack: Boolean,
+        isBitExact: Boolean,
+        streamSampleRateHz: Int,
+        androidHardwareRateHz: Int
+    ): String = when {
+        directUsbActive && streamSampleRateHz > 0 ->
+            "[VERIFIED] bypassed — direct usb uac 2.0 at ${streamSampleRateHz}Hz"
+        directUsbActive ->
+            "[VERIFIED] bypassed — direct usb uac 2.0"
+        !hasActiveTrack || streamSampleRateHz <= 0 || androidHardwareRateHz <= 0 ->
+            "[UNKNOWN] needs a playing track with a known rate"
+        isBitExact ->
+            "[VERIFIED] bit-exact usb passthrough at ${streamSampleRateHz}Hz (mixer bypassed)"
+        streamSampleRateHz == androidHardwareRateHz ->
+            "[VERIFIED] stream ${streamSampleRateHz}Hz matches hardware ${androidHardwareRateHz}Hz via os mixer"
+        else ->
+            "[VERIFIED] resampled ${streamSampleRateHz}Hz → ${androidHardwareRateHz}Hz by android mixer"
+    }
+
     fun evaluateBitExact(
         sdkInt: Int,
         isUsbDac: Boolean,
