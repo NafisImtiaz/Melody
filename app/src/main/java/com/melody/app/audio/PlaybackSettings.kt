@@ -13,6 +13,28 @@ enum class AudioFocusMode(val label: String) {
     IGNORE("ignore")
 }
 
+enum class DsdOutputMode(
+    val key: String,
+    val label: String,
+    val subtitle: String
+) {
+    PCM(
+        key = "pcm",
+        label = "pcm conversion",
+        subtitle = "converts dsd to high-res pcm (works on all dacs including cx31993)"
+    ),
+    DOP(
+        key = "dop",
+        label = "dop (dsd over pcm)",
+        subtitle = "sends raw dop markers at 100% digital volume (dop-capable dacs only)"
+    );
+
+    companion object {
+        fun fromKey(raw: String?): DsdOutputMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: PCM
+    }
+}
+
 enum class BitPerfectOutputMode(
     val label: String,
     val subtitle: String,
@@ -59,6 +81,7 @@ data class PlaybackEngineSettings(
     val volumeButtonSkip: Boolean = false,
     val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
     val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
     val renegotiateOnDacConnect: Boolean = true
 ) {
     val bitPerfectOutputMode: BitPerfectOutputMode
@@ -94,6 +117,9 @@ class PlaybackSettingsManager @Inject constructor() {
     private val _reprepareTrigger = MutableStateFlow(0L)
     val reprepareTrigger: StateFlow<Long> = _reprepareTrigger.asStateFlow()
 
+    private val _directUsbReleaseNotice = MutableStateFlow<String?>(null)
+    val directUsbReleaseNotice: StateFlow<String?> = _directUsbReleaseNotice.asStateFlow()
+
     fun update(transform: (PlaybackEngineSettings) -> PlaybackEngineSettings) {
         _settings.value = transform(_settings.value)
     }
@@ -104,5 +130,9 @@ class PlaybackSettingsManager @Inject constructor() {
 
     fun notifyReprepareRequested() {
         _reprepareTrigger.value = _reprepareTrigger.value + 1L
+    }
+
+    fun postDirectUsbReleaseNotice(message: String?) {
+        _directUsbReleaseNotice.value = message
     }
 }

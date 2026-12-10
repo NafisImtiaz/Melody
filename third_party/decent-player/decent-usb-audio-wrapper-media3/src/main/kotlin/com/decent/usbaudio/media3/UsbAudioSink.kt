@@ -58,6 +58,14 @@ class UsbAudioSink(
         releaseUsbStream()
     }
 
+    fun disconnectAndReleaseToKernel() {
+        isPlaying = false
+        releaseUsbStream()
+        usbAudioDevice.disconnectAndReleaseToKernel()
+        currentSampleRate = 0
+        currentChannelCount = 0
+    }
+
     /** Source file bit depth (16, 24, 32). Auto-detected from NativeAudioEngine. */
     private var trackBitDepth: Int = 0
 

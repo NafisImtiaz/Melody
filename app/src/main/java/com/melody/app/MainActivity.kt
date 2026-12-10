@@ -334,6 +334,7 @@ class MainActivity : ComponentActivity() {
             val audioFocusMode by vm.audioFocusMode.collectAsState()
             val dsdConversionQuality by vm.dsdConversionQuality.collectAsState()
             val dsdTargetPcmRate by vm.dsdTargetPcmRate.collectAsState()
+            val dsdOutputMode by vm.dsdOutputMode.collectAsState()
             val bitPerfectOutputMode by vm.bitPerfectOutputMode.collectAsState()
             val resumeOnLaunch by vm.resumeOnLaunch.collectAsState()
             val pauseOnDisconnect by vm.pauseOnDisconnect.collectAsState()
@@ -1175,6 +1176,7 @@ class MainActivity : ComponentActivity() {
                                             audioFocusMode = audioFocusMode,
                                             dsdConversionQuality = dsdConversionQuality,
                                             dsdTargetPcmRate = dsdTargetPcmRate,
+                                            dsdOutputMode = dsdOutputMode,
                                             bitPerfectOutputMode = bitPerfectOutputMode,
                                             resumeOnLaunch = resumeOnLaunch,
                                             pauseOnDisconnect = pauseOnDisconnect,
@@ -1220,6 +1222,7 @@ class MainActivity : ComponentActivity() {
                                             onSetAudioFocusMode = vm::setAudioFocusMode,
                                             onSetDsdConversionQuality = vm::setDsdConversionQuality,
                                             onSetDsdTargetPcmRate = vm::setDsdTargetPcmRate,
+                                            onSetDsdOutputMode = vm::setDsdOutputMode,
                                             onSetResumeOnLaunch = vm::setResumeOnLaunch,
                                             onSetPauseOnDisconnect = vm::setPauseOnDisconnect,
                                             onSetAutoPlayOnConnect = vm::setAutoPlayOnConnect,

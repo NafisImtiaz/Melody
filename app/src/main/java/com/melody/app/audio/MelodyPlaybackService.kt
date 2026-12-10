@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbManager
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -51,6 +52,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
@@ -218,7 +220,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                             handleDirectUsbStateChanged(active, rateHz, channels, bitDepth)
                         },
                         digitalGainProvider = {
-                            directUsbVolumeController.getDigitalLinearGain()
+                            directUsbVolumeController.getDigitalLinearGain(dspProcessor.dopPassthroughActive)
                         },
                         isDopActiveProvider = {
                             dspProcessor.dopPassthroughActive
@@ -244,7 +246,13 @@ class MelodyPlaybackService : MediaLibraryService() {
         val qualityProvider = { currentSettings.dsdConversionQuality }
         val targetRateProvider = { currentSettings.dsdTargetPcmRate }
         val dopActivator: (Int) -> Boolean = { dopRate ->
-            usbDacManager.configureBitPerfectDopMixer(dopRate)
+            when {
+                currentSettings.dsdOutputMode != DsdOutputMode.DOP -> false
+                currentSettings.bitPerfectMode &&
+                    currentSettings.directUsbDriverEnabled &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> true
+                else -> usbDacManager.configureBitPerfectDopMixer(dopRate)
+            }
         }
         val onDopStateChanged: (Boolean) -> Unit = { active ->
             dspProcessor.dopPassthroughActive = active
@@ -438,20 +446,54 @@ class MelodyPlaybackService : MediaLibraryService() {
         }
     }
 
+    private var directUsbReleaseJob: Job? = null
+
     private fun observePlaybackSettings() {
         serviceScope.launch {
             playbackSettingsManager.settings.collect { settings ->
-                val bitPerfectChanged = settings.bitPerfectMode != currentSettings.bitPerfectMode
-                val directUsbChanged = settings.directUsbDriverEnabled != currentSettings.directUsbDriverEnabled
-                val focusChanged = settings.audioFocusMode != currentSettings.audioFocusMode
+                val prevSettings = currentSettings
+                val bitPerfectChanged = settings.bitPerfectMode != prevSettings.bitPerfectMode
+                val directUsbChanged = settings.directUsbDriverEnabled != prevSettings.directUsbDriverEnabled
+                val dsdOutputModeChanged = settings.dsdOutputMode != prevSettings.dsdOutputMode
+                val focusChanged = settings.audioFocusMode != prevSettings.audioFocusMode
                 currentSettings = settings
                 player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
 
-                if (bitPerfectChanged || directUsbChanged) {
-                    val directUsbActiveNow = settings.bitPerfectMode && settings.directUsbDriverEnabled
-                    if (!directUsbActiveNow && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        usbAudioSink?.shutdownUsbStream()
+                val wasDirectUsbActive = prevSettings.bitPerfectMode && prevSettings.directUsbDriverEnabled
+                val directUsbActiveNow = settings.bitPerfectMode && settings.directUsbDriverEnabled
+
+                if (wasDirectUsbActive && !directUsbActiveNow) {
+                    directUsbReleaseJob?.cancel()
+                    val hasMedia = player.mediaItemCount > 0
+                    val idx = if (hasMedia) player.currentMediaItemIndex else 0
+                    val pos = if (hasMedia) player.currentPosition.coerceAtLeast(0L) else 0L
+                    val wasPlaying = player.playWhenReady
+
+                    if (hasMedia) {
+                        player.stop()
                     }
+                    directUsbVolumeController.onDeviceDetached()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        usbAudioSink?.disconnectAndReleaseToKernel()
+                    }
+                    sessionPlayer.notifyDeviceInfoAndVolumeChanged()
+                    if (!settings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
+                        usbDacManager.resetBitPerfectRoute()
+                    }
+
+                    directUsbReleaseJob = serviceScope.launch {
+                        val usbReattached = waitForAndroidUsbAudioReattach()
+                        if (!usbReattached && hasPhysicalUsbAudioDevice()) {
+                            usbDacManager.logEvent("replug usb dac to restore android audio")
+                            playbackSettingsManager.postDirectUsbReleaseNotice("replug usb dac to restore android audio")
+                        }
+                        if (hasMedia && player.mediaItemCount > 0) {
+                            player.prepare()
+                            player.seekTo(idx.coerceIn(0, player.mediaItemCount - 1), pos)
+                            player.playWhenReady = wasPlaying
+                        }
+                    }
+                } else if (bitPerfectChanged || directUsbChanged || dsdOutputModeChanged) {
                     if (!settings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
                         usbDacManager.resetBitPerfectRoute()
                     }
@@ -468,6 +510,29 @@ class MelodyPlaybackService : MediaLibraryService() {
                 }
             }
         }
+    }
+
+    private fun hasPhysicalUsbAudioDevice(): Boolean {
+        return usbManager.deviceList.values.any { dev ->
+            (0 until dev.interfaceCount).any { idx ->
+                dev.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
+            }
+        }
+    }
+
+    private fun hasAndroidUsbAudioOutput(): Boolean {
+        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+            dev.type == AudioDeviceInfo.TYPE_USB_DEVICE || dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+    }
+
+    private suspend fun waitForAndroidUsbAudioReattach(): Boolean = withContext(Dispatchers.IO) {
+        if (!hasPhysicalUsbAudioDevice()) return@withContext true
+        repeat(12) {
+            if (hasAndroidUsbAudioOutput()) return@withContext true
+            delay(100L)
+        }
+        hasAndroidUsbAudioOutput()
     }
 
     private fun observeReprepareTrigger() {

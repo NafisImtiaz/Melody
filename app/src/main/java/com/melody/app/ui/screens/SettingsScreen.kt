@@ -63,6 +63,7 @@ import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DsdConversionQuality
+import com.melody.app.audio.DsdOutputMode
 import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.ReplayGainMode
@@ -119,6 +120,7 @@ fun SettingsScreen(
     audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
     dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
     dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
     bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
     resumeOnLaunch: Boolean = true,
     pauseOnDisconnect: Boolean = true,
@@ -166,6 +168,7 @@ fun SettingsScreen(
     onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
     onSetDsdConversionQuality: (DsdConversionQuality) -> Unit = {},
     onSetDsdTargetPcmRate: (DsdTargetPcmRate) -> Unit = {},
+    onSetDsdOutputMode: (DsdOutputMode) -> Unit = {},
     onSetResumeOnLaunch: (Boolean) -> Unit = {},
     onSetPauseOnDisconnect: (Boolean) -> Unit = {},
     onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
@@ -490,6 +493,20 @@ fun SettingsScreen(
                         BitPerfectOutputSelector(
                             selectedMode = bitPerfectOutputMode,
                             onSelectMode = onSelectBitPerfectOutputMode
+                        )
+
+                        MetroDropdownSelector(
+                            label = "dsd output mode",
+                            selectedLabel = dsdOutputMode.label,
+                            options = DsdOutputMode.entries,
+                            selectedOption = dsdOutputMode,
+                            optionLabel = { it.label },
+                            onSelect = onSetDsdOutputMode
+                        )
+                        Text(
+                            text = dsdOutputMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackgroundMuted
                         )
 
                         MetroToggleSettingRow(

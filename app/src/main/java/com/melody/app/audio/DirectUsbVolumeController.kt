@@ -243,7 +243,10 @@ class DirectUsbVolumeController @Inject constructor() {
         }
     }
 
-    fun getDigitalLinearGain(): Double = digitalLinearGain
+    fun getDigitalLinearGain(isDopActive: Boolean = false): Double {
+        if (isDopActive) return 1.0
+        return digitalLinearGain
+    }
 
     private fun engageDigitalFallbackLocked(percent: Int, muted: Boolean) {
         val clamped = percent.coerceIn(0, 100)

@@ -44,6 +44,7 @@ import com.melody.app.audio.DirectUsbVolumeMath
 import com.melody.app.audio.DirectUsbVolumeMode
 import com.melody.app.audio.DirectUsbVolumeState
 import com.melody.app.audio.DsdConversionQuality
+import com.melody.app.audio.DsdOutputMode
 import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
@@ -157,6 +158,7 @@ private val KEY_CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
 private val KEY_AUDIO_FOCUS_MODE = stringPreferencesKey("audio_focus_mode")
 private val KEY_DSD_QUALITY = stringPreferencesKey("dsd_conversion_quality")
 private val KEY_DSD_TARGET_RATE = stringPreferencesKey("dsd_target_pcm_rate")
+private val KEY_DSD_OUTPUT_MODE = stringPreferencesKey("dsd_output_mode")
 private val KEY_RESUME_ON_LAUNCH = booleanPreferencesKey("resume_on_launch")
 private val KEY_PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
 private val KEY_AUTO_PLAY_ON_CONNECT = booleanPreferencesKey("auto_play_on_connect")
@@ -290,6 +292,9 @@ class MelodyViewModel @Inject constructor(
 
     private val _dsdTargetPcmRate = MutableStateFlow(DsdTargetPcmRate.RATE_88200)
     val dsdTargetPcmRate: StateFlow<DsdTargetPcmRate> = _dsdTargetPcmRate.asStateFlow()
+
+    private val _dsdOutputMode = MutableStateFlow(DsdOutputMode.PCM)
+    val dsdOutputMode: StateFlow<DsdOutputMode> = _dsdOutputMode.asStateFlow()
 
     private val _softLimiterEnabled = MutableStateFlow(true)
     val softLimiterEnabled: StateFlow<Boolean> = _softLimiterEnabled.asStateFlow()
@@ -517,6 +522,7 @@ class MelodyViewModel @Inject constructor(
         } ?: AudioFocusMode.DUCK
         val dsdQuality = DsdConversionQuality.fromKey(prefs[KEY_DSD_QUALITY])
         val dsdTargetRate = DsdTargetPcmRate.fromKey(prefs[KEY_DSD_TARGET_RATE])
+        val dsdOutMode = DsdOutputMode.fromKey(prefs[KEY_DSD_OUTPUT_MODE])
         val resumeLaunch = prefs[KEY_RESUME_ON_LAUNCH] ?: true
         val pauseDisconnect = prefs[KEY_PAUSE_ON_DISCONNECT] ?: true
         val autoPlayConnect = prefs[KEY_AUTO_PLAY_ON_CONNECT] ?: false
@@ -528,6 +534,7 @@ class MelodyViewModel @Inject constructor(
         _audioFocusMode.value = focusMode
         _dsdConversionQuality.value = dsdQuality
         _dsdTargetPcmRate.value = dsdTargetRate
+        _dsdOutputMode.value = dsdOutMode
         _softLimiterEnabled.value = softLimiter
         _renegotiateOnDacConnect.value = renegotiateDac
         _directUsbDriverEnabled.value = directUsbDriver
@@ -617,6 +624,7 @@ class MelodyViewModel @Inject constructor(
                 volumeButtonSkip = volSkip,
                 dsdConversionQuality = dsdQuality,
                 dsdTargetPcmRate = dsdTargetRate,
+                dsdOutputMode = dsdOutMode,
                 renegotiateOnDacConnect = renegotiateDac
             )
         }
@@ -770,6 +778,7 @@ class MelodyViewModel @Inject constructor(
         observePlaybackRestore()
         observeOutputDeviceProfileSwitch()
         observeDirectUsbVolumePersistence()
+        observeDirectUsbReleaseNotices()
         viewModelScope.launch {
             delay(1500L)
             onHomeEntranceComplete()
@@ -787,6 +796,17 @@ class MelodyViewModel @Inject constructor(
             }
         }
         schedulePostStartupUpdateCheck()
+    }
+
+    private fun observeDirectUsbReleaseNotices() {
+        viewModelScope.launch {
+            playbackSettingsManager.directUsbReleaseNotice.collect { notice ->
+                if (!notice.isNullOrBlank()) {
+                    showAudioInspectionBanner(notice)
+                    playbackSettingsManager.postDirectUsbReleaseNotice(null)
+                }
+            }
+        }
     }
 
     private fun observeDirectUsbVolumePersistence() {
@@ -2169,6 +2189,14 @@ class MelodyViewModel @Inject constructor(
         playbackSettingsManager.update { it.copy(dsdTargetPcmRate = rate) }
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_DSD_TARGET_RATE] = rate.key }
+        }
+    }
+
+    fun setDsdOutputMode(mode: DsdOutputMode) {
+        _dsdOutputMode.value = mode
+        playbackSettingsManager.update { it.copy(dsdOutputMode = mode) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_DSD_OUTPUT_MODE] = mode.key }
         }
     }
 

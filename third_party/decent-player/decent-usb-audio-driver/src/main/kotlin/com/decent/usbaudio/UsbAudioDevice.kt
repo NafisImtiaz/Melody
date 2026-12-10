@@ -34,6 +34,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
     private var connection: UsbDeviceConnection? = null
     private var currentDevice: UsbDevice? = null
     private var claimedInterface: UsbInterface? = null
+    private var claimedControlInterface: UsbInterface? = null
 
     companion object {
         private const val TAG = "UsbAudioDevice"
@@ -217,6 +218,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
 
         if (controlInterface != null) {
             val claimed = conn.claimInterface(controlInterface, true)
+            if (claimed) claimedControlInterface = controlInterface
             Log.i(TAG, "Claimed AudioControl interface ${controlInterface.id} force=true: $claimed")
         }
 
@@ -307,8 +309,36 @@ class UsbAudioDevice private constructor(private val context: Context) {
         // so the same fd is reused (native claims are on this fd).
         cachedDeviceInfo = null
         claimedInterface = null
+        claimedControlInterface = null
         // DO NOT close connection — the fd from reset+native claim must be reused
         // The next openDevice() will see connection != null and skip re-opening
+    }
+
+    /**
+     * Halt streaming, release all claimed audio interfaces, trigger USBDEVFS_RESET
+     * so the Linux kernel re-enumerates and re-binds snd-usb-audio, and close the
+     * UsbDeviceConnection cleanly.
+     */
+    fun disconnectAndReleaseToKernel() {
+        val conn = connection ?: return
+        runCatching { setAltSetting(0) }
+        claimedInterface?.let { iface ->
+            runCatching { conn.releaseInterface(iface) }
+        }
+        claimedControlInterface?.let { iface ->
+            runCatching { conn.releaseInterface(iface) }
+        }
+        runCatching {
+            val ret = UsbAudioStream.nativeUsbReset(conn.fileDescriptor)
+            Log.i(TAG, "disconnectAndReleaseToKernel: USBDEVFS_RESET result=$ret")
+        }
+        runCatching { conn.close() }
+        connection = null
+        currentDevice = null
+        claimedInterface = null
+        claimedControlInterface = null
+        cachedDeviceInfo = null
+        Log.i(TAG, "disconnectAndReleaseToKernel: USB device released and closed")
     }
 
     /**
