@@ -28,7 +28,8 @@ class BitPerfectRoutingAudioSink(
     private val usbDacManager: UsbDacManager,
     private val isBitPerfectEnabled: () -> Boolean,
     private val isDopActive: () -> Boolean,
-    private val sourceBitDepthProvider: () -> Int
+    private val sourceBitDepthProvider: () -> Int,
+    private val isDirectUsbActive: () -> Boolean = { false }
 ) : ForwardingAudioSink(delegateSink) {
 
     private var sinkListener: AudioSink.Listener? = null
@@ -61,6 +62,7 @@ class BitPerfectRoutingAudioSink(
     }
 
     private fun isDirectCandidateFormat(format: Format): Boolean {
+        if (isDirectUsbActive()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         if (!isBitPerfectEnabled() && !isDopActive()) return false
         if (!usbDacManager.outputDevice.value.isUsbDac) return false
@@ -90,7 +92,8 @@ class BitPerfectRoutingAudioSink(
         useDirectMode = false
 
         val dop = isDopActive()
-        val shouldAttemptDirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        val shouldAttemptDirect = !isDirectUsbActive() &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             (isBitPerfectEnabled() || dop) &&
             usbDacManager.outputDevice.value.isUsbDac &&
             inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW &&

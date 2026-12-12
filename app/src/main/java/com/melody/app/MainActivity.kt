@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -91,6 +92,7 @@ import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.metroAppLaunchEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
+import com.decent.usbaudio.UsbAudioPermissionHelper
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -181,6 +183,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (!volumeButtonSkipActive &&
+            viewModel.isDirectUsbActive() &&
+            (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                val delta = if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 5 else -5
+                viewModel.adjustDirectUsbVolumeByDelta(delta)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
         if (volumeButtonSkipActive && (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (event?.repeatCount == 0) {
@@ -213,13 +230,18 @@ class MainActivity : ComponentActivity() {
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent?): Boolean {
         if (volumeButtonSkipActive && (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (!volumeLongPressed) {
-                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
-                val dir = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
-                    android.media.AudioManager.ADJUST_RAISE
+                if (viewModel.isDirectUsbActive()) {
+                    val delta = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 5 else -5
+                    viewModel.adjustDirectUsbVolumeByDelta(delta)
                 } else {
-                    android.media.AudioManager.ADJUST_LOWER
+                    val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                    val dir = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
+                        android.media.AudioManager.ADJUST_RAISE
+                    } else {
+                        android.media.AudioManager.ADJUST_LOWER
+                    }
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI)
                 }
-                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI)
             }
             volumeLongPressed = false
             return true
@@ -227,10 +249,28 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDirectUsbIntent(intent)
+    }
+
+    private fun handleDirectUsbIntent(intent: Intent?) {
+        if (intent == null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED &&
+            viewModel.directUsbDriverEnabled.value
+        ) {
+            UsbAudioPermissionHelper.handleIntent(this, intent)
+            viewModel.onDirectUsbDeviceAttached()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         splashScreen.setKeepOnScreenCondition { !viewModel.uiReady.value }
+        handleDirectUsbIntent(intent)
         val isSystemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         applyThemeEdgeToEdge(isDark = isSystemNight)
 
@@ -294,6 +334,8 @@ class MainActivity : ComponentActivity() {
             val audioFocusMode by vm.audioFocusMode.collectAsState()
             val dsdConversionQuality by vm.dsdConversionQuality.collectAsState()
             val dsdTargetPcmRate by vm.dsdTargetPcmRate.collectAsState()
+            val dsdOutputMode by vm.dsdOutputMode.collectAsState()
+            val bitPerfectOutputMode by vm.bitPerfectOutputMode.collectAsState()
             val resumeOnLaunch by vm.resumeOnLaunch.collectAsState()
             val pauseOnDisconnect by vm.pauseOnDisconnect.collectAsState()
             val autoPlayOnConnect by vm.autoPlayOnConnect.collectAsState()
@@ -546,6 +588,7 @@ class MainActivity : ComponentActivity() {
                 val onOpenEqualizer = remember { { navigateTo(MelodyRoute.Equalizer) } }
                 var showQueueSheet by remember { mutableStateOf(false) }
                 val onOpenQueue = remember { { showQueueSheet = true } }
+                var settingsSelectedTab by rememberSaveable { mutableIntStateOf(0) }
                 val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
                 val onPlayAndOpen = remember(vm) {
                     { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
@@ -1062,7 +1105,22 @@ class MainActivity : ComponentActivity() {
                                             onDeletePreset = vm::deleteEqPreset,
                                             onImportEq = vm::importEqFromUri,
                                             onExportEq = vm::exportCurrentEqToUri,
-                                            onOpenAudioSettings = onOpenSettings
+                                            onOpenAudioSettings = onOpenSettings,
+                                            onToggleAutoPreAmp = vm::setAutoPreAmpEnabled,
+                                            onSetReplayGainMode = vm::setReplayGainMode,
+                                            onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
+                                            onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
+                                            onSetCrossfeedEnabled = { enabled ->
+                                                vm.updateDspConfig(dspConfig.copy(crossfeedEnabled = enabled))
+                                            },
+                                            onSetCrossfeedLevel = { level ->
+                                                vm.updateDspConfig(dspConfig.copy(crossfeedLevel = level.coerceIn(0f, 0.75f)))
+                                            },
+                                            onSetBalance = { bal ->
+                                                vm.updateDspConfig(dspConfig.copy(balance = bal.coerceIn(-1f, 1f)))
+                                            },
+                                            onSetMonoDownmixEnabled = vm::setMonoDownmixEnabled,
+                                            onResetEffects = vm::resetEffects
                                         )
                                     }
 
@@ -1109,6 +1167,7 @@ class MainActivity : ComponentActivity() {
                                             lockScreenAlbumArt = lockScreenAlbumArt,
                                             outputDevice = outputDevice,
                                             isBitExact = audioInspectionState.isBitExact,
+                                            isDirectUsbActive = audioInspectionState.directUsbActive,
                                             dspConfig = dspConfig,
                                             autoSwitchDsp = autoSwitchDsp,
                                             linkedProfile = deviceProfiles[outputDevice.deviceKey],
@@ -1117,6 +1176,8 @@ class MainActivity : ComponentActivity() {
                                             audioFocusMode = audioFocusMode,
                                             dsdConversionQuality = dsdConversionQuality,
                                             dsdTargetPcmRate = dsdTargetPcmRate,
+                                            dsdOutputMode = dsdOutputMode,
+                                            bitPerfectOutputMode = bitPerfectOutputMode,
                                             resumeOnLaunch = resumeOnLaunch,
                                             pauseOnDisconnect = pauseOnDisconnect,
                                             autoPlayOnConnect = autoPlayOnConnect,
@@ -1150,7 +1211,7 @@ class MainActivity : ComponentActivity() {
                                             onSetShowAudioQualityBadge = vm::setShowAudioQualityBadge,
                                             onSetKeepScreenOn = vm::setKeepScreenOn,
                                             onSetLockScreenAlbumArt = vm::setLockScreenAlbumArt,
-                                            onToggleBitPerfect = vm::setBitPerfectMode,
+                                            onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                             onUpdateDspConfig = vm::updateDspConfig,
                                             onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
                                             onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice,
@@ -1161,6 +1222,7 @@ class MainActivity : ComponentActivity() {
                                             onSetAudioFocusMode = vm::setAudioFocusMode,
                                             onSetDsdConversionQuality = vm::setDsdConversionQuality,
                                             onSetDsdTargetPcmRate = vm::setDsdTargetPcmRate,
+                                            onSetDsdOutputMode = vm::setDsdOutputMode,
                                             onSetResumeOnLaunch = vm::setResumeOnLaunch,
                                             onSetPauseOnDisconnect = vm::setPauseOnDisconnect,
                                             onSetAutoPlayOnConnect = vm::setAutoPlayOnConnect,
@@ -1182,21 +1244,25 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onExportDebugLog = vm::buildDebugLog,
                                             onCheckForUpdate = vm::checkForUpdatesManually,
-                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) }
+                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) },
+                                            initialTab = settingsSelectedTab,
+                                            onTabSelected = { settingsSelectedTab = it }
                                         )
                                     }
 
                                     is MelodyRoute.AudioInspection -> {
                                         val inspectionState by vm.audioInspectionState.collectAsState()
+                                        val bitPerfectMode by vm.bitPerfectOutputMode.collectAsState()
                                         val softLimiterEnabled by vm.softLimiterEnabled.collectAsState()
                                         val renegotiateOnDacConnect by vm.renegotiateOnDacConnect.collectAsState()
                                         val audioInspectionBanner by vm.audioInspectionBanner.collectAsState()
                                         AudioInspectionScreen(
                                             state = inspectionState,
+                                            bitPerfectOutputMode = bitPerfectMode,
                                             softLimiterEnabled = softLimiterEnabled,
                                             renegotiateOnDacConnect = renegotiateOnDacConnect,
                                             bannerMessage = audioInspectionBanner,
-                                            onToggleBitPerfect = vm::setBitPerfectMode,
+                                            onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                             onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                             onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
                                             onSetMediaVolumePercent = vm::setMediaVolumePercent,

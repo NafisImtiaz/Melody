@@ -1,5 +1,6 @@
 package com.melody.app.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -60,13 +61,16 @@ import kotlin.math.roundToInt
 import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
+import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DsdConversionQuality
+import com.melody.app.audio.DsdOutputMode
 import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.data.db.ExcludedFolderEntity
 import com.melody.app.data.scanner.AlbumArtPriority
 import androidx.compose.animation.core.tween
+import com.melody.app.ui.metro.BitPerfectOutputSelector
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAccent
@@ -107,6 +111,7 @@ fun SettingsScreen(
     lockScreenAlbumArt: Boolean = true,
     outputDevice: ActiveOutputDevice,
     isBitExact: Boolean = false,
+    isDirectUsbActive: Boolean = false,
     dspConfig: DspConfig,
     autoSwitchDsp: Boolean = true,
     linkedProfile: DeviceDspProfile? = null,
@@ -115,6 +120,8 @@ fun SettingsScreen(
     audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
     dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
     dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
+    bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
     resumeOnLaunch: Boolean = true,
     pauseOnDisconnect: Boolean = true,
     autoPlayOnConnect: Boolean = false,
@@ -150,7 +157,7 @@ fun SettingsScreen(
     onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
     onSetKeepScreenOn: (Boolean) -> Unit = {},
     onSetLockScreenAlbumArt: (Boolean) -> Unit = {},
-    onToggleBitPerfect: (Boolean) -> Unit,
+    onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     onUpdateDspConfig: (DspConfig) -> Unit = {},
     onSetAutoSwitchDsp: (Boolean) -> Unit = {},
     onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
@@ -161,6 +168,7 @@ fun SettingsScreen(
     onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
     onSetDsdConversionQuality: (DsdConversionQuality) -> Unit = {},
     onSetDsdTargetPcmRate: (DsdTargetPcmRate) -> Unit = {},
+    onSetDsdOutputMode: (DsdOutputMode) -> Unit = {},
     onSetResumeOnLaunch: (Boolean) -> Unit = {},
     onSetPauseOnDisconnect: (Boolean) -> Unit = {},
     onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
@@ -180,7 +188,9 @@ fun SettingsScreen(
     onClearArtworkCache: () -> Unit = {},
     onExportDebugLog: () -> String = { "" },
     onCheckForUpdate: () -> Unit = {},
-    onOpenAudioInspection: () -> Unit = {}
+    onOpenAudioInspection: () -> Unit = {},
+    initialTab: Int = 0,
+    onTabSelected: (Int) -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -199,10 +209,13 @@ fun SettingsScreen(
     val startCycle = virtualCycles / 2
     val virtualPageCount = tabs.size * virtualCycles
     val pagerState = rememberPagerState(
-        initialPage = startCycle * tabs.size,
+        initialPage = startCycle * tabs.size + initialTab.coerceIn(0, tabs.lastIndex),
         pageCount = { virtualPageCount }
     )
     val currentLogicalTab = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+    LaunchedEffect(currentLogicalTab) {
+        onTabSelected(currentLogicalTab)
+    }
     val scope = rememberCoroutineScope()
 
     fun scrollToLogicalTab(targetLogical: Int) {
@@ -430,21 +443,31 @@ fun SettingsScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(Modifier.width(8.dp))
+                                val badgeLabel = when {
+                                    isBitExact -> "BIT-EXACT"
+                                    isDirectUsbActive -> "DIRECT USB"
+                                    else -> "OS MIXER"
+                                }
+                                val badgeAccent = isBitExact || isDirectUsbActive
                                 Box(
                                     modifier = Modifier
                                         .border(
                                             1.dp,
-                                            if (isBitExact) colors.accent else colors.onBackgroundMuted,
+                                            if (badgeAccent) colors.accent else colors.onBackgroundMuted,
                                             RectangleShape
                                         )
                                         .background(if (isBitExact) colors.accent else Color.Transparent)
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Text(
-                                        text = if (isBitExact) "BIT-EXACT" else "OS MIXER",
+                                        text = badgeLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isBitExact) colors.onAccent else colors.onBackgroundMuted
+                                        color = when {
+                                            isBitExact -> colors.onAccent
+                                            isDirectUsbActive -> colors.accent
+                                            else -> colors.onBackgroundMuted
+                                        }
                                     )
                                 }
                             }
@@ -467,11 +490,23 @@ fun SettingsScreen(
                         Spacer(Modifier.height(8.dp))
                         MetroSectionHeader("AUDIO OUTPUT & ENGINE")
 
-                        MetroToggleSettingRow(
-                            title = "bit-perfect playback",
-                            subtitle = "Disable DSP/effects to output unmodified PCM to the DAC",
-                            checked = bitPerfect,
-                            onCheckedChange = onToggleBitPerfect
+                        BitPerfectOutputSelector(
+                            selectedMode = bitPerfectOutputMode,
+                            onSelectMode = onSelectBitPerfectOutputMode
+                        )
+
+                        MetroDropdownSelector(
+                            label = "dsd output mode",
+                            selectedLabel = dsdOutputMode.label,
+                            options = DsdOutputMode.entries,
+                            selectedOption = dsdOutputMode,
+                            optionLabel = { it.label },
+                            onSelect = onSetDsdOutputMode
+                        )
+                        Text(
+                            text = dsdOutputMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackgroundMuted
                         )
 
                         MetroToggleSettingRow(

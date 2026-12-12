@@ -1018,8 +1018,9 @@ fun MetroAppBar(
     ) {
         val showOverflow = !hideOverflow && secondaryActions.isNotEmpty()
         val visiblePrimary = primaryActions.take(4)
-        val slotWidth = if (visiblePrimary.size >= 4) 56.dp else 64.dp
-        val slotSpacing = if (visiblePrimary.size >= 4) 10.dp else 16.dp
+        val useWeightedSlots = visiblePrimary.size >= 4
+        val slotWidth = 64.dp
+        val slotSpacing = if (useWeightedSlots) 4.dp else 16.dp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1028,8 +1029,9 @@ fun MetroAppBar(
         ) {
             Row(
                 modifier = Modifier
+                    .then(if (useWeightedSlots) Modifier.fillMaxWidth() else Modifier)
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = if (showOverflow) 44.dp else 16.dp, vertical = 11.dp)
+                    .padding(horizontal = if (showOverflow) 44.dp else if (useWeightedSlots) 8.dp else 16.dp, vertical = 11.dp)
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
@@ -1039,7 +1041,7 @@ fun MetroAppBar(
             ) {
                 visiblePrimary.forEachIndexed { idx, action ->
                     Box(
-                        modifier = Modifier.width(slotWidth),
+                        modifier = if (useWeightedSlots) Modifier.weight(1f) else Modifier.width(slotWidth),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         AnimatedContent(
@@ -1124,6 +1126,7 @@ fun MetroAppBar(
                                     Text(
                                         text = item.label.lowercase(),
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 11.sp,
                                         color = tint.copy(alpha = 0.85f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

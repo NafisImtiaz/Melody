@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,6 +72,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
+import com.melody.app.audio.BitPerfectOutputMode
+import com.melody.app.audio.DirectUsbVolumeMode
+import com.melody.app.ui.metro.BitPerfectOutputSelector
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBarAction
@@ -92,10 +97,11 @@ private data class SignalStage(
 @Composable
 fun AudioInspectionScreen(
     state: AudioInspectionState,
+    bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
     softLimiterEnabled: Boolean,
     renegotiateOnDacConnect: Boolean,
     bannerMessage: String?,
-    onToggleBitPerfect: (Boolean) -> Unit,
+    onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     onSetRenegotiateOnDacConnect: (Boolean) -> Unit,
     onSetSoftLimiterEnabled: (Boolean) -> Unit,
     onSetMediaVolumePercent: (Int) -> Unit,
@@ -136,22 +142,22 @@ fun AudioInspectionScreen(
             listOf(
                 MetroAppBarAction(
                     icon = Icons.Default.Sync,
-                    label = "re-negotiate",
+                    label = "re-sync",
                     onClick = onRenegotiateNow
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.RestartAlt,
-                    label = "reset route",
+                    label = "reset",
                     onClick = onResetBitPerfectRoute
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.Usb,
-                    label = "usb descriptors",
+                    label = "usb info",
                     onClick = onReadUsbDescriptors
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.ContentCopy,
-                    label = "copy report",
+                    label = "copy",
                     onClick = {
                         clipboard.setText(AnnotatedString(onBuildReport()))
                         onShowBanner("audio report copied")
@@ -170,8 +176,18 @@ fun AudioInspectionScreen(
         }
     }
 
-    var volumeSliderValue by remember(state.volumePercent) {
-        mutableFloatStateOf(state.volumePercent.coerceIn(0, 100).toFloat())
+    var volumeSliderValue by remember {
+        mutableFloatStateOf(
+            if (state.directUsbActive) state.directUsbVolumePercent.coerceIn(0, 100).toFloat()
+            else state.volumePercent.coerceIn(0, 100).toFloat()
+        )
+    }
+    LaunchedEffect(state.volumePercent, state.directUsbActive, state.directUsbVolumePercent) {
+        volumeSliderValue = if (state.directUsbActive) {
+            state.directUsbVolumePercent.coerceIn(0, 100).toFloat()
+        } else {
+            state.volumePercent.coerceIn(0, 100).toFloat()
+        }
     }
 
     LazyColumn(
@@ -231,6 +247,7 @@ fun AudioInspectionScreen(
 
             val melodyStageVal = when {
                 !state.hasActiveTrack -> "idle"
+                state.directUsbActive -> "uac2 bypass"
                 state.requestedBitPerfect && state.isBitExact && state.streamEncodingLabel != "[UNKNOWN]" ->
                     "uac2 ${state.streamEncodingLabel}"
                 state.requestedBitPerfect && state.isBitExact -> "uac2 bypass"
@@ -242,11 +259,12 @@ fun AudioInspectionScreen(
 
             val outputStageVal = when {
                 !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> "idle"
-                state.isBitExact -> "direct usb"
+                state.directUsbActive || state.isBitExact -> "direct usb"
                 else -> "audio track"
             }
 
             val androidStageVal = when {
+                state.directUsbActive -> "uac2\nbypass"
                 !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> "idle"
                 state.isBitExact -> "bit-exact"
                 state.androidHardwareRateHz > 0 -> "${formatRateShort(state.androidHardwareRateHz)} mix"
@@ -346,7 +364,13 @@ fun AudioInspectionScreen(
                 TaggedLine(if (state.hasActiveTrack && state.sourceSampleRateHz > 0) "[VERIFIED]" else "[UNKNOWN]", "source: $srcText")
                 TaggedLine(
                     "[REQUESTED]",
-                    "by melody: ${if (state.requestedBitPerfect) "bit-perfect passthrough" else "os mixer (float32 dsp)"}"
+                    "by melody: ${
+                        when {
+                            state.directUsbActive -> "direct usb uac 2.0"
+                            state.requestedBitPerfect -> "bit-perfect passthrough"
+                            else -> "os mixer (float32 dsp)"
+                        }
+                    }"
                 )
                 val grantedText = if (state.streamSampleRateHz > 0) {
                     "${state.streamSampleRateHz} Hz / ${state.streamChannelCount}ch (${state.streamEncodingLabel})"
@@ -409,26 +433,35 @@ fun AudioInspectionScreen(
         // 7. VOLUME
         item {
             InspectionSection(title = "VOLUME") {
-                val dbText = AudioInspectionLogic.formatVolumeDb(state.volumeDb)
-                TaggedLine(
-                    "[VERIFIED]",
-                    "android media volume ${state.volumePercent}% ($dbText for this output)"
-                )
-                Text(
-                    text = "melody cannot tell whether a dac applies this in hardware or android applies it in software.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onBackgroundMuted
-                )
+                if (state.directUsbActive) {
+                    val db = AudioInspectionLogic.formatVolumeDb(state.directUsbVolumeDb)
+                    val line = if (state.directUsbVolumeMode == DirectUsbVolumeMode.HARDWARE_UAC2) {
+                        "direct usb hardware volume (uac2 feature unit) · ${state.directUsbVolumePercent}% ($db)"
+                    } else {
+                        "direct usb 32-bit digital volume · ${state.directUsbVolumePercent}% ($db)"
+                    }
+                    TaggedLine("[VERIFIED]", line)
+                } else {
+                    val dbText = AudioInspectionLogic.formatVolumeDb(state.volumeDb)
+                    TaggedLine(
+                        "[VERIFIED]",
+                        "android media volume ${state.volumePercent}% ($dbText for this output)"
+                    )
+                    Text(
+                        text = "melody cannot tell whether a dac applies this in hardware or android applies it in software.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onBackgroundMuted
+                    )
+                }
             }
         }
 
         // 8. CONTROLS
         item {
             InspectionSection(title = "CONTROLS") {
-                InspectionToggleRow(
-                    label = "bit-perfect output request",
-                    checked = state.requestedBitPerfect,
-                    onCheckedChange = onToggleBitPerfect
+                BitPerfectOutputSelector(
+                    selectedMode = bitPerfectOutputMode,
+                    onSelectMode = onSelectBitPerfectOutputMode
                 )
                 InspectionToggleRow(
                     label = "re-negotiate when dac connects",
@@ -450,7 +483,7 @@ fun AudioInspectionScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "android media volume",
+                            text = if (state.directUsbActive) "direct usb volume" else "android media volume",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onBackground
                         )

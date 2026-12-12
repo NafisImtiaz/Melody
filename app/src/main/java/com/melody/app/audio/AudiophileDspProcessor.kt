@@ -33,10 +33,11 @@ data class DspConfig(
     val eqEnabled: Boolean = true,
     val bands: List<EqBandConfig> = defaultEqBands(),
     val preAmpDb: Float = 0f,
-    val autoPreAmpEnabled: Boolean = false,
+    val autoPreAmpEnabled: Boolean = true,
     val crossfeedEnabled: Boolean = false,
     val crossfeedLevel: Float = 0.35f, // 0..1
     val balance: Float = 0f, // -1f (Left) .. +1f (Right)
+    val monoDownmixEnabled: Boolean = false,
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
     val replayGainPreAmpDb: Float = 0f,
     val currentTrackReplayGainDb: Float = 0f,
@@ -126,7 +127,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     private fun hasAnyActiveStage(cfg: DspConfig): Boolean {
-        if (cfg.softLimiterEnabled) return true
+        if (cfg.softLimiterEnabled || cfg.monoDownmixEnabled) return true
         if (cfg.preAmpDb != 0f || cfg.balance != 0f) return true
         if (cfg.replayGainMode != ReplayGainMode.OFF) return true
         if (cfg.crossfeedEnabled && cfg.crossfeedLevel > 0f) return true
@@ -157,7 +158,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             ReplayGainMode.TRACK -> (cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
             ReplayGainMode.ALBUM -> (cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
         }
-        val eqHeadroom = if (cfg.eqEnabled) autoHeadroomDb else 0.0
+        val eqHeadroom = if (cfg.eqEnabled && cfg.autoPreAmpEnabled) autoHeadroomDb else 0.0
         val preAmp = cfg.preAmpDb.coerceIn(-12f, 12f).toDouble()
         val totalGainDb = (preAmp + eqHeadroom + rgDb).coerceIn(-36.0, 18.0)
         return 10.0.pow(totalGainDb / 20.0)
@@ -183,7 +184,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         // Evaluate combined EQ magnitude response across 96 log-spaced frequencies (20 Hz .. 20 kHz)
         // so overlapping boosted bands are attenuated automatically to prevent clipping.
         var maxCombinedDb = 0.0
-        if (cfg.eqEnabled) {
+        if (cfg.eqEnabled && cfg.autoPreAmpEnabled) {
             val bands = cfg.bands
             for (p in headroomProbeFreqs.indices) {
                 val freq = headroomProbeFreqs[p]
@@ -206,7 +207,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             }
         }
         val peakBoostDb = max(0.0, maxCombinedDb)
-        autoHeadroomDb = -peakBoostDb
+        autoHeadroomDb = if (peakBoostDb > 0.0) -peakBoostDb else 0.0
         gainSmoothingCoeff = 1.0 - exp(-1.0 / (0.010 * sr.toDouble()))
 
         // Crossfeed: ~300 microseconds delay, 700Hz low-pass
@@ -269,6 +270,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
         val isFastPassThrough = !cfg.eqEnabled &&
             !cfg.softLimiterEnabled &&
+            !cfg.monoDownmixEnabled &&
             cfg.preAmpDb == 0f &&
             cfg.balance == 0f &&
             cfg.replayGainMode == ReplayGainMode.OFF &&
@@ -380,6 +382,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 val newR = r * direct + crossfeedLpStateL * cfLevel
                 l = newL
                 r = newR
+            }
+
+            if (cfg.monoDownmixEnabled && channels >= 2) {
+                val mono = (l + r) * 0.5
+                l = mono
+                r = mono
             }
 
             if (cfg.softLimiterEnabled) {

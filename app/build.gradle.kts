@@ -27,8 +27,8 @@ android {
         applicationId = "com.melody.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.0.5"
+        versionCode = 8
+        versionName = "1.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"NafisImtiaz/Melody\"")
@@ -116,6 +116,7 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.common)
     implementation(libs.media3.ffmpeg.decoder)
+    implementation(project(":decent-usb-audio-wrapper-media3"))
 
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)

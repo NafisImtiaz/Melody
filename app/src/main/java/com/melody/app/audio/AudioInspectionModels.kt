@@ -61,6 +61,12 @@ data class AudioInspectionState(
     val volumeMaxStep: Int = 0,
     val volumeDb: Float? = null,
 
+    // Direct USB (Tier 3 UAC 2.0)
+    val directUsbActive: Boolean = false,
+    val directUsbVolumeMode: DirectUsbVolumeMode = DirectUsbVolumeMode.INACTIVE,
+    val directUsbVolumePercent: Int = DirectUsbVolumeMath.DEFAULT_SAFE_PERCENT,
+    val directUsbVolumeDb: Float? = null,
+
     // Hardware and logs
     val usbDescriptorsReport: String = "[UNKNOWN] tap usb descriptors to scan usb host api.",
     val events: List<String> = emptyList()
@@ -96,6 +102,27 @@ object AudioInspectionLogic {
         else -> "enc($encoding)"
     }
 
+    fun formatResamplingSummary(
+        directUsbActive: Boolean,
+        hasActiveTrack: Boolean,
+        isBitExact: Boolean,
+        streamSampleRateHz: Int,
+        androidHardwareRateHz: Int
+    ): String = when {
+        directUsbActive && streamSampleRateHz > 0 ->
+            "[VERIFIED] bypassed — direct usb uac 2.0 at ${streamSampleRateHz}Hz"
+        directUsbActive ->
+            "[VERIFIED] bypassed — direct usb uac 2.0"
+        !hasActiveTrack || streamSampleRateHz <= 0 || androidHardwareRateHz <= 0 ->
+            "[UNKNOWN] needs a playing track with a known rate"
+        isBitExact ->
+            "[VERIFIED] bit-exact usb passthrough at ${streamSampleRateHz}Hz (mixer bypassed)"
+        streamSampleRateHz == androidHardwareRateHz ->
+            "[VERIFIED] stream ${streamSampleRateHz}Hz matches hardware ${androidHardwareRateHz}Hz via os mixer"
+        else ->
+            "[VERIFIED] resampled ${streamSampleRateHz}Hz → ${androidHardwareRateHz}Hz by android mixer"
+    }
+
     fun evaluateBitExact(
         sdkInt: Int,
         isUsbDac: Boolean,
@@ -109,8 +136,20 @@ object AudioInspectionLogic {
         streamEncoding: Int,
         grantedMixerEncoding: Int,
         streamChannelCount: Int,
-        grantedMixerChannelCount: Int
+        grantedMixerChannelCount: Int,
+        directUsbActive: Boolean = false,
+        directUsbVolumeMode: DirectUsbVolumeMode = DirectUsbVolumeMode.INACTIVE,
+        directUsbVolumePercent: Int = 100,
+        directUsbMuted: Boolean = false
     ): Boolean {
+        if (directUsbActive) {
+            if (sdkInt < Build.VERSION_CODES.Q) return false
+            if (!bitPerfectMode || !dspBypassed) return false
+            if (sourceSampleRateHz <= 0 || streamSampleRateHz != sourceSampleRateHz) return false
+            if (directUsbMuted) return false
+            return directUsbVolumeMode == DirectUsbVolumeMode.HARDWARE_UAC2 ||
+                (directUsbVolumeMode == DirectUsbVolumeMode.DIGITAL_32BIT && directUsbVolumePercent == 100)
+        }
         if (sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         if (!isUsbDac) return false
         if (!bitPerfectMode) return false

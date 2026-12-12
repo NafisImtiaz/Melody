@@ -296,4 +296,132 @@ class AudioInspectionLogicTest {
         val parsedZero = AudioInspectionLogic.parseUacRawDescriptors(zeroLen)
         assertThat(parsedZero.bitResolutions).isEmpty()
     }
+
+    @Test
+    fun evaluateBitExact_directUsbHardwareAndDigitalModes() {
+        // Direct USB + HARDWARE_UAC2 is bit-exact on API 29..33 even without Android 14 mixer
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 29,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = false,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 96000,
+                streamSampleRateHz = 96000,
+                grantedMixerRateHz = 0,
+                streamEncoding = AudioFormat.ENCODING_INVALID,
+                grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 0,
+                directUsbActive = true,
+                directUsbVolumeMode = DirectUsbVolumeMode.HARDWARE_UAC2,
+                directUsbVolumePercent = 35,
+                directUsbMuted = false
+            )
+        ).isTrue()
+
+        // Direct USB + DIGITAL_32BIT is bit-exact at 100%, false at 50%, false when muted
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 31,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = false,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 44100,
+                streamSampleRateHz = 44100,
+                grantedMixerRateHz = 0,
+                streamEncoding = AudioFormat.ENCODING_INVALID,
+                grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 0,
+                directUsbActive = true,
+                directUsbVolumeMode = DirectUsbVolumeMode.DIGITAL_32BIT,
+                directUsbVolumePercent = 100,
+                directUsbMuted = false
+            )
+        ).isTrue()
+
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 31,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = false,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 44100,
+                streamSampleRateHz = 44100,
+                grantedMixerRateHz = 0,
+                streamEncoding = AudioFormat.ENCODING_INVALID,
+                grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 0,
+                directUsbActive = true,
+                directUsbVolumeMode = DirectUsbVolumeMode.DIGITAL_32BIT,
+                directUsbVolumePercent = 50,
+                directUsbMuted = false
+            )
+        ).isFalse()
+
+        assertThat(
+            AudioInspectionLogic.evaluateBitExact(
+                sdkInt = 31,
+                isUsbDac = true,
+                bitPerfectMode = true,
+                bitPerfectMixerGranted = false,
+                dspBypassed = true,
+                playerVolume = 1.0f,
+                sourceSampleRateHz = 44100,
+                streamSampleRateHz = 44100,
+                grantedMixerRateHz = 0,
+                streamEncoding = AudioFormat.ENCODING_INVALID,
+                grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+                streamChannelCount = 2,
+                grantedMixerChannelCount = 0,
+                directUsbActive = true,
+                directUsbVolumeMode = DirectUsbVolumeMode.HARDWARE_UAC2,
+                directUsbVolumePercent = 35,
+                directUsbMuted = true
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun formatResamplingSummary_directUsbWithAttenuatedDigitalVolume_reportsBypassedWhileNotBitExact() {
+        val isBitExact = AudioInspectionLogic.evaluateBitExact(
+            sdkInt = 34,
+            isUsbDac = true,
+            bitPerfectMode = true,
+            bitPerfectMixerGranted = false,
+            dspBypassed = true,
+            playerVolume = 1.0f,
+            sourceSampleRateHz = 96000,
+            streamSampleRateHz = 96000,
+            grantedMixerRateHz = 0,
+            streamEncoding = AudioFormat.ENCODING_INVALID,
+            grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+            streamChannelCount = 2,
+            grantedMixerChannelCount = 0,
+            directUsbActive = true,
+            directUsbVolumeMode = DirectUsbVolumeMode.DIGITAL_32BIT,
+            directUsbVolumePercent = 50,
+            directUsbMuted = false
+        )
+        assertThat(isBitExact).isFalse()
+
+        val summary = AudioInspectionLogic.formatResamplingSummary(
+            directUsbActive = true,
+            hasActiveTrack = true,
+            isBitExact = isBitExact,
+            streamSampleRateHz = 96000,
+            androidHardwareRateHz = 48000
+        )
+        assertThat(summary).isEqualTo("[VERIFIED] bypassed — direct usb uac 2.0 at 96000Hz")
+        assertThat(summary).doesNotContain("os mixer")
+        assertThat(summary).doesNotContain("resampled")
+    }
 }
