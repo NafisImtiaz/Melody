@@ -47,6 +47,9 @@ import com.melody.app.audio.ReplayGainMode
 import com.melody.app.audio.UsbDacManager
 import com.melody.app.audio.UsbInspectionTelemetry
 import com.melody.app.data.AppUpdateManager
+import com.melody.app.data.AppUpdatePolicy
+import com.melody.app.data.FetchReleaseResult
+import com.melody.app.data.GitHubRateLimitException
 import com.melody.app.data.LibraryRepository
 import com.melody.app.data.ReleaseInfo
 import com.melody.app.data.parser.EqTextSerializer
@@ -164,7 +167,21 @@ private val KEY_AUTO_SWITCH_DSP = booleanPreferencesKey("auto_switch_dsp_by_devi
 private val KEY_DEVICE_DSP_PROFILES = stringPreferencesKey("device_dsp_profiles_json")
 private val KEY_UPDATE_SNOOZE_UNTIL_MS = longPreferencesKey("update_snooze_until_ms")
 private val KEY_IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
-private const val UPDATE_SNOOZE_DURATION_MS = 24L * 60L * 60L * 1000L
+private val KEY_SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
+private val KEY_SKIPPED_UPDATE_CODE = intPreferencesKey("skipped_update_code")
+private val KEY_UPDATE_ETAG = stringPreferencesKey("update_etag")
+private val KEY_UPDATE_LAST_MODIFIED = stringPreferencesKey("update_last_modified")
+private val KEY_UPDATE_RATE_LIMIT_UNTIL_MS = longPreferencesKey("update_rate_limit_until_ms")
+private val KEY_UPDATE_LAST_SUCCESS_MS = longPreferencesKey("update_last_success_ms")
+private val KEY_CACHED_RELEASE_TAG = stringPreferencesKey("cached_release_tag")
+private val KEY_CACHED_RELEASE_VERSION_NAME = stringPreferencesKey("cached_release_version_name")
+private val KEY_CACHED_RELEASE_VERSION_CODE = intPreferencesKey("cached_release_version_code")
+private val KEY_CACHED_RELEASE_NAME = stringPreferencesKey("cached_release_name")
+private val KEY_CACHED_RELEASE_CHANGELOG = stringPreferencesKey("cached_release_changelog")
+private val KEY_CACHED_RELEASE_HTML_URL = stringPreferencesKey("cached_release_html_url")
+private val KEY_CACHED_RELEASE_APK_URL = stringPreferencesKey("cached_release_apk_url")
+private val KEY_CACHED_RELEASE_APK_NAME = stringPreferencesKey("cached_release_apk_name")
+private val KEY_CACHED_RELEASE_APK_SIZE = longPreferencesKey("cached_release_apk_size")
 
 data class AppUpdateUiState(
     val isChecking: Boolean = false,
@@ -371,6 +388,7 @@ class MelodyViewModel @Inject constructor(
     private var startupScanJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var sessionDismissedTag: String? = null
 
     private data class InitialPreloadResult(
         val prefs: androidx.datastore.preferences.core.Preferences,
@@ -2295,6 +2313,7 @@ class MelodyViewModel @Inject constructor(
             bitPerfectSupported = usbTel.bitPerfectSupported,
             bitPerfectSupportNote = usbTel.bitPerfectSupportNote,
             hasActiveTrack = hasTrack,
+            isPlaying = pb.isPlaying,
             sourceSampleRateHz = srcRate,
             sourceBitDepth = srcBits,
             sourceChannelCount = srcCh,
@@ -2464,8 +2483,153 @@ class MelodyViewModel @Inject constructor(
         checkForUpdatesAfterStartup()
     }
 
+    private data class UpdateCacheSnapshot(
+        val release: ReleaseInfo?,
+        val etag: String?,
+        val lastModified: String?,
+        val rateLimitedUntilMs: Long,
+        val skippedTag: String,
+        val skippedCode: Int
+    )
+
+    private suspend fun readUpdateCache(): UpdateCacheSnapshot = withContext(Dispatchers.IO) {
+        val p = context.playbackDataStore.data.first()
+        val tag = p[KEY_CACHED_RELEASE_TAG].orEmpty()
+        val release = if (tag.isBlank()) null else ReleaseInfo(
+            tagName = tag,
+            displayVersion = p[KEY_CACHED_RELEASE_VERSION_NAME].orEmpty().ifBlank { tag },
+            name = p[KEY_CACHED_RELEASE_NAME].orEmpty(),
+            changelog = p[KEY_CACHED_RELEASE_CHANGELOG].orEmpty(),
+            htmlUrl = p[KEY_CACHED_RELEASE_HTML_URL].orEmpty(),
+            apkDownloadUrl = p[KEY_CACHED_RELEASE_APK_URL]?.takeIf { it.isNotBlank() },
+            apkAssetName = p[KEY_CACHED_RELEASE_APK_NAME]?.takeIf { it.isNotBlank() },
+            apkSizeBytes = p[KEY_CACHED_RELEASE_APK_SIZE] ?: 0L,
+            versionCode = p[KEY_CACHED_RELEASE_VERSION_CODE] ?: 0
+        )
+        UpdateCacheSnapshot(
+            release = release,
+            etag = p[KEY_UPDATE_ETAG]?.takeIf { it.isNotBlank() },
+            lastModified = p[KEY_UPDATE_LAST_MODIFIED]?.takeIf { it.isNotBlank() },
+            rateLimitedUntilMs = p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] ?: 0L,
+            skippedTag = p[KEY_SKIPPED_UPDATE_TAG].orEmpty(),
+            skippedCode = p[KEY_SKIPPED_UPDATE_CODE] ?: 0
+        )
+    }
+
+    private suspend fun writeCachedRelease(release: ReleaseInfo?) {
+        withContext(Dispatchers.IO) {
+            context.playbackDataStore.edit { p ->
+                if (release == null) {
+                    p.remove(KEY_CACHED_RELEASE_TAG)
+                    p.remove(KEY_CACHED_RELEASE_VERSION_NAME)
+                    p.remove(KEY_CACHED_RELEASE_VERSION_CODE)
+                    p.remove(KEY_CACHED_RELEASE_NAME)
+                    p.remove(KEY_CACHED_RELEASE_CHANGELOG)
+                    p.remove(KEY_CACHED_RELEASE_HTML_URL)
+                    p.remove(KEY_CACHED_RELEASE_APK_URL)
+                    p.remove(KEY_CACHED_RELEASE_APK_NAME)
+                    p.remove(KEY_CACHED_RELEASE_APK_SIZE)
+                } else {
+                    p[KEY_CACHED_RELEASE_TAG] = release.tagName
+                    p[KEY_CACHED_RELEASE_VERSION_NAME] = release.displayVersion
+                    p[KEY_CACHED_RELEASE_VERSION_CODE] = release.versionCode
+                    p[KEY_CACHED_RELEASE_NAME] = release.name
+                    p[KEY_CACHED_RELEASE_CHANGELOG] = release.changelog
+                    p[KEY_CACHED_RELEASE_HTML_URL] = release.htmlUrl
+                    p[KEY_CACHED_RELEASE_APK_URL] = release.apkDownloadUrl.orEmpty()
+                    p[KEY_CACHED_RELEASE_APK_NAME] = release.apkAssetName.orEmpty()
+                    p[KEY_CACHED_RELEASE_APK_SIZE] = release.apkSizeBytes
+                }
+            }
+        }
+    }
+
+    private fun showUpdateOverlay(release: ReleaseInfo) {
+        val prev = _updateState.value
+        val preservedPath = prev.downloadedApkPath?.takeIf {
+            prev.release?.tagName == release.tagName && File(it).exists()
+        }
+        _updateState.value = prev.copy(
+            isChecking = false,
+            release = release,
+            showOverlay = true,
+            isDownloading = false,
+            downloadProgress = if (preservedPath != null) 1f else 0f,
+            downloadedBytes = 0L,
+            totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
+            downloadedApkPath = preservedPath,
+            aboutStatusMessage = null,
+            errorMessage = null
+        )
+    }
+
+    /** Persists the outcome of a network check. Returns the pending newer release (if any). */
+    private suspend fun applyFetchResult(
+        result: FetchReleaseResult,
+        cache: UpdateCacheSnapshot
+    ): ReleaseInfo? {
+        val now = System.currentTimeMillis()
+        return when (result) {
+            is FetchReleaseResult.Updated -> {
+                withContext(Dispatchers.IO) {
+                    context.playbackDataStore.edit { p ->
+                        result.etag?.let { p[KEY_UPDATE_ETAG] = it } ?: p.remove(KEY_UPDATE_ETAG)
+                        result.lastModified?.let { p[KEY_UPDATE_LAST_MODIFIED] = it } ?: p.remove(KEY_UPDATE_LAST_MODIFIED)
+                        p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = result.rateLimitedUntilEpochMs
+                        p[KEY_UPDATE_LAST_SUCCESS_MS] = now
+                    }
+                }
+                val newer = AppUpdatePolicy.isRemoteNewer(result.release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                writeCachedRelease(if (newer) result.release else null)
+                if (newer) result.release else null
+            }
+            is FetchReleaseResult.NotModified -> {
+                withContext(Dispatchers.IO) {
+                    context.playbackDataStore.edit { p ->
+                        result.etag?.let { p[KEY_UPDATE_ETAG] = it }
+                        result.lastModified?.let { p[KEY_UPDATE_LAST_MODIFIED] = it }
+                        p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = 0L
+                        p[KEY_UPDATE_LAST_SUCCESS_MS] = now
+                    }
+                }
+                cache.release?.takeIf {
+                    AppUpdatePolicy.isRemoteNewer(it, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                }
+            }
+            is FetchReleaseResult.Failure -> {
+                if (result.rateLimitedUntilEpochMs > 0L) {
+                    withContext(Dispatchers.IO) {
+                        context.playbackDataStore.edit { p ->
+                            p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = result.rateLimitedUntilEpochMs
+                        }
+                    }
+                }
+                cache.release?.takeIf {
+                    AppUpdatePolicy.isRemoteNewer(it, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                }
+            }
+        }
+    }
+
     private fun checkForUpdatesAfterStartup() {
         updateCheckJob = viewModelScope.launch {
+            // Evaluate cached release immediately (before any network wait).
+            var cache = readUpdateCache()
+            if (AppUpdatePolicy.shouldClearCachedRelease(cache.release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
+                writeCachedRelease(null)
+                cache = cache.copy(release = null)
+            }
+            fun promptIfNeeded(r: ReleaseInfo?) {
+                if (r != null && !_updateState.value.showOverlay && AppUpdatePolicy.shouldPrompt(
+                        r, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                        cache.skippedTag, cache.skippedCode, sessionDismissedTag
+                    )
+                ) {
+                    _updateState.value = _updateState.value.copy(release = r, showOverlay = true, errorMessage = null)
+                }
+            }
+            promptIfNeeded(cache.release)
+
             delay(600L)
             startupScanJob?.join()
             _isScanning.filter { !it }.first()
@@ -2474,31 +2638,14 @@ class MelodyViewModel @Inject constructor(
             }
             delay(800L)
 
-            if (_updateState.value.isChecking || _updateState.value.showOverlay) return@launch
-
-            val (snoozeUntilMs, ignoredTag) = withContext(Dispatchers.IO) {
-                val prefs = context.playbackDataStore.data.first()
-                (prefs[KEY_UPDATE_SNOOZE_UNTIL_MS] ?: 0L) to prefs[KEY_IGNORED_UPDATE_TAG].orEmpty()
-            }
-            if (System.currentTimeMillis() < snoozeUntilMs) return@launch
-
-            val result = appUpdateManager.fetchLatestRelease()
-            val release = result.getOrNull() ?: return@launch
-            if (
-                AppUpdateManager.isNewerVersion(release.tagName, BuildConfig.VERSION_NAME) &&
-                !release.displayVersion.equals(ignoredTag, ignoreCase = true) &&
-                !_updateState.value.showOverlay
-            ) {
-                val existingPath = _updateState.value.downloadedApkPath?.takeIf {
-                    _updateState.value.release?.tagName == release.tagName && File(it).exists()
-                }
-                _updateState.value = _updateState.value.copy(
-                    release = release,
-                    showOverlay = true,
-                    downloadedApkPath = existingPath,
-                    errorMessage = null
-                )
-            }
+            if (_updateState.value.isChecking) return@launch
+            val result = appUpdateManager.fetchLatestReleaseWithCache(
+                cachedETag = cache.etag,
+                cachedLastModified = cache.lastModified,
+                rateLimitedUntilEpochMs = cache.rateLimitedUntilMs,
+                skipApiIfRateLimited = true
+            )
+            promptIfNeeded(applyFetchResult(result, cache))
         }
     }
 
@@ -2506,51 +2653,46 @@ class MelodyViewModel @Inject constructor(
         hasAutoCheckedThisProcess.set(true)
         if (_updateState.value.isChecking) return
         updateCheckJob?.cancel()
+        sessionDismissedTag = null
         updateCheckJob = viewModelScope.launch {
             _updateState.value = _updateState.value.copy(
                 isChecking = true,
                 aboutStatusMessage = "checking for updates...",
                 errorMessage = null
             )
-            val result = appUpdateManager.fetchLatestRelease()
-            result.onSuccess { release ->
-                if (AppUpdateManager.isNewerVersion(release.tagName, BuildConfig.VERSION_NAME)) {
-                    val prev = _updateState.value
-                    val preservedPath = prev.downloadedApkPath?.takeIf {
-                        prev.release?.tagName == release.tagName && File(it).exists()
-                    }
-                    _updateState.value = prev.copy(
-                        isChecking = false,
-                        release = release,
-                        showOverlay = true,
-                        isDownloading = false,
-                        downloadProgress = if (preservedPath != null) 1f else 0f,
-                        downloadedBytes = 0L,
-                        totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
-                        downloadedApkPath = preservedPath,
-                        aboutStatusMessage = null,
-                        errorMessage = null
+            val cache = readUpdateCache()
+            val result = appUpdateManager.fetchLatestReleaseWithCache(
+                cachedETag = cache.etag,
+                cachedLastModified = cache.lastModified,
+                rateLimitedUntilEpochMs = cache.rateLimitedUntilMs,
+                skipApiIfRateLimited = false
+            )
+            val pending = applyFetchResult(result, cache)
+            if (pending != null) {
+                showUpdateOverlay(pending)
+            } else if (result is FetchReleaseResult.Failure) {
+                val err = result.error
+                val msg = if (err is GitHubRateLimitException || result.rateLimitedUntilEpochMs > 0L) {
+                    AppUpdateManager.formatRateLimitMessage(
+                        (err as? GitHubRateLimitException)?.resetAtEpochMs ?: result.rateLimitedUntilEpochMs
                     )
-                } else {
-                    _updateState.value = _updateState.value.copy(
-                        isChecking = false,
-                        aboutStatusMessage = "you're up to date (v${BuildConfig.VERSION_NAME})",
-                        errorMessage = null
-                    )
-                }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
+                } else formatUpdateError(err)
+                _updateState.value = _updateState.value.copy(isChecking = false, aboutStatusMessage = msg)
+            } else {
                 _updateState.value = _updateState.value.copy(
                     isChecking = false,
-                    aboutStatusMessage = formatUpdateError(err)
+                    aboutStatusMessage = "you're up to date (v${BuildConfig.VERSION_NAME})",
+                    errorMessage = null
                 )
             }
         }
     }
 
+    /** "later" / back / outside tap / dismissal: session-only, nothing persisted. */
     fun onCancelUpdate() {
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        sessionDismissedTag = _updateState.value.release?.tagName
         _updateState.value = _updateState.value.copy(
             showOverlay = false,
             isDownloading = false,
@@ -2559,18 +2701,14 @@ class MelodyViewModel @Inject constructor(
             totalBytes = 0L,
             errorMessage = null
         )
-        val snoozeUntil = System.currentTimeMillis() + UPDATE_SNOOZE_DURATION_MS
-        persistScope.launch {
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_UPDATE_SNOOZE_UNTIL_MS] = snoozeUntil
-            }
-        }
     }
 
+    /** Explicit "skip this version": persisted until a newer version is published. */
     fun onIgnoreUpdateVersion() {
         updateDownloadJob?.cancel()
         updateDownloadJob = null
-        val ignoredTag = _updateState.value.release?.displayVersion.orEmpty()
+        val release = _updateState.value.release
+        sessionDismissedTag = release?.tagName
         _updateState.value = _updateState.value.copy(
             showOverlay = false,
             isDownloading = false,
@@ -2579,10 +2717,11 @@ class MelodyViewModel @Inject constructor(
             totalBytes = 0L,
             errorMessage = null
         )
-        if (ignoredTag.isNotBlank()) {
+        if (release != null) {
             persistScope.launch {
                 context.playbackDataStore.edit { prefs ->
-                    prefs[KEY_IGNORED_UPDATE_TAG] = ignoredTag
+                    prefs[KEY_SKIPPED_UPDATE_TAG] = release.tagName
+                    prefs[KEY_SKIPPED_UPDATE_CODE] = release.versionCode
                 }
             }
         }
@@ -2642,6 +2781,7 @@ class MelodyViewModel @Inject constructor(
     private fun formatUpdateError(err: Throwable): String = when (err) {
         is UnknownHostException -> "unable to reach github — check your internet connection"
         is SocketTimeoutException -> "connection timed out — try again"
+        is GitHubRateLimitException -> AppUpdateManager.formatRateLimitMessage(err.resetAtEpochMs)
         else -> (err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "update failed — try again")
     }
 

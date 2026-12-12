@@ -1327,7 +1327,7 @@ private fun MetroUpdateWindowCard(
     val primaryLabel = when {
         updateState.isDownloading -> "DOWNLOADING..."
         readyFileExists -> "INSTALL"
-        else -> "DOWNLOAD"
+        else -> "UPDATE NOW"
     }
 
     Column(
@@ -1453,7 +1453,7 @@ private fun MetroUpdateWindowCard(
                             .padding(horizontal = 10.dp)
                     ) {
                         Text(
-                            text = "cancel",
+                            text = "later",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                             color = metroColors.onBackground,
                             maxLines = 1,
@@ -1470,7 +1470,7 @@ private fun MetroUpdateWindowCard(
                             .padding(horizontal = 10.dp)
                     ) {
                         Text(
-                            text = "ignore this version",
+                            text = "skip this version",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                             color = metroColors.onBackground,
                             maxLines = 1,

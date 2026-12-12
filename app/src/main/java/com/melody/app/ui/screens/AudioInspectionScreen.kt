@@ -4,6 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
@@ -33,13 +41,22 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -61,11 +78,15 @@ import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroToggleSwitch
 import com.melody.app.ui.metro.metroScreenBackground
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
-private val MetroGreen = Color(0xFF2ECC71)
-private val MetroAmber = Color(0xFFF39C12)
-private val MetroCrimson = Color(0xFFE74C3C)
+private data class SignalStage(
+    val label: String,
+    val value: String,
+    val isAccent: Boolean
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -195,65 +216,63 @@ fun AudioInspectionScreen(
             }
         }
 
-        // 5-Stage Signal Chain Strip
+        // 5-Stage Chromeless Vertical Metro Signal Rail
         item {
             val sourceStageVal = if (!state.hasActiveTrack || state.sourceSampleRateHz <= 0) {
-                "?"
+                "idle"
             } else if (state.sourceSampleRateHz >= 2_822_400) {
-                state.sourceCodecLabel.lowercase()
+                val label = state.sourceCodecLabel.takeIf { it != "[UNKNOWN]" && it.isNotBlank() }?.uppercase() ?: "DSD"
+                "$label · 1-bit"
             } else {
                 val rateK = formatRateShort(state.sourceSampleRateHz)
-                val bits = if (state.sourceBitDepth > 0) "${state.sourceBitDepth}b" else "?b"
-                "$rateK/$bits"
+                val bits = if (state.sourceBitDepth > 0) "${state.sourceBitDepth}-bit" else "?b"
+                "$rateK · $bits"
             }
-            val sourceBarColor = if (state.hasActiveTrack) colors.accent else colors.onBackgroundMuted.copy(alpha = 0.35f)
 
             val melodyStageVal = when {
                 !state.hasActiveTrack -> "idle"
-                state.requestedBitPerfect && state.isBitExact -> "bypass"
+                state.requestedBitPerfect && state.isBitExact && state.streamEncodingLabel != "[UNKNOWN]" ->
+                    "uac2 ${state.streamEncodingLabel}"
+                state.requestedBitPerfect && state.isBitExact -> "uac2 bypass"
+                state.streamEncodingLabel != "[UNKNOWN]" && !state.requestedBitPerfect ->
+                    "${state.streamEncodingLabel} dsp"
                 state.streamEncodingLabel != "[UNKNOWN]" -> state.streamEncodingLabel
-                else -> "float32"
-            }
-            val melodyBarColor = when {
-                !state.hasActiveTrack -> colors.onBackgroundMuted.copy(alpha = 0.35f)
-                melodyStageVal == "bypass" -> MetroGreen
-                else -> MetroAmber
+                else -> "float32 dsp"
             }
 
-            val outputStageVal = if (state.hasActiveTrack && state.streamSampleRateHz > 0) "AudioTrack" else "idle"
-            val outputBarColor = if (state.hasActiveTrack && state.streamSampleRateHz > 0) {
-                MetroGreen
-            } else {
-                colors.onBackgroundMuted.copy(alpha = 0.35f)
+            val outputStageVal = when {
+                !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> "idle"
+                state.isBitExact -> "direct usb"
+                else -> "audio track"
             }
 
             val androidStageVal = when {
                 !state.hasActiveTrack || state.streamSampleRateHz <= 0 -> "idle"
                 state.isBitExact -> "bit-exact"
-                else -> "resamples"
-            }
-            val androidBarColor = when (androidStageVal) {
-                "bit-exact" -> MetroGreen
-                "resamples" -> MetroCrimson
-                else -> colors.onBackgroundMuted.copy(alpha = 0.35f)
+                state.androidHardwareRateHz > 0 -> "${formatRateShort(state.androidHardwareRateHz)} mix"
+                else -> "48k mix"
             }
 
-            val deviceBarColor = when {
-                state.isUsbDac -> MetroGreen
-                state.deviceTypeLabel == "wired" || state.deviceTypeLabel == "bt" -> colors.accent
-                else -> colors.onBackgroundMuted.copy(alpha = 0.35f)
+            val deviceStageVal = if (state.isUsbDac) {
+                "${state.deviceName} · usb dac"
+            } else {
+                state.deviceTypeLabel
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                SignalStageTile("SOURCE", sourceStageVal, sourceBarColor, Modifier.weight(1f))
-                SignalStageTile("MELODY", melodyStageVal, melodyBarColor, Modifier.weight(1f))
-                SignalStageTile("OUTPUT", outputStageVal, outputBarColor, Modifier.weight(1f))
-                SignalStageTile("ANDROID", androidStageVal, androidBarColor, Modifier.weight(1f))
-                SignalStageTile("DEVICE", state.deviceTypeLabel, deviceBarColor, Modifier.weight(1f))
-            }
+            val stages = listOf(
+                SignalStage("SOURCE", sourceStageVal, isAccent = false),
+                SignalStage("MELODY", melodyStageVal, isAccent = false),
+                SignalStage("OUTPUT", outputStageVal, isAccent = state.isBitExact && state.hasActiveTrack),
+                SignalStage("ANDROID", androidStageVal, isAccent = state.isBitExact && state.hasActiveTrack),
+                SignalStage("DEVICE", deviceStageVal, isAccent = false)
+            )
+
+            VerticalSignalFlowRail(
+                stages = stages,
+                isPlaying = state.isPlaying,
+                accentColor = colors.accent,
+                baseColor = colors.onBackground
+            )
         }
 
         // 1. CONNECTION
@@ -500,46 +519,215 @@ fun AudioInspectionScreen(
 }
 
 @Composable
-private fun SignalStageTile(
-    label: String,
-    value: String,
-    barColor: Color,
+private fun VerticalSignalFlowRail(
+    stages: List<SignalStage>,
+    isPlaying: Boolean,
+    accentColor: Color,
+    baseColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalMetroColors.current
-    Column(
-        modifier = modifier
-            .border(1.dp, colors.onBackgroundMuted.copy(alpha = 0.3f), RectangleShape)
-            .background(colors.surfaceElevated)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
-                color = colors.onBackgroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .background(barColor)
+    val progress: Float = if (isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "signal_flow")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "signal_flow_progress"
         )
+        animated
+    } else {
+        -1f
+    }
+
+    val lastIdx = (stages.size - 1).coerceAtLeast(1)
+    val nodeY = remember(stages.size) { mutableStateListOf(*Array(stages.size) { -1f }) }
+
+    val cascadeEnd = 0.78f
+    val holdEnd = 0.88f
+    val isAnimating = isPlaying && progress >= 0f
+    val headIndex: Float = if (isAnimating) {
+        (progress / cascadeEnd).coerceIn(0f, 1f) * lastIdx.toFloat()
+    } else {
+        -1f
+    }
+    val trailFade: Float = when {
+        !isAnimating -> 0f
+        progress <= holdEnd -> 1f
+        else -> (1f - (progress - holdEnd) / (1f - holdEnd)).coerceIn(0f, 1f)
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        // Left rail Canvas aligned pixel-accurately to each measured row center Y
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val allMeasured = nodeY.all { it >= 0f }
+            if (!allMeasured || stages.isEmpty()) return@Canvas
+
+            val centerX = 12.dp.toPx()
+            val circleRadius = 4.dp.toPx()
+            val chevronHalfW = 4.dp.toPx()
+            val chevronHalfH = 3.dp.toPx()
+            val gap = 5.dp.toPx()
+            val strokeWidth = 1.5.dp.toPx()
+            val inactiveLineColor = baseColor.copy(alpha = if (isAnimating) 0.22f else 0.28f)
+
+            // 1. Vertical connector lines between adjacent stages with 5.dp gap above/below nodes
+            for (i in 0 until stages.lastIndex) {
+                val yStart = nodeY[i] + gap
+                val yEnd = nodeY[i + 1] - gap
+                if (yEnd <= yStart) continue
+
+                drawLine(
+                    color = inactiveLineColor,
+                    start = Offset(centerX, yStart),
+                    end = Offset(centerX, yEnd),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Butt
+                )
+
+                if (isAnimating && headIndex > i.toFloat()) {
+                    val segFrac = (headIndex - i.toFloat()).coerceIn(0f, 1f)
+                    val activeEndY = yStart + (yEnd - yStart) * segFrac
+                    drawLine(
+                        color = accentColor.copy(alpha = 0.95f * trailFade),
+                        start = Offset(centerX, yStart),
+                        end = Offset(centerX, activeEndY),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Butt
+                    )
+                }
+            }
+
+            // 2. Stage nodes: circles on SOURCE (0) & DEVICE (last), sharp downward chevrons in between
+            val chevronPath = Path()
+            for (i in stages.indices) {
+                val cy = nodeY[i]
+                val stage = stages[i]
+                val nodeColor = if (isAnimating) {
+                    val baseNodeColor = if (stage.isAccent) accentColor else baseColor.copy(alpha = 0.22f)
+                    if (i.toFloat() <= headIndex) {
+                        lerp(baseNodeColor, accentColor.copy(alpha = 0.95f), trailFade)
+                    } else {
+                        baseNodeColor
+                    }
+                } else {
+                    if (stage.isAccent) accentColor else baseColor.copy(alpha = 0.28f)
+                }
+
+                if (i == 0 || i == stages.lastIndex) {
+                    drawCircle(
+                        color = nodeColor,
+                        radius = circleRadius,
+                        center = Offset(centerX, cy)
+                    )
+                } else {
+                    chevronPath.reset()
+                    chevronPath.moveTo(centerX - chevronHalfW, cy - chevronHalfH)
+                    chevronPath.lineTo(centerX + chevronHalfW, cy - chevronHalfH)
+                    chevronPath.lineTo(centerX, cy + chevronHalfH)
+                    chevronPath.close()
+                    drawPath(path = chevronPath, color = nodeColor)
+                }
+            }
+
+            // 3. Traveling glowing signal pulse (Phase A: 0.00..0.78)
+            if (isAnimating && progress <= cascadeEnd) {
+                val i0 = floor(headIndex).toInt().coerceIn(0, stages.lastIndex)
+                val i1 = (i0 + 1).coerceIn(0, stages.lastIndex)
+                val frac = (headIndex - i0.toFloat()).coerceIn(0f, 1f)
+                val yHead = nodeY[i0] + (nodeY[i1] - nodeY[i0]) * frac
+                val glowRadius = 6.5.dp.toPx() // 13.dp diameter soft radial glow
+                val coreRadius = 3.dp.toPx()   // 6.dp diameter crisp core
+
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accentColor.copy(alpha = 0.28f), Color.Transparent),
+                        center = Offset(centerX, yHead),
+                        radius = glowRadius
+                    ),
+                    radius = glowRadius,
+                    center = Offset(centerX, yHead)
+                )
+                drawCircle(
+                    color = accentColor,
+                    radius = coreRadius,
+                    center = Offset(centerX, yHead)
+                )
+            }
+
+            // 4. Subtle pulse ring at DEVICE during hold (Phase B: 0.78..0.88)
+            if (isAnimating && progress > cascadeEnd && progress <= holdEnd) {
+                val holdFrac = ((progress - cascadeEnd) / (holdEnd - cascadeEnd)).coerceIn(0f, 1f)
+                val ringRadius = circleRadius + (7.dp.toPx() * holdFrac)
+                val ringAlpha = (1f - holdFrac) * 0.65f
+                drawCircle(
+                    color = accentColor.copy(alpha = ringAlpha),
+                    radius = ringRadius,
+                    center = Offset(centerX, nodeY[stages.lastIndex]),
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
+            }
+        }
+
+        // Right text rows + 24.dp left rail spacer
+        Column(
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            stages.forEachIndexed { index, stage ->
+                val highlightFraction = if (isAnimating) {
+                    val dist = abs(headIndex - index.toFloat())
+                    (1f - dist / 0.45f).coerceIn(0f, 1f) * trailFade
+                } else {
+                    0f
+                }
+                val labelColor = lerp(
+                    baseColor.copy(alpha = 0.55f),
+                    accentColor,
+                    highlightFraction
+                )
+                val valueColor = if (stage.isAccent) accentColor else baseColor
+
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            val centerY = coords.positionInParent().y + coords.size.height / 2f
+                            if (index < nodeY.size && nodeY[index] != centerY) {
+                                nodeY[index] = centerY
+                            }
+                        }
+                ) {
+                    Spacer(Modifier.width(24.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stage.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp,
+                            color = labelColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stage.value,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = valueColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
