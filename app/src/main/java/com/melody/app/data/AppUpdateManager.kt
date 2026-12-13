@@ -5,17 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import com.melody.app.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -26,8 +21,6 @@ import java.net.URLDecoder
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
-
-private val Context.updateDataStore by preferencesDataStore(name = "app_update_prefs")
 
 data class ReleaseInfo(
     val tagName: String,
@@ -47,261 +40,159 @@ data class DownloadProgress(
     val totalBytes: Long
 )
 
-data class CachedUpdateState(
-    val etag: String = "",
-    val cachedRelease: ReleaseInfo? = null,
-    val rateLimitedUntilEpochMs: Long = 0L,
-    val skippedVersionTag: String = "",
-    val lastSuccessfulCheckMs: Long = 0L
-)
-
-interface UpdateCacheStore {
-    suspend fun read(): CachedUpdateState
-    suspend fun update(transform: (CachedUpdateState) -> CachedUpdateState)
-}
-
 data class UpdateHttpResponse(
     val statusCode: Int,
-    val statusMessage: String = "",
-    val headers: Map<String, String> = emptyMap(),
-    val body: String = ""
+    val body: String,
+    val headers: Map<String, String>
 ) {
     fun header(name: String): String? =
         headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 }
 
-interface UpdateHttpTransport {
-    suspend fun execute(
-        method: String,
+fun interface UpdateHttpClient {
+    fun execute(
         url: String,
-        headers: Map<String, String> = emptyMap(),
-        followRedirects: Boolean = true
+        method: String,
+        headers: Map<String, String>,
+        followRedirects: Boolean
     ): UpdateHttpResponse
 }
 
-class RateLimitException(
-    message: String,
-    val rateLimitedUntilEpochMs: Long
+class GitHubRateLimitException(
+    val resetAtEpochMs: Long,
+    message: String
 ) : IllegalStateException(message)
 
-@Singleton
-class AppUpdateManager internal constructor(
-    private val context: Context?,
-    private val cacheStore: UpdateCacheStore,
-    private val transport: UpdateHttpTransport,
-    private val githubRepo: String,
-    private val currentVersionName: String,
-    private val primaryAbi: String?,
-    private val clockMs: () -> Long
-) {
+sealed class FetchReleaseResult {
+    data class Updated(
+        val release: ReleaseInfo,
+        val etag: String? = null,
+        val lastModified: String? = null,
+        val rateLimitedUntilEpochMs: Long = 0L
+    ) : FetchReleaseResult()
 
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
-        context = context,
-        cacheStore = DataStoreUpdateCacheStore(context),
-        transport = UrlConnectionUpdateTransport(),
-        githubRepo = BuildConfig.GITHUB_REPO,
-        currentVersionName = BuildConfig.VERSION_NAME,
-        primaryAbi = defaultPrimaryAbi(),
-        clockMs = { System.currentTimeMillis() }
-    )
+    data class NotModified(
+        val etag: String? = null,
+        val lastModified: String? = null
+    ) : FetchReleaseResult()
 
-    suspend fun getCachedState(): CachedUpdateState = cacheStore.read()
+    data class Failure(
+        val error: Throwable,
+        val rateLimitedUntilEpochMs: Long = 0L
+    ) : FetchReleaseResult()
+}
 
-    suspend fun getCachedPendingUpdate(dismissedForSession: Boolean): ReleaseInfo? {
-        if (dismissedForSession) return null
-        val state = cacheStore.read()
-        val cached = state.cachedRelease ?: return null
-        if (!isNewerVersion(cached.tagName, currentVersionName)) return null
-        if (isVersionSkipped(cached, state.skippedVersionTag)) return null
-        return cached
+/**
+ * Pure-Kotlin policy helpers for update comparison, skip persistence, and cache cleanup.
+ */
+object AppUpdatePolicy {
+
+    fun isRemoteNewer(
+        release: ReleaseInfo,
+        installedVersionName: String,
+        installedVersionCode: Int
+    ): Boolean {
+        if (release.versionCode > 0 && installedVersionCode > 0 && release.versionCode > installedVersionCode) {
+            return true
+        }
+        return AppUpdateManager.isNewerVersion(release.tagName, installedVersionName)
     }
 
-    suspend fun skipVersion(release: ReleaseInfo) {
-        val tagToSkip = release.displayVersion.ifBlank { normalizeVersionTag(release.tagName) }
-        if (tagToSkip.isBlank()) return
-        cacheStore.update { it.copy(skippedVersionTag = tagToSkip) }
+    fun shouldClearCachedRelease(
+        cached: ReleaseInfo?,
+        installedVersionName: String,
+        installedVersionCode: Int
+    ): Boolean {
+        if (cached == null) return false
+        return !isRemoteNewer(cached, installedVersionName, installedVersionCode)
     }
 
-    suspend fun isVersionSkipped(release: ReleaseInfo): Boolean {
-        val skipped = cacheStore.read().skippedVersionTag
-        return isVersionSkipped(release, skipped)
-    }
-
-    suspend fun fetchLatestRelease(bypassRateLimitBackoff: Boolean = false): Result<ReleaseInfo> =
-        withContext(Dispatchers.IO) {
-            try {
-                val state = cacheStore.read()
-                val nowMs = clockMs()
-
-                if (!bypassRateLimitBackoff && nowMs < state.rateLimitedUntilEpochMs) {
-                    val fallback = fetchViaGithubWebFallback(state, nowMs)
-                    if (fallback.isSuccess) return@withContext fallback
-                    val msg = formatRateLimitMessage(state.rateLimitedUntilEpochMs, nowMs, 403, "")
-                    return@withContext Result.failure(RateLimitException(msg, state.rateLimitedUntilEpochMs))
-                }
-
-                val endpoint = "https://api.github.com/repos/$githubRepo/releases/latest"
-                val reqHeaders = buildMap {
-                    put("Accept", "application/vnd.github+json")
-                    put("User-Agent", "Melody-Android/$currentVersionName")
-                    put("X-GitHub-Api-Version", "2022-11-28")
-                    if (state.etag.isNotBlank()) {
-                        put("If-None-Match", state.etag)
-                    }
-                }
-
-                val response = transport.execute(
-                    method = "GET",
-                    url = endpoint,
-                    headers = reqHeaders,
-                    followRedirects = true
-                )
-
-                if (response.statusCode == HTTP_NOT_MODIFIED) {
-                    val cached = state.cachedRelease
-                    if (cached != null) {
-                        cacheStore.update {
-                            it.copy(
-                                lastSuccessfulCheckMs = nowMs,
-                                rateLimitedUntilEpochMs = 0L
-                            )
-                        }
-                        return@withContext Result.success(cached)
-                    }
-                    val fallback = fetchViaGithubWebFallback(state, nowMs)
-                    if (fallback.isSuccess) return@withContext fallback
-                    return@withContext Result.failure(IllegalStateException("cached release unavailable"))
-                }
-
-                if (response.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
-                    return@withContext Result.failure(IllegalStateException("no releases published yet"))
-                }
-
-                val remaining = response.header("x-ratelimit-remaining")?.trim()
-                val isRateLimited = response.statusCode == HttpURLConnection.HTTP_FORBIDDEN ||
-                    response.statusCode == HTTP_TOO_MANY_REQUESTS ||
-                    (remaining == "0" && response.statusCode !in 200..299)
-
-                if (isRateLimited) {
-                    val untilMs = computeRateLimitResetMs(response, nowMs)
-                    cacheStore.update { it.copy(rateLimitedUntilEpochMs = untilMs) }
-                    val fallback = fetchViaGithubWebFallback(state, nowMs)
-                    if (fallback.isSuccess) return@withContext fallback
-                    val msg = formatRateLimitMessage(
-                        untilMs = untilMs,
-                        nowMs = nowMs,
-                        statusCode = response.statusCode,
-                        statusMessage = response.statusMessage
-                    )
-                    return@withContext Result.failure(RateLimitException(msg, untilMs))
-                }
-
-                if (response.statusCode !in 200..299) {
-                    val reason = response.statusMessage.trim().lowercase()
-                    val detail = if (reason.isNotBlank()) "$reason (http ${response.statusCode})" else "http ${response.statusCode}"
-                    return@withContext Result.failure(IllegalStateException("update check failed ($detail)"))
-                }
-
-                val release = parseReleaseJson(response.body, primaryAbi)
-                    ?: return@withContext Result.failure(IllegalStateException("invalid release metadata"))
-                val etag = response.header("ETag").orEmpty().trim()
-                cacheStore.update {
-                    it.copy(
-                        etag = etag,
-                        cachedRelease = release,
-                        lastSuccessfulCheckMs = nowMs,
-                        rateLimitedUntilEpochMs = 0L
-                    )
-                }
-                Result.success(release)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Result.failure(t)
+    fun isVersionSkipped(
+        release: ReleaseInfo,
+        skippedTag: String,
+        skippedCode: Int
+    ): Boolean {
+        if (skippedTag.isNotBlank()) {
+            val normSkipped = AppUpdateManager.normalizeVersionTag(skippedTag)
+            if (release.tagName.equals(skippedTag, ignoreCase = true) ||
+                release.displayVersion.equals(normSkipped, ignoreCase = true)
+            ) {
+                return true
             }
         }
+        if (skippedCode > 0 && release.versionCode > 0 && release.versionCode <= skippedCode) {
+            return true
+        }
+        return false
+    }
 
-    private suspend fun fetchViaGithubWebFallback(
-        state: CachedUpdateState,
-        nowMs: Long
-    ): Result<ReleaseInfo> {
-        val latestUrl = "https://github.com/$githubRepo/releases/latest"
-        val webHeaders = mapOf(
-            "User-Agent" to "Melody-Android/$currentVersionName",
-            "Accept" to "text/html,application/xhtml+xml"
+    fun shouldPrompt(
+        release: ReleaseInfo?,
+        installedVersionName: String,
+        installedVersionCode: Int,
+        skippedTag: String,
+        skippedCode: Int,
+        sessionDismissedTag: String?
+    ): Boolean {
+        if (release == null) return false
+        if (!isRemoteNewer(release, installedVersionName, installedVersionCode)) return false
+        if (isVersionSkipped(release, skippedTag, skippedCode)) return false
+        if (!sessionDismissedTag.isNullOrBlank()) {
+            val normDismissed = AppUpdateManager.normalizeVersionTag(sessionDismissedTag)
+            if (release.tagName.equals(sessionDismissedTag, ignoreCase = true) ||
+                release.displayVersion.equals(normDismissed, ignoreCase = true)
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+@Singleton
+class AppUpdateManager @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+
+    suspend fun fetchLatestRelease(): Result<ReleaseInfo> {
+        return when (val result = fetchLatestReleaseWithCache()) {
+            is FetchReleaseResult.Updated -> Result.success(result.release)
+            is FetchReleaseResult.NotModified -> Result.failure(IllegalStateException("not modified"))
+            is FetchReleaseResult.Failure -> Result.failure(result.error)
+        }
+    }
+
+    suspend fun fetchLatestReleaseWithCache(
+        cachedETag: String? = null,
+        cachedLastModified: String? = null,
+        rateLimitedUntilEpochMs: Long = 0L,
+        skipApiIfRateLimited: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ): FetchReleaseResult = withContext(Dispatchers.IO) {
+        val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull()?.lowercase()
+        fetchLatestReleaseCore(
+            repo = BuildConfig.GITHUB_REPO,
+            currentVersionName = BuildConfig.VERSION_NAME,
+            primaryAbi = primaryAbi,
+            cachedETag = cachedETag,
+            cachedLastModified = cachedLastModified,
+            rateLimitedUntilEpochMs = rateLimitedUntilEpochMs,
+            skipApiIfRateLimited = skipApiIfRateLimited,
+            nowMs = nowMs,
+            httpClient = DEFAULT_HTTP_CLIENT
         )
-        var redirectResponse = transport.execute(
-            method = "HEAD",
-            url = latestUrl,
-            headers = webHeaders,
-            followRedirects = false
-        )
-        if (redirectResponse.statusCode !in 300..399 || redirectResponse.header("Location").isNullOrBlank()) {
-            redirectResponse = transport.execute(
-                method = "GET",
-                url = latestUrl,
-                headers = webHeaders,
-                followRedirects = false
-            )
-        }
-
-        val location = redirectResponse.header("Location")?.trim().orEmpty()
-        val tagName = extractTagFromLocation(location)
-        if (tagName.isBlank()) {
-            return Result.failure(IllegalStateException("github web fallback failed (http ${redirectResponse.statusCode})"))
-        }
-
-        val releasePageUrl = "https://github.com/$githubRepo/releases/tag/$tagName"
-        val expandedAssetsUrl = "https://github.com/$githubRepo/releases/expanded_assets/$tagName"
-        val assetsResponse = runCatching {
-            transport.execute(
-                method = "GET",
-                url = expandedAssetsUrl,
-                headers = webHeaders,
-                followRedirects = true
-            )
-        }.getOrNull()
-
-        val chosenAsset = if (assetsResponse != null && assetsResponse.statusCode in 200..299) {
-            parseApkAssetFromExpandedAssetsHtml(assetsResponse.body, primaryAbi)
-        } else {
-            null
-        }
-
-        val existingSameTag = state.cachedRelease?.takeIf { it.tagName == tagName }
-        val release = ReleaseInfo(
-            tagName = tagName,
-            displayVersion = normalizeVersionTag(tagName),
-            name = existingSameTag?.name?.takeIf { it.isNotBlank() } ?: tagName,
-            changelog = existingSameTag?.changelog.orEmpty(),
-            htmlUrl = releasePageUrl,
-            apkDownloadUrl = chosenAsset?.downloadUrl ?: existingSameTag?.apkDownloadUrl,
-            apkAssetName = chosenAsset?.name ?: existingSameTag?.apkAssetName,
-            apkSizeBytes = chosenAsset?.sizeBytes ?: existingSameTag?.apkSizeBytes ?: 0L,
-            versionCode = existingSameTag?.versionCode ?: 0
-        )
-
-        cacheStore.update {
-            it.copy(
-                cachedRelease = release,
-                lastSuccessfulCheckMs = nowMs
-            )
-        }
-        return Result.success(release)
     }
 
     suspend fun downloadApk(
         release: ReleaseInfo,
         onProgress: (DownloadProgress) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        val appContext = context ?: return@withContext Result.failure(IllegalStateException("context unavailable"))
         val downloadUrl = release.apkDownloadUrl
         if (downloadUrl.isNullOrBlank()) {
             return@withContext Result.failure(IllegalStateException("no apk asset found in release"))
         }
 
-        val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         updatesDir.listFiles()?.forEach { file ->
             runCatching { file.deleteRecursively() }
         }
@@ -393,7 +284,7 @@ class AppUpdateManager internal constructor(
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = DOWNLOAD_READ_TIMEOUT_MS
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Melody-Android/$currentVersionName")
+                setRequestProperty("User-Agent", "Melody-Android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", "application/octet-stream")
             }
             val code = conn.responseCode
@@ -411,114 +302,326 @@ class AppUpdateManager internal constructor(
         throw IllegalStateException("too many redirects")
     }
 
-    internal data class ApkAsset(
+    private data class ApkAsset(
         val name: String,
         val downloadUrl: String,
         val sizeBytes: Long
     )
 
     companion object {
-        private fun defaultPrimaryAbi(): String? =
-            try {
-                Build.SUPPORTED_ABIS?.firstOrNull()?.lowercase()
-            } catch (_: Throwable) {
-                null
-            }
-
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 15_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
         private const val PROGRESS_EMIT_INTERVAL_MS = 60L
         private const val MAX_REDIRECTS = 5
-        private const val HTTP_NOT_MODIFIED = 304
-        private const val HTTP_TOO_MANY_REQUESTS = 429
         private const val DEFAULT_RATE_LIMIT_BACKOFF_MS = 15L * 60L * 1000L
 
         private val NUMBER_REGEX = Regex("\\d+")
-        private val HREF_REGEX = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         private val POST_RELEASE_PREFIXES = listOf("hotfix", "patch", "fix", "rev", "hf")
         private val PRERELEASE_ALPHA_REGEX = Regex("^(?:alpha|a)(?:$|[0-9._-].*)")
         private val PRERELEASE_BETA_REGEX = Regex("^(?:beta|b)(?:$|[0-9._-].*)")
         private val PRERELEASE_PREVIEW_REGEX = Regex("^(?:preview|pre)(?:$|[0-9._-].*)")
         private val PRERELEASE_DEV_REGEX = Regex("^(?:dev|snapshot)(?:$|[0-9._-].*)")
         private val PRERELEASE_RC_REGEX = Regex("^rc(?:$|[0-9._-].*)")
+        private val APK_HREF_REGEX = Regex("""href\s*=\s*["']([^"']*\.apk(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
 
-        internal fun isVersionSkipped(release: ReleaseInfo, skippedTag: String): Boolean {
-            if (skippedTag.isBlank()) return false
-            return release.displayVersion.equals(skippedTag, ignoreCase = true) ||
-                release.tagName.equals(skippedTag, ignoreCase = true) ||
-                normalizeVersionTag(release.tagName).equals(normalizeVersionTag(skippedTag), ignoreCase = true)
-        }
-
-        internal fun computeRateLimitResetMs(response: UpdateHttpResponse, nowMs: Long): Long {
-            val retryAfterSec = response.header("Retry-After")?.trim()?.toLongOrNull()
-            if (retryAfterSec != null && retryAfterSec > 0L) {
-                return nowMs + retryAfterSec * 1000L
-            }
-            val resetEpochSec = response.header("X-RateLimit-Reset")?.trim()?.toLongOrNull()
-            if (resetEpochSec != null && resetEpochSec > 0L) {
-                val resetMs = resetEpochSec * 1000L
-                if (resetMs > nowMs) return resetMs
-            }
-            return nowMs + DEFAULT_RATE_LIMIT_BACKOFF_MS
-        }
-
-        internal fun formatRateLimitMessage(
-            untilMs: Long,
-            nowMs: Long,
-            statusCode: Int = 403,
-            statusMessage: String = ""
-        ): String {
-            val remainingMs = (untilMs - nowMs).coerceAtLeast(0L)
-            if (remainingMs > 0L) {
-                val minutes = ceil(remainingMs / 60_000.0).toLong().coerceAtLeast(1L)
-                return "github rate limit reached — try again in $minutes min"
-            }
-            val reason = statusMessage.trim().lowercase()
-            return if (reason.isNotBlank()) {
-                "github rate limit reached ($reason)"
-            } else {
-                "github rate limit reached (http $statusCode)"
+        val DEFAULT_HTTP_CLIENT = UpdateHttpClient { url, method, headers, followRedirects ->
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    instanceFollowRedirects = followRedirects
+                    headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                val code = connection.responseCode
+                val responseHeaders = LinkedHashMap<String, String>()
+                connection.headerFields.forEach { (k, values) ->
+                    if (k != null && !values.isNullOrEmpty()) {
+                        responseHeaders[k] = values.first()
+                    }
+                }
+                val body = if (method == "HEAD" || code == HttpURLConnection.HTTP_NOT_MODIFIED || code in 300..399) {
+                    ""
+                } else {
+                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                    stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }
+                UpdateHttpResponse(statusCode = code, body = body, headers = responseHeaders)
+            } finally {
+                connection?.disconnect()
             }
         }
 
-        internal fun extractTagFromLocation(location: String): String {
-            if (location.isBlank()) return ""
-            val clean = location.substringBefore('?').substringBefore('#').trimEnd('/')
+        fun fetchLatestReleaseCore(
+            repo: String,
+            currentVersionName: String,
+            primaryAbi: String?,
+            cachedETag: String? = null,
+            cachedLastModified: String? = null,
+            rateLimitedUntilEpochMs: Long = 0L,
+            skipApiIfRateLimited: Boolean = true,
+            nowMs: Long = System.currentTimeMillis(),
+            httpClient: UpdateHttpClient
+        ): FetchReleaseResult {
+            val userAgent = "Melody-Android/$currentVersionName"
+
+            if (skipApiIfRateLimited && rateLimitedUntilEpochMs > nowMs) {
+                val fallback = fetchViaWebRedirect(
+                    repo = repo,
+                    userAgent = userAgent,
+                    primaryAbi = primaryAbi,
+                    httpClient = httpClient
+                )
+                return if (fallback != null) {
+                    FetchReleaseResult.Updated(
+                        release = fallback,
+                        etag = cachedETag,
+                        lastModified = cachedLastModified,
+                        rateLimitedUntilEpochMs = rateLimitedUntilEpochMs
+                    )
+                } else {
+                    FetchReleaseResult.Failure(
+                        error = GitHubRateLimitException(
+                            resetAtEpochMs = rateLimitedUntilEpochMs,
+                            message = formatRateLimitMessage(rateLimitedUntilEpochMs, nowMs)
+                        ),
+                        rateLimitedUntilEpochMs = rateLimitedUntilEpochMs
+                    )
+                }
+            }
+
+            return try {
+                val apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+                val requestHeaders = LinkedHashMap<String, String>().apply {
+                    put("Accept", "application/vnd.github+json")
+                    put("User-Agent", userAgent)
+                    put("X-GitHub-Api-Version", "2022-11-28")
+                    if (!cachedETag.isNullOrBlank()) {
+                        put("If-None-Match", cachedETag)
+                    }
+                    if (!cachedLastModified.isNullOrBlank()) {
+                        put("If-Modified-Since", cachedLastModified)
+                    }
+                }
+
+                val response = httpClient.execute(
+                    url = apiUrl,
+                    method = "GET",
+                    headers = requestHeaders,
+                    followRedirects = true
+                )
+
+                val responseEtag = response.header("ETag")?.takeIf { it.isNotBlank() } ?: cachedETag
+                val responseLastMod = response.header("Last-Modified")?.takeIf { it.isNotBlank() } ?: cachedLastModified
+
+                if (response.statusCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    return FetchReleaseResult.NotModified(
+                        etag = responseEtag,
+                        lastModified = responseLastMod
+                    )
+                }
+
+                val remainingHeader = response.header("x-ratelimit-remaining")?.trim()
+                val isRateLimited = response.statusCode == HttpURLConnection.HTTP_FORBIDDEN ||
+                    response.statusCode == 429 ||
+                    (remainingHeader == "0" && response.statusCode !in 200..299)
+
+                if (isRateLimited) {
+                    val resetMs = parseRateLimitResetMs(response, nowMs)
+                    val fallback = fetchViaWebRedirect(
+                        repo = repo,
+                        userAgent = userAgent,
+                        primaryAbi = primaryAbi,
+                        httpClient = httpClient
+                    )
+                    return if (fallback != null) {
+                        FetchReleaseResult.Updated(
+                            release = fallback,
+                            etag = cachedETag,
+                            lastModified = cachedLastModified,
+                            rateLimitedUntilEpochMs = resetMs
+                        )
+                    } else {
+                        FetchReleaseResult.Failure(
+                            error = GitHubRateLimitException(
+                                resetAtEpochMs = resetMs,
+                                message = formatRateLimitMessage(resetMs, nowMs)
+                            ),
+                            rateLimitedUntilEpochMs = resetMs
+                        )
+                    }
+                }
+
+                if (response.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                    return FetchReleaseResult.Failure(IllegalStateException("no releases published yet"))
+                }
+                if (response.statusCode !in 200..299) {
+                    return FetchReleaseResult.Failure(IllegalStateException("update check failed (http ${response.statusCode})"))
+                }
+
+                val release = parseApiReleaseJson(response.body, primaryAbi)
+                    ?: return FetchReleaseResult.Failure(IllegalStateException("invalid release metadata"))
+
+                FetchReleaseResult.Updated(
+                    release = release,
+                    etag = responseEtag,
+                    lastModified = responseLastMod,
+                    rateLimitedUntilEpochMs = 0L
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                FetchReleaseResult.Failure(t)
+            }
+        }
+
+        private fun fetchViaWebRedirect(
+            repo: String,
+            userAgent: String,
+            primaryAbi: String?,
+            httpClient: UpdateHttpClient
+        ): ReleaseInfo? {
+            return runCatching {
+                val latestUrl = "https://github.com/$repo/releases/latest"
+                val headers = mapOf(
+                    "User-Agent" to userAgent,
+                    "Accept" to "text/html"
+                )
+                var redirectResp = httpClient.execute(
+                    url = latestUrl,
+                    method = "HEAD",
+                    headers = headers,
+                    followRedirects = false
+                )
+                if (redirectResp.statusCode !in 300..399) {
+                    redirectResp = httpClient.execute(
+                        url = latestUrl,
+                        method = "GET",
+                        headers = headers,
+                        followRedirects = false
+                    )
+                }
+                if (redirectResp.statusCode !in 300..399) return null
+                val location = redirectResp.header("Location") ?: return null
+                val tag = extractTagFromLocation(location) ?: return null
+                val htmlUrl = "https://github.com/$repo/releases/tag/$tag"
+
+                val expandedUrl = "https://github.com/$repo/releases/expanded_assets/$tag"
+                val assetsResp = runCatching {
+                    httpClient.execute(
+                        url = expandedUrl,
+                        method = "GET",
+                        headers = headers,
+                        followRedirects = true
+                    )
+                }.getOrNull()
+
+                val chosenAsset = if (assetsResp != null && assetsResp.statusCode in 200..299) {
+                    selectBestApkFromExpandedAssetsHtml(assetsResp.body, primaryAbi)
+                } else {
+                    null
+                }
+
+                ReleaseInfo(
+                    tagName = tag,
+                    displayVersion = normalizeVersionTag(tag),
+                    name = tag,
+                    changelog = "",
+                    htmlUrl = htmlUrl,
+                    apkDownloadUrl = chosenAsset?.downloadUrl,
+                    apkAssetName = chosenAsset?.name,
+                    apkSizeBytes = 0L
+                )
+            }.getOrNull()
+        }
+
+        fun extractTagFromLocation(location: String): String? {
             val marker = "/releases/tag/"
-            val idx = clean.indexOf(marker)
-            if (idx < 0) return ""
-            val rawTag = clean.substring(idx + marker.length)
-            return runCatching { URLDecoder.decode(rawTag, "UTF-8") }.getOrDefault(rawTag).trim()
+            val idx = location.indexOf(marker, ignoreCase = true)
+            if (idx < 0) return null
+            val rawTag = location.substring(idx + marker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim('/')
+                .trim()
+            if (rawTag.isBlank()) return null
+            return runCatching { URLDecoder.decode(rawTag, "UTF-8") }.getOrDefault(rawTag)
         }
 
-        internal fun parseReleaseJson(bodyText: String, primaryAbi: String?): ReleaseInfo? {
-            if (bodyText.isBlank()) return null
+        private fun selectBestApkFromExpandedAssetsHtml(html: String, primaryAbi: String?): ApkAsset? {
+            var abiAsset: ApkAsset? = null
+            var universalAsset: ApkAsset? = null
+            var fallbackAsset: ApkAsset? = null
+
+            for (match in APK_HREF_REGEX.findAll(html)) {
+                val rawHref = match.groupValues[1].trim()
+                if (rawHref.isBlank()) continue
+                val absoluteUrl = if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
+                    rawHref
+                } else {
+                    "https://github.com${if (rawHref.startsWith("/")) rawHref else "/$rawHref"}"
+                }
+                val assetName = absoluteUrl.substringBefore('?').substringAfterLast('/')
+                if (!assetName.endsWith(".apk", ignoreCase = true)) continue
+
+                val candidate = ApkAsset(assetName, absoluteUrl, 0L)
+                val lowerName = assetName.lowercase()
+                if (fallbackAsset == null) fallbackAsset = candidate
+                if (primaryAbi != null && lowerName.contains(primaryAbi) && abiAsset == null) {
+                    abiAsset = candidate
+                }
+                if ((lowerName.contains("universal") || lowerName.contains("release")) && universalAsset == null) {
+                    universalAsset = candidate
+                }
+            }
+
+            return abiAsset ?: universalAsset ?: fallbackAsset
+        }
+
+        private fun parseApiReleaseJson(bodyText: String, primaryAbi: String?): ReleaseInfo? {
             val json = JSONObject(bodyText)
             val tagName = json.optString("tag_name").trim()
             if (tagName.isBlank()) return null
-
             val releaseName = json.optString("name").trim().ifBlank { tagName }
             val releaseBody = json.optString("body").orEmpty()
             val htmlUrl = json.optString("html_url").trim()
             val assets = json.optJSONArray("assets")
 
-            val candidates = buildList {
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val assetObj = assets.optJSONObject(i) ?: continue
-                        val assetName = assetObj.optString("name").trim()
-                        val downloadUrl = assetObj.optString("browser_download_url").trim()
-                        if (!assetName.endsWith(".apk", ignoreCase = true) || downloadUrl.isBlank()) continue
-                        val sizeBytes = assetObj.optLong("size", 0L).coerceAtLeast(0L)
-                        add(ApkAsset(assetName, downloadUrl, sizeBytes))
+            var abiAsset: ApkAsset? = null
+            var universalAsset: ApkAsset? = null
+            var fallbackAsset: ApkAsset? = null
+
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val assetObj = assets.optJSONObject(i) ?: continue
+                    val assetName = assetObj.optString("name").trim()
+                    val downloadUrl = assetObj.optString("browser_download_url").trim()
+                    if (!assetName.endsWith(".apk", ignoreCase = true) || downloadUrl.isBlank()) continue
+
+                    val sizeBytes = assetObj.optLong("size", 0L).coerceAtLeast(0L)
+                    val candidate = ApkAsset(assetName, downloadUrl, sizeBytes)
+                    val lowerName = assetName.lowercase()
+
+                    if (fallbackAsset == null) {
+                        fallbackAsset = candidate
+                    }
+                    if (primaryAbi != null && lowerName.contains(primaryAbi) && abiAsset == null) {
+                        abiAsset = candidate
+                    }
+                    if ((lowerName.contains("universal") || lowerName.contains("release")) && universalAsset == null) {
+                        universalAsset = candidate
                     }
                 }
             }
-            val chosenAsset = selectBestApkAsset(candidates, primaryAbi)
+
+            val chosenAsset = abiAsset ?: universalAsset ?: fallbackAsset
+            val displayVersion = normalizeVersionTag(tagName)
+
             return ReleaseInfo(
                 tagName = tagName,
-                displayVersion = normalizeVersionTag(tagName),
+                displayVersion = displayVersion,
                 name = releaseName,
                 changelog = releaseBody,
                 htmlUrl = htmlUrl,
@@ -528,39 +631,23 @@ class AppUpdateManager internal constructor(
             )
         }
 
-        internal fun parseApkAssetFromExpandedAssetsHtml(html: String, primaryAbi: String?): ApkAsset? {
-            if (html.isBlank()) return null
-            val candidates = HREF_REGEX.findAll(html).mapNotNull { match ->
-                val rawHref = match.groupValues[1].trim()
-                val cleanPath = rawHref.substringBefore('?').substringBefore('#')
-                if (!cleanPath.endsWith(".apk", ignoreCase = true)) return@mapNotNull null
-                val fullUrl = when {
-                    rawHref.startsWith("http://", ignoreCase = true) ||
-                        rawHref.startsWith("https://", ignoreCase = true) -> rawHref
-                    rawHref.startsWith("/") -> "https://github.com$rawHref"
-                    else -> "https://github.com/$rawHref"
-                }
-                val fileName = cleanPath.substringAfterLast('/')
-                ApkAsset(name = fileName, downloadUrl = fullUrl, sizeBytes = 0L)
-            }.toList()
-            return selectBestApkAsset(candidates, primaryAbi)
+        private fun parseRateLimitResetMs(response: UpdateHttpResponse, nowMs: Long): Long {
+            val resetEpochSec = response.header("x-ratelimit-reset")?.trim()?.toLongOrNull()
+            if (resetEpochSec != null && resetEpochSec > 0L) {
+                val ms = resetEpochSec * 1000L
+                if (ms > nowMs) return ms
+            }
+            val retryAfterSec = response.header("retry-after")?.trim()?.toLongOrNull()
+            if (retryAfterSec != null && retryAfterSec > 0L) {
+                return nowMs + retryAfterSec * 1000L
+            }
+            return nowMs + DEFAULT_RATE_LIMIT_BACKOFF_MS
         }
 
-        private fun selectBestApkAsset(candidates: List<ApkAsset>, primaryAbi: String?): ApkAsset? {
-            var abiAsset: ApkAsset? = null
-            var universalAsset: ApkAsset? = null
-            var fallbackAsset: ApkAsset? = null
-            for (candidate in candidates) {
-                val lowerName = candidate.name.lowercase()
-                if (fallbackAsset == null) fallbackAsset = candidate
-                if (primaryAbi != null && lowerName.contains(primaryAbi) && abiAsset == null) {
-                    abiAsset = candidate
-                }
-                if ((lowerName.contains("universal") || lowerName.contains("release")) && universalAsset == null) {
-                    universalAsset = candidate
-                }
-            }
-            return abiAsset ?: universalAsset ?: fallbackAsset
+        fun formatRateLimitMessage(resetAtEpochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+            val remainingMs = (resetAtEpochMs - nowMs).coerceAtLeast(60_000L)
+            val remainingMin = ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+            return "github rate limit reached — try again in $remainingMin min"
         }
 
         fun normalizeVersionTag(raw: String): String {
@@ -734,133 +821,6 @@ class AppUpdateManager internal constructor(
                 subRank = subRank,
                 suffixNumbers = suffixNumbers
             )
-        }
-    }
-}
-
-private class DataStoreUpdateCacheStore(
-    private val context: Context
-) : UpdateCacheStore {
-
-    override suspend fun read(): CachedUpdateState {
-        val prefs = context.updateDataStore.data.first()
-        val tagName = prefs[KEY_CACHED_TAG_NAME].orEmpty()
-        val cachedRelease = if (tagName.isNotBlank()) {
-            ReleaseInfo(
-                tagName = tagName,
-                displayVersion = prefs[KEY_CACHED_VERSION_NAME].orEmpty()
-                    .ifBlank { AppUpdateManager.normalizeVersionTag(tagName) },
-                name = prefs[KEY_CACHED_RELEASE_NAME].orEmpty().ifBlank { tagName },
-                changelog = prefs[KEY_CACHED_RELEASE_NOTES].orEmpty(),
-                htmlUrl = prefs[KEY_CACHED_RELEASE_PAGE_URL].orEmpty(),
-                apkDownloadUrl = prefs[KEY_CACHED_APK_URL]?.takeIf { it.isNotBlank() },
-                apkAssetName = prefs[KEY_CACHED_APK_NAME]?.takeIf { it.isNotBlank() },
-                apkSizeBytes = prefs[KEY_CACHED_APK_SIZE] ?: 0L,
-                versionCode = (prefs[KEY_CACHED_VERSION_CODE] ?: 0L).toInt()
-            )
-        } else {
-            null
-        }
-        return CachedUpdateState(
-            etag = prefs[KEY_ETAG].orEmpty(),
-            cachedRelease = cachedRelease,
-            rateLimitedUntilEpochMs = prefs[KEY_RATE_LIMITED_UNTIL_MS] ?: 0L,
-            skippedVersionTag = prefs[KEY_SKIPPED_VERSION_TAG].orEmpty(),
-            lastSuccessfulCheckMs = prefs[KEY_LAST_SUCCESSFUL_CHECK_MS] ?: 0L
-        )
-    }
-
-    override suspend fun update(transform: (CachedUpdateState) -> CachedUpdateState) {
-        val current = read()
-        val next = transform(current)
-        context.updateDataStore.edit { prefs ->
-            prefs[KEY_ETAG] = next.etag
-            prefs[KEY_RATE_LIMITED_UNTIL_MS] = next.rateLimitedUntilEpochMs
-            prefs[KEY_SKIPPED_VERSION_TAG] = next.skippedVersionTag
-            prefs[KEY_LAST_SUCCESSFUL_CHECK_MS] = next.lastSuccessfulCheckMs
-            val release = next.cachedRelease
-            if (release != null) {
-                prefs[KEY_CACHED_TAG_NAME] = release.tagName
-                prefs[KEY_CACHED_VERSION_NAME] = release.displayVersion
-                prefs[KEY_CACHED_VERSION_CODE] = release.versionCode.toLong()
-                prefs[KEY_CACHED_RELEASE_NAME] = release.name
-                prefs[KEY_CACHED_RELEASE_NOTES] = release.changelog
-                prefs[KEY_CACHED_RELEASE_PAGE_URL] = release.htmlUrl
-                prefs[KEY_CACHED_APK_URL] = release.apkDownloadUrl.orEmpty()
-                prefs[KEY_CACHED_APK_NAME] = release.apkAssetName.orEmpty()
-                prefs[KEY_CACHED_APK_SIZE] = release.apkSizeBytes
-            } else {
-                prefs.remove(KEY_CACHED_TAG_NAME)
-                prefs.remove(KEY_CACHED_VERSION_NAME)
-                prefs.remove(KEY_CACHED_VERSION_CODE)
-                prefs.remove(KEY_CACHED_RELEASE_NAME)
-                prefs.remove(KEY_CACHED_RELEASE_NOTES)
-                prefs.remove(KEY_CACHED_RELEASE_PAGE_URL)
-                prefs.remove(KEY_CACHED_APK_URL)
-                prefs.remove(KEY_CACHED_APK_NAME)
-                prefs.remove(KEY_CACHED_APK_SIZE)
-            }
-        }
-    }
-
-    private companion object {
-        val KEY_ETAG = stringPreferencesKey("update_etag")
-        val KEY_RATE_LIMITED_UNTIL_MS = longPreferencesKey("update_rate_limited_until_ms")
-        val KEY_SKIPPED_VERSION_TAG = stringPreferencesKey("update_skipped_version_tag")
-        val KEY_LAST_SUCCESSFUL_CHECK_MS = longPreferencesKey("update_last_successful_check_ms")
-        val KEY_CACHED_TAG_NAME = stringPreferencesKey("update_cached_tag_name")
-        val KEY_CACHED_VERSION_NAME = stringPreferencesKey("update_cached_version_name")
-        val KEY_CACHED_VERSION_CODE = longPreferencesKey("update_cached_version_code")
-        val KEY_CACHED_RELEASE_NAME = stringPreferencesKey("update_cached_release_name")
-        val KEY_CACHED_RELEASE_NOTES = stringPreferencesKey("update_cached_release_notes")
-        val KEY_CACHED_RELEASE_PAGE_URL = stringPreferencesKey("update_cached_release_page_url")
-        val KEY_CACHED_APK_URL = stringPreferencesKey("update_cached_apk_url")
-        val KEY_CACHED_APK_NAME = stringPreferencesKey("update_cached_apk_name")
-        val KEY_CACHED_APK_SIZE = longPreferencesKey("update_cached_apk_size")
-    }
-}
-
-private class UrlConnectionUpdateTransport : UpdateHttpTransport {
-    override suspend fun execute(
-        method: String,
-        url: String,
-        headers: Map<String, String>,
-        followRedirects: Boolean
-    ): UpdateHttpResponse {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                instanceFollowRedirects = followRedirects
-                headers.forEach { (k, v) -> setRequestProperty(k, v) }
-            }
-            val code = connection.responseCode
-            val message = connection.responseMessage.orEmpty()
-            val responseHeaders = buildMap {
-                for (i in 0 until connection.headerFields.size) {
-                    val key = connection.getHeaderFieldKey(i) ?: continue
-                    val value = connection.getHeaderField(i) ?: continue
-                    put(key, value)
-                }
-            }
-            val stream = if (method.equals("HEAD", ignoreCase = true)) {
-                null
-            } else if (code in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream
-            }
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            UpdateHttpResponse(
-                statusCode = code,
-                statusMessage = message,
-                headers = responseHeaders,
-                body = body
-            )
-        } finally {
-            connection?.disconnect()
         }
     }
 }

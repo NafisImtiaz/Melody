@@ -29,6 +29,7 @@ data class AudioInspectionState(
 
     // Negotiation
     val hasActiveTrack: Boolean = false,
+    val isPlaying: Boolean = false,
     val sourceSampleRateHz: Int = 0,
     val sourceBitDepth: Int = 0,
     val sourceChannelCount: Int = 0,
