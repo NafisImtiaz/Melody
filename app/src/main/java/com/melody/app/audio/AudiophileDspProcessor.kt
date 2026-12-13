@@ -71,6 +71,9 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     @Volatile
     var dopPassthroughActive: Boolean = false
 
+    @Volatile
+    var visualizerActive: Boolean = false
+
     private val filters = Array(10) { BiquadFilter() }
 
     // Pre-computed 96 log-spaced probe frequencies (20 Hz .. 20 kHz) for zero-allocation headroom detection
@@ -266,7 +269,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val frameCount = remaining / (bytesPerSample * channels)
 
         val outBuffer = replaceOutputBuffer(frameCount * channels * outBytesPerSample)
-        val fftSubscribed = _spectrumFlow.subscriptionCount.value > 0
+        val fftSubscribed = visualizerActive && _spectrumFlow.subscriptionCount.value > 0
 
         val isFastPassThrough = !cfg.eqEnabled &&
             !cfg.softLimiterEnabled &&

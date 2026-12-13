@@ -1,6 +1,16 @@
 package com.melody.app.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -494,6 +504,8 @@ fun SettingsScreen(
                             selectedMode = bitPerfectOutputMode,
                             onSelectMode = onSelectBitPerfectOutputMode
                         )
+
+                        BackgroundBatteryUsageSettingRow()
 
                         MetroDropdownSelector(
                             label = "dsd output mode",
@@ -1074,6 +1086,70 @@ private fun MetroAccentSelectorBox(
                 color = if (isPressed) colors.onAccent else colors.onBackground
             )
         }
+    }
+}
+
+@Composable
+private fun BackgroundBatteryUsageSettingRow() {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isUnrestricted by remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                isUnrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                val appDetailsIntent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(appDetailsIntent) }
+                    .onFailure {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+            }
+            .padding(vertical = 8.dp)
+    ) {
+        Text(
+            text = "background battery usage",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.onBackground
+        )
+        Text(
+            text = if (isUnrestricted) {
+                "unrestricted (active)"
+            } else {
+                "optimized — tap to set unrestricted"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = if (isUnrestricted) colors.accent else colors.onBackgroundMuted
+        )
+        Text(
+            text = "set to unrestricted so android does not throttle or pause background playback during multitasking or direct usb dac streaming. (app info -> battery -> unrestricted)",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onBackgroundMuted
+        )
     }
 }
 

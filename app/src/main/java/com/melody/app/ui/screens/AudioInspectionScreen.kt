@@ -4,6 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -280,8 +284,8 @@ fun AudioInspectionScreen(
             val stages = listOf(
                 SignalStage("SOURCE", sourceStageVal, isAccent = false),
                 SignalStage("MELODY", melodyStageVal, isAccent = false),
-                SignalStage("OUTPUT", outputStageVal, isAccent = state.isBitExact && state.hasActiveTrack),
-                SignalStage("ANDROID", androidStageVal, isAccent = state.isBitExact && state.hasActiveTrack),
+                SignalStage("OUTPUT", outputStageVal, isAccent = (state.directUsbActive || state.isBitExact) && state.hasActiveTrack),
+                SignalStage("ANDROID", androidStageVal, isAccent = (state.directUsbActive || state.isBitExact) && state.hasActiveTrack),
                 SignalStage("DEVICE", deviceStageVal, isAccent = false)
             )
 
@@ -463,6 +467,40 @@ fun AudioInspectionScreen(
                     selectedMode = bitPerfectOutputMode,
                     onSelectMode = onSelectBitPerfectOutputMode
                 )
+                val showBatteryNotice = (state.directUsbActive || bitPerfectOutputMode == BitPerfectOutputMode.DIRECT_USB) &&
+                    remember(state.directUsbActive, bitPerfectOutputMode) {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm != null && !pm.isIgnoringBatteryOptimizations(context.packageName)
+                    }
+                if (showBatteryNotice) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, colors.accent, RectangleShape)
+                            .clickable {
+                                val appDetailsIntent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null)
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(appDetailsIntent) }
+                                    .onFailure {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "battery optimization active — tap to allow unrestricted background usb playback",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackground
+                        )
+                    }
+                }
                 InspectionToggleRow(
                     label = "re-negotiate when dac connects",
                     checked = renegotiateOnDacConnect,

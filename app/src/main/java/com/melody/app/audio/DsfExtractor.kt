@@ -28,7 +28,8 @@ class DsfExtractor(
     private val qualityProvider: () -> DsdConversionQuality = { DsdConversionQuality.HIGH },
     private val targetRateProvider: () -> DsdTargetPcmRate = { DsdTargetPcmRate.RATE_88200 },
     private val dopActivator: (dopPcmSampleRateHz: Int) -> Boolean = { false },
-    private val onDopStateChanged: (Boolean) -> Unit = {}
+    private val onDopStateChanged: (Boolean) -> Unit = {},
+    private val onDsdPcmConversionChanged: (Boolean) -> Unit = {}
 ) : Extractor {
 
     private lateinit var extractorOutput: ExtractorOutput
@@ -193,6 +194,7 @@ class DsfExtractor(
             useDop = false
             onDopStateChanged(false)
         }
+        onDsdPcmConversionChanged(false)
     }
 
     private fun parseHeader(input: ExtractorInput) {
@@ -269,6 +271,7 @@ class DsfExtractor(
         val dopRate = DsdDopPacker.dopPcmSampleRate(sr)
         useDop = dopActivator(dopRate)
         onDopStateChanged(useDop)
+        onDsdPcmConversionChanged(!useDop)
 
         if (useDop) {
             dopPacker = DsdDopPacker(lsbFirst = lsbFirst)

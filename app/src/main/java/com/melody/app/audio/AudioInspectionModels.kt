@@ -140,11 +140,13 @@ object AudioInspectionLogic {
         directUsbActive: Boolean = false,
         directUsbVolumeMode: DirectUsbVolumeMode = DirectUsbVolumeMode.INACTIVE,
         directUsbVolumePercent: Int = 100,
-        directUsbMuted: Boolean = false
+        directUsbMuted: Boolean = false,
+        isDsdPcmConverted: Boolean = false
     ): Boolean {
         if (directUsbActive) {
             if (sdkInt < Build.VERSION_CODES.Q) return false
             if (!bitPerfectMode || !dspBypassed) return false
+            if (isDsdPcmConverted) return false
             if (sourceSampleRateHz <= 0 || streamSampleRateHz != sourceSampleRateHz) return false
             if (directUsbMuted) return false
             return directUsbVolumeMode == DirectUsbVolumeMode.HARDWARE_UAC2 ||

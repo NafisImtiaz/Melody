@@ -62,6 +62,8 @@ class UsbAudioSink(
         isPlaying = false
         releaseUsbStream()
         usbAudioDevice.disconnectAndReleaseToKernel()
+        pcmResampler = null
+        currentInputSampleRate = 0
         currentSampleRate = 0
         currentChannelCount = 0
     }
@@ -143,8 +145,10 @@ class UsbAudioSink(
     private val engineLock = Any()
 
     private var currentEncoding: Int = C.ENCODING_PCM_16BIT
+    private var currentInputSampleRate: Int = 0
     private var currentSampleRate: Int = 0
     private var currentChannelCount: Int = 0
+    private var pcmResampler: SincPcmResampler? = null
     private var pendingVolume: Float = 1f
     private var delegateMuted: Boolean = false
     private var handleBufferCallCount: Long = 0
@@ -188,7 +192,11 @@ class UsbAudioSink(
     private fun currentBytesPerSecond(): Long {
         val sr = currentSampleRate.coerceAtLeast(8000).toLong()
         val ch = currentChannelCount.coerceAtLeast(1).toLong()
-        val bps = PcmUtils.bytesPerSample(currentEncoding).coerceAtLeast(2).toLong()
+        val bps = if (pcmResampler != null || currentEncoding == C.ENCODING_PCM_FLOAT) {
+            4L
+        } else {
+            PcmUtils.bytesPerSample(currentEncoding).coerceAtLeast(2).toLong()
+        }
         return sr * ch * bps
     }
 
@@ -346,15 +354,22 @@ class UsbAudioSink(
             handleBufferCallCount++
             val snapshot: ByteBuffer = buffer.slice().order(buffer.order())
 
-            if (currentEncoding == C.ENCODING_PCM_FLOAT) {
-                val totalSamples = snapshot.remaining() / 4
-                if (totalSamples > 0) {
-                    val floatBuf = FloatArray(totalSamples)
-                    snapshot.asFloatBuffer().get(floatBuf)
+            val resampler = pcmResampler
+            if (resampler != null) {
+                val s32Bytes = resampler.processToInt32Le(snapshot, currentEncoding)
+                if (s32Bytes.isNotEmpty()) {
                     if (handleBufferCallCount <= 3) {
-                        Log.i(TAG, "handleBuffer #$handleBufferCallCount: FLOAT samples=$totalSamples")
+                        Log.i(TAG, "handleBuffer #$handleBufferCallCount: RESAMPLED ${currentInputSampleRate}Hz->${currentSampleRate}Hz S32_LE bytes=${s32Bytes.size}")
                     }
-                    thread.enqueue(floatBuf)
+                    thread.enqueueRaw(s32Bytes, C.ENCODING_PCM_32BIT)
+                }
+            } else if (currentEncoding == C.ENCODING_PCM_FLOAT) {
+                val s32Bytes = DirectUsbPcmConverter.float32BufferToInt32Le(snapshot)
+                if (s32Bytes.isNotEmpty()) {
+                    if (handleBufferCallCount <= 3) {
+                        Log.i(TAG, "handleBuffer #$handleBufferCallCount: FLOAT->S32_LE bytes=${s32Bytes.size}")
+                    }
+                    thread.enqueueRaw(s32Bytes, C.ENCODING_PCM_32BIT)
                 }
             } else {
                 val remaining = snapshot.remaining()
@@ -485,6 +500,7 @@ class UsbAudioSink(
         // ExoPlayer pipeline: flush queue + native stream
         usbStreamingThread?.flush()
         usbAudioStream?.flush()
+        pcmResampler?.reset()
         usbStartMediaTimeNeedsInit = true
         handledEndOfStream = false
         // Temporarily unblock LoadControl so ExoPlayer loads at least one chunk
@@ -513,19 +529,9 @@ class UsbAudioSink(
 
     // ── USB bit-perfect configuration ───────────────────────────────
 
-    private fun configureUsbBitPerfect(sampleRate: Int, channelCount: Int, encoding: Int) {
+    private fun configureUsbBitPerfect(inputSampleRate: Int, channelCount: Int, encoding: Int) {
         // NOTE: engine is NOT destroyed here. configure() returns early if engine
         // is still running. If we reach here, the engine is already dead or null.
-
-        // Cache check — avoid needless USB stream recreation
-        if (sampleRate == currentSampleRate && channelCount == currentChannelCount
-            && usbAudioStream?.isAlive == true) {
-            Log.d(TAG, "USB stream cached for rate=$sampleRate ch=$channelCount — reusing")
-            // Engine will be created lazily in handleBuffer when currentTrackPath is set
-            return
-        }
-
-        if (usbAudioStream != null) releaseUsbStream()
 
         val usbDevice = usbAudioDevice.findUsbAudioDevice() ?: return
         var deviceInfo = usbAudioDevice.openDevice(usbDevice)
@@ -534,11 +540,42 @@ class UsbAudioSink(
             return
         }
 
+        val targetRate = DirectUsbRateSelector.selectTargetRate(
+            inputRateHz = inputSampleRate,
+            dacSupportedRates = deviceInfo.supportedSampleRatesHz
+        )
+        currentInputSampleRate = inputSampleRate
+        if (targetRate != inputSampleRate) {
+            val existing = pcmResampler
+            if (existing == null ||
+                existing.inputRateHz != inputSampleRate ||
+                existing.outputRateHz != targetRate ||
+                existing.channelCount != channelCount
+            ) {
+                pcmResampler = SincPcmResampler(inputSampleRate, targetRate, channelCount)
+            } else {
+                existing.reset()
+            }
+            Log.i(TAG, "DAC does not support ${inputSampleRate}Hz (supported=${deviceInfo.supportedSampleRatesHz}); resampling to ${targetRate}Hz S32_LE")
+        } else {
+            pcmResampler = null
+        }
+
+        // Cache check — avoid needless USB stream recreation when output USB rate & channels match
+        if (targetRate == currentSampleRate && channelCount == currentChannelCount
+            && usbAudioStream?.isAlive == true) {
+            Log.d(TAG, "USB stream cached for rate=$targetRate ch=$channelCount — reusing")
+            // Engine will be created lazily in handleBuffer when currentTrackPath is set
+            return
+        }
+
+        if (usbAudioStream != null) releaseUsbStream()
+
         // Always use the DAC's highest supported bit depth (standard practice).
         // Sources with lower bit depth are zero-padded in the LSBs.
         val bitDepth = deviceInfo.bestBitDepth
         val altSetting = deviceInfo.bestAltSetting
-        Log.i(TAG, "Bit-perfect: source=${trackBitDepth}bit → alt=$altSetting usb=${bitDepth}bit " +
+        Log.i(TAG, "Bit-perfect: source=${trackBitDepth}bit in=${inputSampleRate}Hz -> usb=${targetRate}Hz alt=$altSetting usb=${bitDepth}bit " +
                 "clockSource=0x${deviceInfo.clockSourceId.toString(16)}")
 
         var stream = UsbAudioStream(
@@ -546,7 +583,7 @@ class UsbAudioSink(
             interfaceId = deviceInfo.interfaceId,
             endpointOut = deviceInfo.endpointOutAddress,
             endpointFeedback = deviceInfo.endpointFeedbackAddress,
-            sampleRate = sampleRate,
+            sampleRate = targetRate,
             channelCount = channelCount,
             bitDepth = bitDepth,
             maxPacketSize = deviceInfo.maxPacketSize
@@ -583,7 +620,7 @@ class UsbAudioSink(
                 interfaceId = deviceInfo.interfaceId,
                 endpointOut = deviceInfo.endpointOutAddress,
                 endpointFeedback = deviceInfo.endpointFeedbackAddress,
-                sampleRate = sampleRate,
+                sampleRate = targetRate,
                 channelCount = channelCount,
                 bitDepth = bitDepth,
                 maxPacketSize = deviceInfo.maxPacketSize
@@ -598,11 +635,11 @@ class UsbAudioSink(
         Log.i(TAG, "Step 1: setAlt(0) — old ISO ring freed")
 
         // Step 2: SET_CUR — write new sample rate
-        usbAudioDevice.setSampleRate(sampleRate)
+        usbAudioDevice.setSampleRate(targetRate)
 
         // Step 3: GET_CUR(CLOCK_VALID_CONTROL) — verify clock is locked
         val clockValid = usbAudioDevice.readClockValid()
-        Log.i(TAG, "Step 2-3: SET_CUR=$sampleRate, CLOCK_VALID=$clockValid")
+        Log.i(TAG, "Step 2-3: SET_CUR=$targetRate, CLOCK_VALID=$clockValid")
 
         // Step 4: setAlt(0) AGAIN — defensive reset after clock change
         usbAudioDevice.setAltSetting(0)
@@ -625,7 +662,7 @@ class UsbAudioSink(
         // so DACs with an analog anti-pop mute relay (e.g. CX31993) unmute before sample 0.
         if (isPlaying) {
             runCatching {
-                val chunkFrames = (sampleRate / 50).coerceAtLeast(1)
+                val chunkFrames = (targetRate / 50).coerceAtLeast(1)
                 val zeroChunk = ByteArray(chunkFrames * channelCount * 2)
                 repeat(12) {
                     stream.writeRaw(zeroChunk, C.ENCODING_PCM_16BIT)
@@ -634,17 +671,17 @@ class UsbAudioSink(
         }
 
         usbAudioStream = stream
-        currentSampleRate = sampleRate
+        currentSampleRate = targetRate
         currentChannelCount = channelCount
         muteDelegateIfNeeded()
-        onDirectUsbStateChanged?.invoke(true, sampleRate, channelCount, bitDepth)
+        onDirectUsbStateChanged?.invoke(true, targetRate, channelCount, bitDepth)
 
         // Try to create engine now (works for first track where onMediaItemTransition
         // fired before configure). For subsequent tracks, createEngineIfNeeded() in
         // onMediaItemTransition handles it (path is correct by then).
         startNativeEngineIfFlac(stream)
 
-        Log.i(TAG, "USB bit-perfect stream ACTIVE: rate=$sampleRate ch=$channelCount " +
+        Log.i(TAG, "USB bit-perfect stream ACTIVE: rate=$targetRate ch=$channelCount " +
                 "bits=$bitDepth device=${deviceInfo.deviceName}")
     }
 
@@ -658,7 +695,7 @@ class UsbAudioSink(
         usbStreamingThread = null
 
         val path = currentTrackPath
-        if (allowNativeEngine() && path != null && path.lowercase().endsWith(".flac")) {
+        if (pcmResampler == null && allowNativeEngine() && path != null && path.lowercase().endsWith(".flac")) {
             val engine = NativeAudioEngine()
             try {
                 val fd = android.os.ParcelFileDescriptor.open(

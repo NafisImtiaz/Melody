@@ -103,7 +103,8 @@ data class AudioStreamTelemetry(
     val directUsbActive: Boolean = false,
     val directUsbSampleRateHz: Int = 0,
     val directUsbChannelCount: Int = 0,
-    val directUsbBitDepth: Int = 0
+    val directUsbBitDepth: Int = 0,
+    val isDsdPcmConverted: Boolean = false
 )
 
 @Singleton

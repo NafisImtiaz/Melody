@@ -183,6 +183,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setUiForegroundActive(true)
+    }
+
+    override fun onStop() {
+        viewModel.setUiForegroundActive(false)
+        super.onStop()
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (!volumeButtonSkipActive &&
             viewModel.isDirectUsbActive() &&
@@ -1082,6 +1092,23 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     is MelodyRoute.Equalizer -> {
+                                        val eqLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                                        DisposableEffect(eqLifecycleOwner) {
+                                            vm.setVisualizerActive(true)
+                                            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                                when (event) {
+                                                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.setVisualizerActive(true)
+                                                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                                                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.setVisualizerActive(false)
+                                                    else -> Unit
+                                                }
+                                            }
+                                            eqLifecycleOwner.lifecycle.addObserver(observer)
+                                            onDispose {
+                                                eqLifecycleOwner.lifecycle.removeObserver(observer)
+                                                vm.setVisualizerActive(false)
+                                            }
+                                        }
                                         val dspConfig by vm.dspConfig.collectAsState()
                                         val spectrumBars by vm.spectrumBars.collectAsState()
                                         val presets by vm.eqPresets.collectAsState()

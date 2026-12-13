@@ -14,6 +14,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -35,6 +36,7 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
@@ -81,6 +83,7 @@ class MelodyPlaybackService : MediaLibraryService() {
     private var usbAudioSink: UsbAudioSink? = null
     private lateinit var audioManager: AudioManager
     private lateinit var usbManager: UsbManager
+    private lateinit var directUsbWakeLock: DirectUsbWakeLockController
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var currentSettings = PlaybackEngineSettings()
@@ -171,6 +174,27 @@ class MelodyPlaybackService : MediaLibraryService() {
         super.onCreate()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val rawWakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "Melody:DirectUsbPlayback"
+        ).apply {
+            setReferenceCounted(false)
+        }
+        directUsbWakeLock = DirectUsbWakeLockController(object : WakeLockHandle {
+            override val isHeld: Boolean
+                get() = rawWakeLock.isHeld
+
+            override fun acquire() {
+                runCatching { rawWakeLock.acquire() }
+            }
+
+            override fun release() {
+                runCatching {
+                    if (rawWakeLock.isHeld) rawWakeLock.release()
+                }
+            }
+        })
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -186,9 +210,15 @@ class MelodyPlaybackService : MediaLibraryService() {
                     override fun getMediaDuration(playoutDuration: Long): Long = playoutDuration
                     override fun getSkippedOutputFrameCount(): Long = 0L
                 }
+                val audioTrackBufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(MIN_PCM_BUFFER_DURATION_US)
+                    .setMaxPcmBufferDurationUs(MAX_PCM_BUFFER_DURATION_US)
+                    .setPcmBufferMultiplicationFactor(PCM_BUFFER_MULTIPLICATION_FACTOR)
+                    .build()
                 val baseSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setAudioProcessorChain(dspOnlyChain)
+                    .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
                     .build()
                 val bitPerfectSink = BitPerfectRoutingAudioSink(
                     delegateSink = baseSink,
@@ -263,10 +293,13 @@ class MelodyPlaybackService : MediaLibraryService() {
                 usbDacManager.clearPreferredDopMixer()
             }
         }
+        val onDsdPcmConversionChanged: (Boolean) -> Unit = { active ->
+            playbackSettingsManager.updateStreamTelemetry { it.copy(isDsdPcmConverted = active) }
+        }
         val dsfExtractorsFactory = object : ExtractorsFactory {
             private fun createDsdExtractors(): Array<Extractor> = arrayOf(
-                DsfExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged),
-                DffExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged)
+                DsfExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged, onDsdPcmConversionChanged),
+                DffExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged, onDsdPcmConversionChanged)
             )
 
             override fun createExtractors(): Array<Extractor> =
@@ -336,8 +369,20 @@ class MelodyPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateDirectUsbWakeLock(isPlaying = isPlaying)
+                if (isPlaying && isDirectUsbSessionActive()) {
+                    mediaLibrarySession?.let { session ->
+                        runCatching { onUpdateNotification(session, true) }
+                    }
+                }
                 if (isPlaying && currentSettings.audioFocusMode == AudioFocusMode.PAUSE) {
                     requestPauseModeAudioFocus()
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    updateDirectUsbWakeLock(isPlaying = false)
                 }
             }
         })
@@ -365,7 +410,8 @@ class MelodyPlaybackService : MediaLibraryService() {
                         sourceSampleRateHz = format.sampleRate.coerceAtLeast(0),
                         sourceChannelCount = format.channelCount.coerceAtLeast(0),
                         sourceBitDepth = bitDepth,
-                        sourceCodecLabel = codec
+                        sourceCodecLabel = codec,
+                        isDsdPcmConverted = if (format.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_RAW) it.isDsdPcmConverted else false
                     )
                 }
             }
@@ -473,6 +519,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                         player.stop()
                     }
                     directUsbVolumeController.onDeviceDetached()
+                    directUsbWakeLock.update(directUsbActive = false)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         usbAudioSink?.disconnectAndReleaseToKernel()
                     }
@@ -590,8 +637,29 @@ class MelodyPlaybackService : MediaLibraryService() {
             )
         }
         serviceScope.launch {
+            updateDirectUsbWakeLock(directUsbActive = active)
             sessionPlayer.notifyDeviceInfoAndVolumeChanged()
+            if (active && player.isPlaying) {
+                mediaLibrarySession?.let { session ->
+                    runCatching { onUpdateNotification(session, true) }
+                }
+            }
         }
+    }
+
+    private fun updateDirectUsbWakeLock(
+        directUsbActive: Boolean = isDirectUsbSessionActive(),
+        isPlaying: Boolean = if (::player.isInitialized) player.isPlaying else false
+    ) {
+        if (::directUsbWakeLock.isInitialized) {
+            directUsbWakeLock.update(directUsbActive = directUsbActive, isPlaying = isPlaying)
+        }
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val forceForeground = startInForegroundRequired ||
+            (isDirectUsbSessionActive() && ::player.isInitialized && player.isPlaying)
+        super.onUpdateNotification(session, forceForeground)
     }
 
     private fun isDirectUsbSessionActive(): Boolean {
@@ -657,6 +725,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                             usbAudioSink?.shutdownUsbStream()
                         }
                         directUsbVolumeController.onDeviceDetached()
+                        directUsbWakeLock.release()
                         usbDacManager.resetBitPerfectRoute()
                         usbDacManager.logEvent("usb dac unplugged — playback paused")
                     }
@@ -778,6 +847,9 @@ class MelodyPlaybackService : MediaLibraryService() {
             usbAudioSink?.detachFromPlayer()
         }
         directUsbVolumeController.onDeviceDetached()
+        if (::directUsbWakeLock.isInitialized) {
+            directUsbWakeLock.release()
+        }
         serviceScope.cancel()
         mediaLibrarySession?.run {
             player.release()
@@ -785,5 +857,11 @@ class MelodyPlaybackService : MediaLibraryService() {
             mediaLibrarySession = null
         }
         super.onDestroy()
+    }
+
+    companion object {
+        const val MIN_PCM_BUFFER_DURATION_US = 750_000
+        const val MAX_PCM_BUFFER_DURATION_US = 1_500_000
+        const val PCM_BUFFER_MULTIPLICATION_FACTOR = 4
     }
 }

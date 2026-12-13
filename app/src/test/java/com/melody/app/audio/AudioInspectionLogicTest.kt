@@ -424,4 +424,38 @@ class AudioInspectionLogicTest {
         assertThat(summary).doesNotContain("os mixer")
         assertThat(summary).doesNotContain("resampled")
     }
+
+    @Test
+    fun evaluateBitExact_dsdConvertedToPcmOnDirectUsb_isNotBitExactButBypassesAndroidMixer() {
+        val isBitExact = AudioInspectionLogic.evaluateBitExact(
+            sdkInt = 34,
+            isUsbDac = true,
+            bitPerfectMode = true,
+            bitPerfectMixerGranted = false,
+            dspBypassed = true,
+            playerVolume = 1.0f,
+            sourceSampleRateHz = 88200,
+            streamSampleRateHz = 192000,
+            grantedMixerRateHz = 0,
+            streamEncoding = AudioFormat.ENCODING_INVALID,
+            grantedMixerEncoding = AudioFormat.ENCODING_INVALID,
+            streamChannelCount = 2,
+            grantedMixerChannelCount = 0,
+            directUsbActive = true,
+            directUsbVolumeMode = DirectUsbVolumeMode.HARDWARE_UAC2,
+            directUsbVolumePercent = 100,
+            directUsbMuted = false,
+            isDsdPcmConverted = true
+        )
+        assertThat(isBitExact).isFalse()
+
+        val summary = AudioInspectionLogic.formatResamplingSummary(
+            directUsbActive = true,
+            hasActiveTrack = true,
+            isBitExact = isBitExact,
+            streamSampleRateHz = 192000,
+            androidHardwareRateHz = 48000
+        )
+        assertThat(summary).isEqualTo("[VERIFIED] bypassed — direct usb uac 2.0 at 192000Hz")
+    }
 }

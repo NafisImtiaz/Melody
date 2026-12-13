@@ -787,6 +787,8 @@ class MelodyViewModel @Inject constructor(
     private var mediaController: MediaController? = null
     private var sleepTimerJob: Job? = null
     private var restoredOnce = false
+    @Volatile
+    private var uiForegroundActive = true
     private val controllerReady = MutableStateFlow(false)
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -1103,10 +1105,30 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun setVisualizerActive(active: Boolean) {
+        dspProcessor.visualizerActive = active
+    }
+
+    fun setUiForegroundActive(active: Boolean) {
+        val wasForeground = uiForegroundActive
+        uiForegroundActive = active
+        if (!active && wasForeground) {
+            dspProcessor.visualizerActive = false
+            val ctrl = mediaController
+            if (ctrl != null && ctrl.isPlaying) {
+                persistPlaybackState(ctrl.currentPosition.coerceAtLeast(0L))
+            }
+        }
+    }
+
     private fun startPositionTicker() {
         viewModelScope.launch {
             var tick = 0
             while (true) {
+                if (!uiForegroundActive) {
+                    delay(1000L)
+                    continue
+                }
                 val ctrl = mediaController
                 if (ctrl != null && ctrl.isPlaying) {
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
@@ -2422,6 +2444,11 @@ class MelodyViewModel @Inject constructor(
             streamTel.streamEncodingLabel
         }
 
+        val isDsdPcmConverted = streamTel.isDsdPcmConverted ||
+            (hasTrack && !dspProcessor.dopPassthroughActive &&
+                ((activeTrack?.sampleRateHz ?: 0) >= 2_822_400 ||
+                    activeTrack?.format?.contains("DSD", ignoreCase = true) == true))
+
         val dspBypassed = dspProcessor.isDspBypassed()
         val isBitExact = AudioInspectionLogic.evaluateBitExact(
             sdkInt = Build.VERSION.SDK_INT,
@@ -2440,7 +2467,8 @@ class MelodyViewModel @Inject constructor(
             directUsbActive = streamTel.directUsbActive,
             directUsbVolumeMode = directUsbVol.mode,
             directUsbVolumePercent = directUsbVol.percent,
-            directUsbMuted = directUsbVol.muted
+            directUsbMuted = directUsbVol.muted,
+            isDsdPcmConverted = isDsdPcmConverted
         )
 
         val bitPerfectReason = when {
@@ -2449,6 +2477,8 @@ class MelodyViewModel @Inject constructor(
                 "[VERIFIED] bit-perfect output request is off (os mixer)"
             streamTel.directUsbActive && !dspBypassed ->
                 "[VERIFIED] dsp stage active (not bypassed)"
+            streamTel.directUsbActive && isDsdPcmConverted && effectiveStreamRate > 0 ->
+                "[VERIFIED] dsd converted to ${effectiveStreamRate}Hz pcm for dac compatibility"
             streamTel.directUsbActive &&
                 directUsbVol.mode == DirectUsbVolumeMode.DIGITAL_32BIT &&
                 (directUsbVol.muted || directUsbVol.percent < 100) ->

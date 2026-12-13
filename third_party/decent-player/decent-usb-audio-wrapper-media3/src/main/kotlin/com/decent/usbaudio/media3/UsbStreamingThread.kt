@@ -59,11 +59,28 @@ class UsbStreamingThread(
 
     companion object {
         private const val TAG = "UsbStreamingThread"
-        private const val QUEUE_CAPACITY = 256
+        private const val QUEUE_CAPACITY = 512
         private const val POLL_TIMEOUT_MS = 50L
-        private const val TARGET_BUFFER_MS = 300L
-        private const val MIN_BUFFER_BYTES = 32_768L
-        private const val MAX_BUFFER_BYTES = 262_144L
+        const val TARGET_BUFFER_MS = 700L
+        const val MIN_BUFFER_BYTES = 65_536L
+        const val MAX_BUFFER_BYTES = 1_048_576L
+
+        /**
+         * Computes a power-of-two userspace ring buffer cap covering ~[TARGET_BUFFER_MS]
+         * of audio at [bytesPerSecond], clamped to [[MIN_BUFFER_BYTES], [MAX_BUFFER_BYTES]].
+         * Because digital volume scaling runs right before each ~10 ms USB write, enlarging
+         * this buffer absorbs background multitasking preemption while keeping volume instant.
+         */
+        fun computeTargetRingBufferBytes(bytesPerSecond: Long): Long {
+            if (bytesPerSecond <= 0L) return MAX_BUFFER_BYTES
+            val target = (bytesPerSecond * TARGET_BUFFER_MS / 1000L)
+                .coerceIn(MIN_BUFFER_BYTES, MAX_BUFFER_BYTES)
+            var pow2 = MIN_BUFFER_BYTES
+            while (pow2 < target && pow2 < MAX_BUFFER_BYTES) {
+                pow2 = pow2 shl 1
+            }
+            return pow2.coerceIn(MIN_BUFFER_BYTES, MAX_BUFFER_BYTES)
+        }
     }
 
     private sealed class AudioBuffer(val byteCount: Long) {
@@ -273,11 +290,7 @@ class UsbStreamingThread(
     fun bufferedBytes(): Long = queuedBytes.get().coerceAtLeast(0L)
 
     fun isQueueFull(bytesPerSecond: Long): Boolean {
-        val capBytes = if (bytesPerSecond > 0L) {
-            (bytesPerSecond * TARGET_BUFFER_MS / 1000L).coerceIn(MIN_BUFFER_BYTES, MAX_BUFFER_BYTES)
-        } else {
-            MAX_BUFFER_BYTES
-        }
+        val capBytes = computeTargetRingBufferBytes(bytesPerSecond)
         return bufferedBytes() >= capBytes || audioQueue.remainingCapacity() <= 1
     }
 
