@@ -176,9 +176,7 @@ private val KEY_GENRE_SORT = stringPreferencesKey("genre_sort_option")
 private val KEY_PLAYLIST_SORT = stringPreferencesKey("playlist_sort_option")
 private val KEY_AUTO_SWITCH_DSP = booleanPreferencesKey("auto_switch_dsp_by_device")
 private val KEY_DEVICE_DSP_PROFILES = stringPreferencesKey("device_dsp_profiles_json")
-private val KEY_UPDATE_SNOOZE_UNTIL_MS = longPreferencesKey("update_snooze_until_ms")
 private val KEY_IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
-private const val UPDATE_SNOOZE_DURATION_MS = 24L * 60L * 60L * 1000L
 
 data class AppUpdateUiState(
     val isChecking: Boolean = false,
@@ -392,6 +390,8 @@ class MelodyViewModel @Inject constructor(
     private var startupScanJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    @Volatile
+    private var dismissedUpdateForSession: Boolean = false
 
     private data class InitialPreloadResult(
         val prefs: androidx.datastore.preferences.core.Preferences,
@@ -2681,20 +2681,40 @@ class MelodyViewModel @Inject constructor(
             }
             delay(800L)
 
-            if (_updateState.value.isChecking || _updateState.value.showOverlay) return@launch
-
-            val (snoozeUntilMs, ignoredTag) = withContext(Dispatchers.IO) {
-                val prefs = context.playbackDataStore.data.first()
-                (prefs[KEY_UPDATE_SNOOZE_UNTIL_MS] ?: 0L) to prefs[KEY_IGNORED_UPDATE_TAG].orEmpty()
+            if (_updateState.value.isChecking || _updateState.value.showOverlay || dismissedUpdateForSession) {
+                return@launch
             }
-            if (System.currentTimeMillis() < snoozeUntilMs) return@launch
 
-            val result = appUpdateManager.fetchLatestRelease()
+            val legacyIgnoredTag = withContext(Dispatchers.IO) {
+                context.playbackDataStore.data.first()[KEY_IGNORED_UPDATE_TAG].orEmpty()
+            }
+
+            // Immediately surface any cached newer release before network completes or if offline/rate-limited.
+            val cachedPending = appUpdateManager.getCachedPendingUpdate(dismissedForSession = dismissedUpdateForSession)
+            if (
+                cachedPending != null &&
+                !cachedPending.displayVersion.equals(legacyIgnoredTag, ignoreCase = true) &&
+                !_updateState.value.showOverlay
+            ) {
+                val existingPath = _updateState.value.downloadedApkPath?.takeIf {
+                    _updateState.value.release?.tagName == cachedPending.tagName && File(it).exists()
+                }
+                _updateState.value = _updateState.value.copy(
+                    release = cachedPending,
+                    showOverlay = true,
+                    downloadedApkPath = existingPath,
+                    errorMessage = null
+                )
+            }
+
+            val result = appUpdateManager.fetchLatestRelease(bypassRateLimitBackoff = false)
             val release = result.getOrNull() ?: return@launch
+            val isSkipped = appUpdateManager.isVersionSkipped(release) ||
+                release.displayVersion.equals(legacyIgnoredTag, ignoreCase = true)
             if (
                 AppUpdateManager.isNewerVersion(release.tagName, BuildConfig.VERSION_NAME) &&
-                !release.displayVersion.equals(ignoredTag, ignoreCase = true) &&
-                !_updateState.value.showOverlay
+                !isSkipped &&
+                !dismissedUpdateForSession
             ) {
                 val existingPath = _updateState.value.downloadedApkPath?.takeIf {
                     _updateState.value.release?.tagName == release.tagName && File(it).exists()
@@ -2711,6 +2731,7 @@ class MelodyViewModel @Inject constructor(
 
     fun checkForUpdatesManually() {
         hasAutoCheckedThisProcess.set(true)
+        dismissedUpdateForSession = false
         if (_updateState.value.isChecking) return
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
@@ -2719,7 +2740,7 @@ class MelodyViewModel @Inject constructor(
                 aboutStatusMessage = "checking for updates...",
                 errorMessage = null
             )
-            val result = appUpdateManager.fetchLatestRelease()
+            val result = appUpdateManager.fetchLatestRelease(bypassRateLimitBackoff = false)
             result.onSuccess { release ->
                 if (AppUpdateManager.isNewerVersion(release.tagName, BuildConfig.VERSION_NAME)) {
                     val prev = _updateState.value
@@ -2756,6 +2777,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun onCancelUpdate() {
+        dismissedUpdateForSession = true
         updateDownloadJob?.cancel()
         updateDownloadJob = null
         _updateState.value = _updateState.value.copy(
@@ -2766,18 +2788,14 @@ class MelodyViewModel @Inject constructor(
             totalBytes = 0L,
             errorMessage = null
         )
-        val snoozeUntil = System.currentTimeMillis() + UPDATE_SNOOZE_DURATION_MS
-        persistScope.launch {
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_UPDATE_SNOOZE_UNTIL_MS] = snoozeUntil
-            }
-        }
     }
 
     fun onIgnoreUpdateVersion() {
+        dismissedUpdateForSession = true
         updateDownloadJob?.cancel()
         updateDownloadJob = null
-        val ignoredTag = _updateState.value.release?.displayVersion.orEmpty()
+        val release = _updateState.value.release
+        val ignoredTag = release?.displayVersion.orEmpty()
         _updateState.value = _updateState.value.copy(
             showOverlay = false,
             isDownloading = false,
@@ -2786,10 +2804,13 @@ class MelodyViewModel @Inject constructor(
             totalBytes = 0L,
             errorMessage = null
         )
-        if (ignoredTag.isNotBlank()) {
+        if (release != null) {
             persistScope.launch {
-                context.playbackDataStore.edit { prefs ->
-                    prefs[KEY_IGNORED_UPDATE_TAG] = ignoredTag
+                appUpdateManager.skipVersion(release)
+                if (ignoredTag.isNotBlank()) {
+                    context.playbackDataStore.edit { prefs ->
+                        prefs[KEY_IGNORED_UPDATE_TAG] = ignoredTag
+                    }
                 }
             }
         }
