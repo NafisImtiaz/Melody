@@ -27,8 +27,8 @@ android {
         applicationId = "com.melody.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.6"
+        versionCode = 10
+        versionName = "1.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"NafisImtiaz/Melody\"")
@@ -72,6 +72,7 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += "-Xskip-metadata-version-check"
     }
 
     buildFeatures {
@@ -119,6 +120,9 @@ dependencies {
     implementation(project(":decent-usb-audio-wrapper-media3"))
 
     implementation(libs.coil.compose)
+    implementation(libs.taglib) {
+        exclude(group = "org.jetbrains.kotlin")
+    }
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.datastore.preferences)

@@ -86,7 +86,7 @@ class DirectUsbDsdPcmTest {
         // Upsample 88.2 kHz -> 192 kHz with a 1 kHz stereo sine wave across two chunks
         val up = SincPcmResampler(inputRateHz = 88_200, outputRateHz = 192_000, channelCount = 2)
         val inFrames = 882 // 10 ms
-        val totalOut = ByteBuffer.allocate(20_000).order(ByteOrder.LITTLE_ENDIAN)
+        val totalOut = ByteBuffer.allocate(40_000).order(ByteOrder.LITTLE_ENDIAN)
         var sampleIndex = 0
         repeat(2) {
             val buf = ByteBuffer.allocate(inFrames * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)

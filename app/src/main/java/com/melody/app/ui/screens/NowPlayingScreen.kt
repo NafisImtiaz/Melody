@@ -365,9 +365,9 @@ fun NowPlayingScreen(
                     }
                     if (track != null && showAudioQualityBadge) {
                         val driverLabel = when {
-                            outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · BIT-PERFECT"
+                            outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
                             outputDevice.isUsbDac -> "USB DAC · DSP"
-                            dspConfig.bitPerfectMode -> "DIRECT · BIT-PERFECT"
+                            dspConfig.bitPerfectMode -> "DIRECT · TrueSource"
                             else -> outputDevice.name.uppercase()
                         }
                         Box(

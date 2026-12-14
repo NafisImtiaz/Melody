@@ -357,7 +357,7 @@ fun MetroOverlayHost(
                                 }
                         ) {
                             ContextMenuPanelContent(
-                                actions = req.actions,
+                                actions = if (opensBelow) req.actions else req.actions.asReversed(),
                                 panelBackground = panelBackground,
                                 panelTextColor = panelTextColor,
                                 itemStyle = itemStyle,

@@ -3,16 +3,11 @@ package com.melody.app.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,24 +31,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,13 +55,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlin.math.roundToInt
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
@@ -79,7 +77,6 @@ import com.melody.app.audio.DspConfig
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.data.db.ExcludedFolderEntity
 import com.melody.app.data.scanner.AlbumArtPriority
-import androidx.compose.animation.core.tween
 import com.melody.app.ui.metro.BitPerfectOutputSelector
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
@@ -88,24 +85,142 @@ import com.melody.app.ui.metro.MetroAccentsPickerOverlay
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroParallaxStrength
-import com.melody.app.ui.metro.MetroPivotEaseOut
-import com.melody.app.ui.metro.MetroPivotHeader
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroStartupTab
 import com.melody.app.ui.metro.MetroThemeMode
 import com.melody.app.ui.metro.MetroToggleSwitch
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
-import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
+import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
-import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
 import com.melody.app.ui.viewmodel.DeviceDspProfile
-import com.melody.app.ui.metro.wrapPanoramaPageIndex
-import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+enum class SettingsCategory(val title: String) {
+    APPEARANCE("appearance"),
+    TRUESOURCE("TrueSource"),
+    DSD("dsd"),
+    AUDIO_PLAYBACK("audio & playback"),
+    LIBRARY("library"),
+    ABOUT("about")
+}
 
 @Composable
-fun SettingsScreen(
+fun SettingsHubScreen(
+    themeMode: MetroThemeMode,
+    accent: MetroAccent,
+    customAccentHex: String? = null,
+    savedCustomAccents: List<String> = emptyList(),
+    animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
+    outputDevice: ActiveOutputDevice,
+    dspConfig: DspConfig,
+    bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
+    dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
+    dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
+    dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    gaplessPlayback: Boolean = true,
+    crossfadeSec: Int = 0,
+    autoScanOnStartup: Boolean = true,
+    excludedFoldersCount: Int = 0,
+    localLyrics: Boolean = true,
+    onOpenCategory: (SettingsCategory) -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val activeAccentLabel = remember(accent, customAccentHex, savedCustomAccents) {
+        val activeHex = customAccentHex
+        if (activeHex == null) {
+            accent.label.lowercase()
+        } else {
+            val customIdx = savedCustomAccents.indexOfFirst { it.equals(activeHex, ignoreCase = true) }
+            if (customIdx >= 0) "custom${customIdx + 1}" else activeHex.lowercase()
+        }
+    }
+    val categories = remember { SettingsCategory.entries }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .metroScreenBackground()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            item(key = "settings_hub_header") {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.metroListEntrance(index = 0)
+                ) {
+                    Text(
+                        text = "MELODY",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.5.sp,
+                        color = colors.onBackgroundMuted
+                    )
+                    Text(
+                        text = "settings",
+                        style = MaterialTheme.typography.displayMedium,
+                        color = colors.onBackground
+                    )
+                }
+            }
+
+            itemsIndexed(
+                items = categories,
+                key = { _, category -> category.name }
+            ) { idx, category ->
+                val subtitle = when (category) {
+                    SettingsCategory.APPEARANCE ->
+                        "${themeMode.label.lowercase()} · $activeAccentLabel · ${animationType.label}"
+                    SettingsCategory.TRUESOURCE ->
+                        "${bitPerfectOutputMode.label.lowercase()} · ${outputDevice.name} · ${if (dspConfig.bitPerfectMode) "dsp bypassed" else "os mixer"}"
+                    SettingsCategory.DSD ->
+                        if (dsdOutputMode == DsdOutputMode.DOP) {
+                            "dop (dsd over pcm) · 100% digital vol"
+                        } else {
+                            "pcm conversion · ${dsdConversionQuality.label.lowercase()} · ${dsdTargetPcmRate.label.lowercase()}"
+                        }
+                    SettingsCategory.AUDIO_PLAYBACK ->
+                        "${if (gaplessPlayback) "gapless" else "standard"} · replaygain ${dspConfig.replayGainMode.label.lowercase()} · crossfade ${if (crossfadeSec == 0) "off" else "${crossfadeSec}s"}"
+                    SettingsCategory.LIBRARY ->
+                        "${if (autoScanOnStartup) "auto-scan on" else "manual scan"} · $excludedFoldersCount excluded · ${if (localLyrics) "local lyrics" else "lyrics off"}"
+                    SettingsCategory.ABOUT ->
+                        "melody v${BuildConfig.VERSION_NAME} · diagnostics & licenses"
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .metroListEntrance(index = idx + 1)
+                        .metroTilt(onClick = { onOpenCategory(category) })
+                        .padding(vertical = 4.dp)
+                ) {
+                    Text(
+                        text = category.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.onBackground
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onBackgroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsCategoryScreen(
+    category: SettingsCategory,
     themeMode: MetroThemeMode,
     accent: MetroAccent,
     customAccentHex: String? = null,
@@ -132,6 +247,7 @@ fun SettingsScreen(
     dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
     dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
     bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
+    renegotiateOnDacConnect: Boolean = true,
     resumeOnLaunch: Boolean = true,
     pauseOnDisconnect: Boolean = true,
     autoPlayOnConnect: Boolean = false,
@@ -168,6 +284,7 @@ fun SettingsScreen(
     onSetKeepScreenOn: (Boolean) -> Unit = {},
     onSetLockScreenAlbumArt: (Boolean) -> Unit = {},
     onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
+    onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
     onUpdateDspConfig: (DspConfig) -> Unit = {},
     onSetAutoSwitchDsp: (Boolean) -> Unit = {},
     onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
@@ -198,12 +315,9 @@ fun SettingsScreen(
     onClearArtworkCache: () -> Unit = {},
     onExportDebugLog: () -> String = { "" },
     onCheckForUpdate: () -> Unit = {},
-    onOpenAudioInspection: () -> Unit = {},
-    initialTab: Int = 0,
-    onTabSelected: (Int) -> Unit = {}
+    onOpenAudioInspection: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
-    val motionConfig = LocalMetroMotionConfig.current
     val clipboardManager = LocalClipboardManager.current
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showAccentsPicker by remember { mutableStateOf(false) }
@@ -214,89 +328,52 @@ fun SettingsScreen(
             aboutStatusMessage = null
         }
     }
-    val tabs = remember { listOf("appearance", "audio & playback", "library", "about") }
-    val virtualCycles = 2000
-    val startCycle = virtualCycles / 2
-    val virtualPageCount = tabs.size * virtualCycles
-    val pagerState = rememberPagerState(
-        initialPage = startCycle * tabs.size + initialTab.coerceIn(0, tabs.lastIndex),
-        pageCount = { virtualPageCount }
-    )
-    val currentLogicalTab = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
-    LaunchedEffect(currentLogicalTab) {
-        onTabSelected(currentLogicalTab)
-    }
-    val scope = rememberCoroutineScope()
-
-    fun scrollToLogicalTab(targetLogical: Int) {
-        val safeTarget = targetLogical.coerceIn(0, tabs.lastIndex)
-        val rawDelta = safeTarget - currentLogicalTab
-        val half = tabs.size / 2
-        val shortestDelta = when {
-            rawDelta > half -> rawDelta - tabs.size
-            rawDelta < -half -> rawDelta + tabs.size
-            else -> rawDelta
-        }
-        val destVirtual = (pagerState.currentPage + shortestDelta).coerceIn(0, virtualPageCount - 1)
-        scope.launch {
-            val durationMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
-            if (durationMs <= 0) {
-                pagerState.scrollToPage(destVirtual)
-            } else {
-                pagerState.animateScrollToPage(
-                    destVirtual,
-                    animationSpec = tween(durationMillis = durationMs, easing = MetroPivotEaseOut)
-                )
-            }
-        }
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .metroScreenBackground()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        MetroPivotHeader(
-            title = "SETTINGS",
-            tabs = tabs,
-            pagerState = pagerState,
-            onSelectTab = ::scrollToLogicalTab,
-            onBack = null,
-            circular = true
-        )
-
-        HorizontalPager(
-            state = pagerState,
-            beyondViewportPageCount = 1,
-            contentPadding = PaddingValues(end = 32.dp),
-            flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
-            modifier = Modifier.weight(1f)
-        ) { page ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .metroScreenBackground()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.metroListEntrance(index = 0)
             ) {
-                when (wrapPanoramaPageIndex(page, tabs.size)) {
-                    0 -> {
-                        val activeAccentLabel = remember(accent, customAccentHex, savedCustomAccents) {
-                            val activeHex = customAccentHex
-                            if (activeHex == null) {
-                                accent.label.lowercase()
-                            } else {
-                                val customIdx = savedCustomAccents.indexOfFirst { it.equals(activeHex, ignoreCase = true) }
-                                if (customIdx >= 0) "custom${customIdx + 1}" else activeHex.lowercase()
-                            }
-                        }
+                Text(
+                    text = "SETTINGS",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp,
+                    color = colors.onBackgroundMuted
+                )
+                Text(
+                    text = category.title,
+                    style = MaterialTheme.typography.displayMedium,
+                    color = colors.onBackground
+                )
+            }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                            // Group 1 (no top section header)
-                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            when (category) {
+                SettingsCategory.APPEARANCE -> {
+                    val activeAccentLabel = remember(accent, customAccentHex, savedCustomAccents) {
+                        val activeHex = customAccentHex
+                        if (activeHex == null) {
+                            accent.label.lowercase()
+                        } else {
+                            val customIdx = savedCustomAccents.indexOfFirst { it.equals(activeHex, ignoreCase = true) }
+                            if (customIdx >= 0) "custom${customIdx + 1}" else activeHex.lowercase()
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        // Group 1 (no top section header)
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Box(modifier = Modifier.metroListEntrance(index = 1)) {
                                 MetroDropdownSelector(
                                     label = "background theme",
                                     selectedLabel = themeMode.label.lowercase(),
@@ -305,14 +382,18 @@ fun SettingsScreen(
                                     selectedOption = themeMode,
                                     onSelect = onSetThemeMode
                                 )
+                            }
 
+                            Box(modifier = Modifier.metroListEntrance(index = 2)) {
                                 MetroAccentSelectorBox(
                                     label = "accent colour",
                                     activeLabel = activeAccentLabel,
                                     accentColor = colors.accent,
                                     onClick = { showAccentsPicker = true }
                                 )
+                            }
 
+                            Box(modifier = Modifier.metroListEntrance(index = 3)) {
                                 MetroToggleSettingRow(
                                     title = "amoled mode",
                                     subtitle = if (colors.isDark) {
@@ -324,8 +405,10 @@ fun SettingsScreen(
                                     enabled = colors.isDark,
                                     onCheckedChange = onSetAmoledPureBlack
                                 )
+                            }
 
-                                val isAmoledActive = colors.isDark && amoledPureBlack
+                            val isAmoledActive = colors.isDark && amoledPureBlack
+                            Box(modifier = Modifier.metroListEntrance(index = 4)) {
                                 MetroToggleSettingRow(
                                     title = "album art gradient",
                                     subtitle = if (isAmoledActive) {
@@ -337,7 +420,9 @@ fun SettingsScreen(
                                     enabled = !isAmoledActive,
                                     onCheckedChange = onSetAlbumGradientEnabled
                                 )
+                            }
 
+                            Box(modifier = Modifier.metroListEntrance(index = 5)) {
                                 MetroToggleSettingRow(
                                     title = "artist background watermark",
                                     subtitle = "Subtle faded artist name behind Home and Collection",
@@ -345,144 +430,155 @@ fun SettingsScreen(
                                     onCheckedChange = onSetArtistWatermarkEnabled
                                 )
                             }
+                        }
 
-                            // Group 2 (MOTION)
-                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                MetroSectionHeader("MOTION")
+                        // Group 2 (MOTION)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.metroListEntrance(index = 6)
+                        ) {
+                            MetroSectionHeader("MOTION")
 
-                                MetroToggleSettingRow(
-                                    title = "metro animations",
-                                    subtitle = "Turnstile, 3D touch tilt, and feather list motion",
-                                    checked = animationsEnabled,
-                                    onCheckedChange = onSetAnimationsEnabled
-                                )
+                            MetroToggleSettingRow(
+                                title = "metro animations",
+                                subtitle = "Turnstile, 3D touch tilt, and feather list motion",
+                                checked = animationsEnabled,
+                                onCheckedChange = onSetAnimationsEnabled
+                            )
 
-                                MetroDropdownSelector(
-                                    label = "animation type",
-                                    selectedLabel = animationType.label,
-                                    options = MetroAnimationType.entries,
-                                    optionLabel = { it.label },
-                                    selectedOption = animationType,
-                                    onSelect = onSetAnimationType,
-                                    enabled = animationsEnabled
-                                )
+                            MetroDropdownSelector(
+                                label = "animation type",
+                                selectedLabel = animationType.label,
+                                options = MetroAnimationType.entries,
+                                optionLabel = { it.label },
+                                selectedOption = animationType,
+                                onSelect = onSetAnimationType,
+                                enabled = animationsEnabled
+                            )
 
-                                MetroDropdownSelector(
-                                    label = "parallax strength",
-                                    selectedLabel = parallaxStrength.label,
-                                    options = MetroParallaxStrength.entries,
-                                    optionLabel = { it.label },
-                                    selectedOption = parallaxStrength,
-                                    onSelect = onSetParallaxStrength,
-                                    enabled = animationsEnabled
-                                )
+                            MetroDropdownSelector(
+                                label = "parallax strength",
+                                selectedLabel = parallaxStrength.label,
+                                options = MetroParallaxStrength.entries,
+                                optionLabel = { it.label },
+                                selectedOption = parallaxStrength,
+                                onSelect = onSetParallaxStrength,
+                                enabled = animationsEnabled
+                            )
+                        }
+
+                        // Group 3 (NOW PLAYING & LAYOUT)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.metroListEntrance(index = 7)
+                        ) {
+                            MetroSectionHeader("NOW PLAYING & LAYOUT")
+
+                            MetroDropdownSelector(
+                                label = "startup tab",
+                                selectedLabel = startupTab.label.lowercase(),
+                                options = MetroStartupTab.entries,
+                                optionLabel = { it.label.lowercase() },
+                                selectedOption = startupTab,
+                                onSelect = onSetStartupTab
+                            )
+
+                            MetroDropdownSelector(
+                                label = "now playing controls",
+                                selectedLabel = nowPlayingControlStyle.label,
+                                options = NowPlayingControlStyle.entries,
+                                optionLabel = { it.label },
+                                selectedOption = nowPlayingControlStyle,
+                                onSelect = onSetNowPlayingControlStyle
+                            )
+
+                            MetroToggleSettingRow(
+                                title = "show audio quality badge",
+                                subtitle = "Show codec and sample rate on Now Playing and mini-player",
+                                checked = showAudioQualityBadge,
+                                onCheckedChange = onSetShowAudioQualityBadge
+                            )
+
+                            MetroToggleSettingRow(
+                                title = "keep screen on",
+                                subtitle = "Prevent display sleep while viewing Now Playing",
+                                checked = keepScreenOn,
+                                onCheckedChange = onSetKeepScreenOn
+                            )
+
+                            MetroToggleSettingRow(
+                                title = "lock screen album art",
+                                subtitle = "Expose cover artwork to system media notification",
+                                checked = lockScreenAlbumArt,
+                                onCheckedChange = onSetLockScreenAlbumArt
+                            )
+                        }
+                    }
+                }
+
+                SettingsCategory.TRUESOURCE -> {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        Text(
+                            text = "audio inspection",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onBackgroundMuted
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .border(2.dp, colors.onBackground, RectangleShape)
+                                .background(colors.background)
+                                .metroTilt(onClick = onOpenAudioInspection)
+                                .padding(horizontal = 14.dp)
+                        ) {
+                            Text(
+                                text = outputDevice.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            val badgeLabel = when {
+                                isBitExact -> "TrueSource"
+                                isDirectUsbActive -> "DIRECT USB"
+                                else -> "OS MIXER"
                             }
-
-                            // Group 3 (NOW PLAYING & LAYOUT)
-                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                MetroSectionHeader("NOW PLAYING & LAYOUT")
-
-                                MetroDropdownSelector(
-                                    label = "startup tab",
-                                    selectedLabel = startupTab.label.lowercase(),
-                                    options = MetroStartupTab.entries,
-                                    optionLabel = { it.label.lowercase() },
-                                    selectedOption = startupTab,
-                                    onSelect = onSetStartupTab
-                                )
-
-                                MetroDropdownSelector(
-                                    label = "now playing controls",
-                                    selectedLabel = nowPlayingControlStyle.label,
-                                    options = NowPlayingControlStyle.entries,
-                                    optionLabel = { it.label },
-                                    selectedOption = nowPlayingControlStyle,
-                                    onSelect = onSetNowPlayingControlStyle
-                                )
-
-                                MetroToggleSettingRow(
-                                    title = "show audio quality badge",
-                                    subtitle = "Show codec and sample rate on Now Playing and mini-player",
-                                    checked = showAudioQualityBadge,
-                                    onCheckedChange = onSetShowAudioQualityBadge
-                                )
-
-                                MetroToggleSettingRow(
-                                    title = "keep screen on",
-                                    subtitle = "Prevent display sleep while viewing Now Playing",
-                                    checked = keepScreenOn,
-                                    onCheckedChange = onSetKeepScreenOn
-                                )
-
-                                MetroToggleSettingRow(
-                                    title = "lock screen album art",
-                                    subtitle = "Expose cover artwork to system media notification",
-                                    checked = lockScreenAlbumArt,
-                                    onCheckedChange = onSetLockScreenAlbumArt
+                            val badgeAccent = isBitExact || isDirectUsbActive
+                            Box(
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        if (badgeAccent) colors.accent else colors.onBackgroundMuted,
+                                        RectangleShape
+                                    )
+                                    .background(if (isBitExact) colors.accent else Color.Transparent)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isBitExact -> colors.onAccent
+                                        isDirectUsbActive -> colors.accent
+                                        else -> colors.onBackgroundMuted
+                                    }
                                 )
                             }
                         }
                     }
 
-                    1 -> {
-                        val bitPerfect = dspConfig.bitPerfectMode
-                        val replayGainActive = !bitPerfect && dspConfig.replayGainMode != ReplayGainMode.OFF
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "audio inspection",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onBackgroundMuted
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .border(2.dp, colors.onBackground, RectangleShape)
-                                    .background(colors.background)
-                                    .metroTilt(onClick = onOpenAudioInspection)
-                                    .padding(horizontal = 14.dp)
-                            ) {
-                                Text(
-                                    text = outputDevice.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.onBackground,
-                                    maxLines = 1,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                val badgeLabel = when {
-                                    isBitExact -> "BIT-EXACT"
-                                    isDirectUsbActive -> "DIRECT USB"
-                                    else -> "OS MIXER"
-                                }
-                                val badgeAccent = isBitExact || isDirectUsbActive
-                                Box(
-                                    modifier = Modifier
-                                        .border(
-                                            1.dp,
-                                            if (badgeAccent) colors.accent else colors.onBackgroundMuted,
-                                            RectangleShape
-                                        )
-                                        .background(if (isBitExact) colors.accent else Color.Transparent)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        text = badgeLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = when {
-                                            isBitExact -> colors.onAccent
-                                            isDirectUsbActive -> colors.accent
-                                            else -> colors.onBackgroundMuted
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.metroListEntrance(index = 2)
+                    ) {
                         Text("active output device", style = metroSettingTitleStyle(), color = colors.onBackground)
                         Column(
                             modifier = Modifier
@@ -496,38 +592,147 @@ fun SettingsScreen(
                             Text("Supported Rates: ${outputDevice.supportedSampleRates.joinToString { "${it / 1000f}kHz" }}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
                             Text("Max Channels: ${outputDevice.maxChannelCount}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
                         }
+                    }
 
-                        Spacer(Modifier.height(8.dp))
-                        MetroSectionHeader("AUDIO OUTPUT & ENGINE")
-
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 3)
+                    ) {
+                        MetroSectionHeader("TrueSource OUTPUT")
                         BitPerfectOutputSelector(
                             selectedMode = bitPerfectOutputMode,
                             onSelectMode = onSelectBitPerfectOutputMode
                         )
+                    }
 
-                        BackgroundBatteryUsageSettingRow()
-
-                        MetroDropdownSelector(
-                            label = "dsd output mode",
-                            selectedLabel = dsdOutputMode.label,
-                            options = DsdOutputMode.entries,
-                            selectedOption = dsdOutputMode,
-                            optionLabel = { it.label },
-                            onSelect = onSetDsdOutputMode
+                    Box(modifier = Modifier.metroListEntrance(index = 4)) {
+                        MetroToggleSettingRow(
+                            title = "re-negotiate when dac connects",
+                            subtitle = "Automatically re-initialize output path when a USB DAC attaches",
+                            checked = renegotiateOnDacConnect,
+                            onCheckedChange = onSetRenegotiateOnDacConnect
                         )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 5)) {
+                        BackgroundBatteryUsageSettingRow()
+                    }
+
+                    if (dspConfig.bitPerfectMode) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .metroListEntrance(index = 6)
+                                .border(1.dp, colors.accent, RectangleShape)
+                                .background(colors.surfaceElevated)
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = "TrueSource mode is active — EQ, DSP effects, ReplayGain, and Crossfade are bypassed.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackground
+                            )
+                        }
+                    }
+                }
+
+                SettingsCategory.DSD -> {
+                    val isDop = dsdOutputMode == DsdOutputMode.DOP
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        MetroSectionHeader("DSD OUTPUT")
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            MetroDropdownSelector(
+                                label = "dsd output mode",
+                                selectedLabel = dsdOutputMode.label,
+                                options = DsdOutputMode.entries,
+                                selectedOption = dsdOutputMode,
+                                optionLabel = { it.label },
+                                onSelect = onSetDsdOutputMode
+                            )
+                            Text(
+                                text = dsdOutputMode.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onBackgroundMuted
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 2)
+                    ) {
+                        MetroSectionHeader("PCM CONVERSION")
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 3)) {
+                        MetroDropdownSelector(
+                            label = "dsd conversion quality",
+                            selectedLabel = dsdConversionQuality.label,
+                            options = DsdConversionQuality.entries,
+                            selectedOption = dsdConversionQuality,
+                            optionLabel = { it.label },
+                            onSelect = onSetDsdConversionQuality,
+                            enabled = !isDop
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 4)) {
+                        MetroDropdownSelector(
+                            label = "dsd target pcm rate",
+                            selectedLabel = dsdTargetPcmRate.label,
+                            options = DsdTargetPcmRate.entries,
+                            selectedOption = dsdTargetPcmRate,
+                            optionLabel = { it.label },
+                            onSelect = onSetDsdTargetPcmRate,
+                            enabled = !isDop
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 5)
+                            .border(1.dp, colors.border, RectangleShape)
+                            .background(colors.surfaceElevated)
+                            .padding(14.dp)
+                    ) {
                         Text(
-                            text = dsdOutputMode.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "DoP requires TrueSource (direct usb or android native) at 100% digital volume and a DoP-capable DAC. PCM conversion works on all DACs.",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = colors.onBackgroundMuted
                         )
+                    }
+                }
 
+                SettingsCategory.AUDIO_PLAYBACK -> {
+                    val bitPerfect = dspConfig.bitPerfectMode
+                    val replayGainActive = !bitPerfect && dspConfig.replayGainMode != ReplayGainMode.OFF
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        MetroSectionHeader("PLAYBACK ENGINE")
                         MetroToggleSettingRow(
                             title = "gapless playback",
                             subtitle = "Seamless track-to-track transitions without silence gaps",
                             checked = gaplessPlayback,
                             onCheckedChange = onSetGaplessPlayback
                         )
+                    }
 
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.metroListEntrance(index = 2)
+                    ) {
                         MetroDropdownSelector(
                             label = "replaygain",
                             selectedLabel = dspConfig.replayGainMode.label,
@@ -539,7 +744,7 @@ fun SettingsScreen(
                         )
                         if (bitPerfect) {
                             Text(
-                                text = "ReplayGain and Crossfade are disabled while bit-perfect playback is active",
+                                text = "ReplayGain and Crossfade are disabled while TrueSource playback is active",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onBackgroundMuted
                             )
@@ -561,7 +766,9 @@ fun SettingsScreen(
                                 enabled = replayGainActive
                             )
                         }
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 3)) {
                         MetroSliderSettingRow(
                             title = "crossfade",
                             valueLabel = if (crossfadeSec == 0) "0s (off)" else "${crossfadeSec}s",
@@ -575,7 +782,9 @@ fun SettingsScreen(
                             maxLabel = "12s",
                             enabled = !bitPerfect
                         )
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 4)) {
                         MetroDropdownSelector(
                             label = "audio focus & ducking",
                             selectedLabel = audioFocusMode.label,
@@ -584,124 +793,111 @@ fun SettingsScreen(
                             optionLabel = { it.label },
                             onSelect = onSetAudioFocusMode
                         )
+                    }
 
-                        MetroDropdownSelector(
-                            label = "dsd conversion quality",
-                            selectedLabel = dsdConversionQuality.label,
-                            options = DsdConversionQuality.entries,
-                            selectedOption = dsdConversionQuality,
-                            optionLabel = { it.label },
-                            onSelect = onSetDsdConversionQuality
-                        )
+                    Spacer(Modifier.height(8.dp))
+                    MetroSectionHeader("DSP & EFFECTS")
 
-                        MetroDropdownSelector(
-                            label = "dsd target pcm rate",
-                            selectedLabel = dsdTargetPcmRate.label,
-                            options = DsdTargetPcmRate.entries,
-                            selectedOption = dsdTargetPcmRate,
-                            optionLabel = { it.label },
-                            onSelect = onSetDsdTargetPcmRate
-                        )
+                    MetroToggleSettingRow(
+                        title = "crossfeed",
+                        subtitle = "Natural speaker-like headphone staging",
+                        checked = dspConfig.crossfeedEnabled,
+                        enabled = !bitPerfect,
+                        onCheckedChange = { onUpdateDspConfig(dspConfig.copy(crossfeedEnabled = it)) }
+                    )
 
-                        Spacer(Modifier.height(8.dp))
-                        MetroSectionHeader("DSP & EFFECTS")
-
-                        MetroToggleSettingRow(
-                            title = "crossfeed",
-                            subtitle = "Natural speaker-like headphone staging",
-                            checked = dspConfig.crossfeedEnabled,
-                            enabled = !bitPerfect,
-                            onCheckedChange = { onUpdateDspConfig(dspConfig.copy(crossfeedEnabled = it)) }
-                        )
-
-                        if (dspConfig.crossfeedEnabled) {
-                            MetroSliderSettingRow(
-                                title = "crossfeed level",
-                                valueLabel = "${(dspConfig.crossfeedLevel * 100f).roundToInt()}%",
-                                subtitle = "Amount of cross-channel blending",
-                                value = dspConfig.crossfeedLevel.coerceIn(0f, 0.75f),
-                                onValueChange = { onUpdateDspConfig(dspConfig.copy(crossfeedLevel = it.coerceIn(0f, 0.75f))) },
-                                valueRange = 0f..0.75f,
-                                minLabel = "0%",
-                                maxLabel = "75%",
-                                enabled = !bitPerfect
-                            )
-                        }
-
+                    if (dspConfig.crossfeedEnabled) {
                         MetroSliderSettingRow(
-                            title = "stereo balance",
-                            valueLabel = when {
-                                dspConfig.balance < -0.05f -> "L ${(-dspConfig.balance * 100f).roundToInt()}%"
-                                dspConfig.balance > 0.05f -> "R ${(dspConfig.balance * 100f).roundToInt()}%"
-                                else -> "Center"
-                            },
-                            subtitle = "Shift left/right output balance",
-                            value = dspConfig.balance.coerceIn(-1f, 1f),
-                            onValueChange = { onUpdateDspConfig(dspConfig.copy(balance = it.coerceIn(-1f, 1f))) },
-                            valueRange = -1f..1f,
-                            minLabel = "L 100%",
-                            maxLabel = "R 100%",
+                            title = "crossfeed level",
+                            valueLabel = "${(dspConfig.crossfeedLevel * 100f).roundToInt()}%",
+                            subtitle = "Amount of cross-channel blending",
+                            value = dspConfig.crossfeedLevel.coerceIn(0f, 0.75f),
+                            onValueChange = { onUpdateDspConfig(dspConfig.copy(crossfeedLevel = it.coerceIn(0f, 0.75f))) },
+                            valueRange = 0f..0.75f,
+                            minLabel = "0%",
+                            maxLabel = "75%",
                             enabled = !bitPerfect
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "auto-assign eq/dsp to this device",
-                            subtitle = if (linkedProfile != null) {
-                                "Linked: ${linkedProfile.label}"
-                            } else {
-                                "Link current EQ/DSP profile to ${outputDevice.deviceKey}"
-                            },
-                            checked = linkedProfile != null,
-                            onCheckedChange = onToggleLinkCurrentDevice
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "auto-switch profiles by device",
-                            subtitle = "Automatically load saved EQ/DSP when output changes",
-                            checked = autoSwitchDsp,
-                            onCheckedChange = onSetAutoSwitchDsp
-                        )
-
-                        Spacer(Modifier.height(8.dp))
-                        MetroSectionHeader("PLAYBACK & CONTROLS")
-
-                        MetroToggleSettingRow(
-                            title = "resume on app launch",
-                            subtitle = "Restore last played track, queue, and exact position",
-                            checked = resumeOnLaunch,
-                            onCheckedChange = onSetResumeOnLaunch
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "pause on disconnect",
-                            subtitle = "Pause playback when headphones or Bluetooth disconnect",
-                            checked = pauseOnDisconnect,
-                            onCheckedChange = onSetPauseOnDisconnect
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "auto-play on connect",
-                            subtitle = "Resume playback when a wired headset or Bluetooth connects",
-                            checked = autoPlayOnConnect,
-                            onCheckedChange = onSetAutoPlayOnConnect
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "swipe mini-player to skip",
-                            subtitle = "Swipe left or right on the mini-player to change tracks",
-                            checked = swipeMiniPlayerToSkip,
-                            onCheckedChange = onSetSwipeMiniPlayerToSkip
-                        )
-
-                        MetroToggleSettingRow(
-                            title = "volume button track skip",
-                            subtitle = "Long-press volume up/down to skip while screen is off or locked",
-                            checked = volumeButtonSkip,
-                            onCheckedChange = onSetVolumeButtonSkip
                         )
                     }
 
-                    2 -> {
+                    MetroSliderSettingRow(
+                        title = "stereo balance",
+                        valueLabel = when {
+                            dspConfig.balance < -0.05f -> "L ${(-dspConfig.balance * 100f).roundToInt()}%"
+                            dspConfig.balance > 0.05f -> "R ${(dspConfig.balance * 100f).roundToInt()}%"
+                            else -> "Center"
+                        },
+                        subtitle = "Shift left/right output balance",
+                        value = dspConfig.balance.coerceIn(-1f, 1f),
+                        onValueChange = { onUpdateDspConfig(dspConfig.copy(balance = it.coerceIn(-1f, 1f))) },
+                        valueRange = -1f..1f,
+                        minLabel = "L 100%",
+                        maxLabel = "R 100%",
+                        enabled = !bitPerfect
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "auto-assign eq/dsp to this device",
+                        subtitle = if (linkedProfile != null) {
+                            "Linked: ${linkedProfile.label}"
+                        } else {
+                            "Link current EQ/DSP profile to ${outputDevice.deviceKey}"
+                        },
+                        checked = linkedProfile != null,
+                        onCheckedChange = onToggleLinkCurrentDevice
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "auto-switch profiles by device",
+                        subtitle = "Automatically load saved EQ/DSP when output changes",
+                        checked = autoSwitchDsp,
+                        onCheckedChange = onSetAutoSwitchDsp
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    MetroSectionHeader("PLAYBACK & CONTROLS")
+
+                    MetroToggleSettingRow(
+                        title = "resume on app launch",
+                        subtitle = "Restore last played track, queue, and exact position",
+                        checked = resumeOnLaunch,
+                        onCheckedChange = onSetResumeOnLaunch
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "pause on disconnect",
+                        subtitle = "Pause playback when headphones or Bluetooth disconnect",
+                        checked = pauseOnDisconnect,
+                        onCheckedChange = onSetPauseOnDisconnect
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "auto-play on connect",
+                        subtitle = "Resume playback when a wired headset or Bluetooth connects",
+                        checked = autoPlayOnConnect,
+                        onCheckedChange = onSetAutoPlayOnConnect
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "swipe mini-player to skip",
+                        subtitle = "Swipe left or right on the mini-player to change tracks",
+                        checked = swipeMiniPlayerToSkip,
+                        onCheckedChange = onSetSwipeMiniPlayerToSkip
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "volume button track skip",
+                        subtitle = "Long-press volume up/down to skip while screen is off or locked",
+                        checked = volumeButtonSkip,
+                        onCheckedChange = onSetVolumeButtonSkip
+                    )
+                }
+
+                SettingsCategory.LIBRARY -> {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
                         MetroSectionHeader("SCANNING & FOLDERS")
 
                         MetroButton(
@@ -711,30 +907,36 @@ fun SettingsScreen(
                             onClick = onRescanLibrary,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
 
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            MetroButton(
-                                text = "add music folder",
-                                onClick = onPickSafFolder,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = "Grant folder access",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted
-                            )
-                        }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(index = 2),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        MetroButton(
+                            text = "add music folder",
+                            onClick = onPickSafFolder,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Grant folder access",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 3)) {
                         MetroToggleSettingRow(
                             title = "auto-scan on startup",
                             subtitle = "Check for new or removed audio files when Melody launches",
                             checked = autoScanOnStartup,
                             onCheckedChange = onSetAutoScanOnStartup
                         )
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 4)) {
                         MetroSliderSettingRow(
                             title = "minimum song length",
                             valueLabel = if (minTrackDurationSec == 0) "0s (off)" else "${minTrackDurationSec}s",
@@ -749,7 +951,12 @@ fun SettingsScreen(
                             minLabel = "0s (off)",
                             maxLabel = "60s max"
                         )
+                    }
 
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.metroListEntrance(index = 5)
+                    ) {
                         Text("excluded folders", style = metroSettingTitleStyle(), color = colors.onBackground)
                         MetroButton(
                             text = "pick folder to exclude",
@@ -775,8 +982,14 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
 
-                        Spacer(Modifier.height(8.dp))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 6)
+                    ) {
                         MetroSectionHeader("METADATA & LYRICS")
 
                         MetroDropdownSelector(
@@ -787,59 +1000,120 @@ fun SettingsScreen(
                             selectedOption = albumArtPriority,
                             onSelect = onSetAlbumArtPriority
                         )
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 7)) {
                         MetroToggleSettingRow(
                             title = "split multi-artist tags",
                             subtitle = "Parse ,, ;, feat., and / delimiters to avoid duplicate Artists entries",
                             checked = splitMultiArtist,
                             onCheckedChange = onSetSplitMultiArtist
                         )
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 8)) {
                         MetroToggleSettingRow(
                             title = "local lyrics",
                             subtitle = "Read embedded lyrics tags and matching .lrc sidecar files",
                             checked = localLyrics,
                             onCheckedChange = onSetLocalLyrics
                         )
+                    }
 
-                        Spacer(Modifier.height(8.dp))
-                        MetroSectionHeader("BACKUP & MAINTENANCE")
+                    Spacer(Modifier.height(8.dp))
+                    MetroSectionHeader("BACKUP & MAINTENANCE")
 
-                        Column(
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("backup & restore", style = metroSettingTitleStyle(), color = colors.onBackground)
+                        Text(
+                            text = "Save or restore playlists, favourites, and play counts as JSON",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("backup & restore", style = metroSettingTitleStyle(), color = colors.onBackground)
-                            Text(
-                                text = "Save or restore playlists, favourites, and play counts as JSON",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted
+                            MetroButton(
+                                text = "export backup",
+                                onClick = onExportBackup,
+                                modifier = Modifier.weight(1f)
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                MetroButton(
-                                    text = "export backup",
-                                    onClick = onExportBackup,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                MetroButton(
-                                    text = "import backup",
-                                    onClick = onImportBackup,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                            MetroButton(
+                                text = "import backup",
+                                onClick = onImportBackup,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
+                    }
 
-                        val cacheMb = artworkCacheSizeBytes / (1024.0 * 1024.0)
+                    val cacheMb = artworkCacheSizeBytes / (1024.0 * 1024.0)
+                    MetroButton(
+                        text = String.format("clear artwork cache (%.1f MB)", cacheMb),
+                        onClick = onClearArtworkCache,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (!libraryStatusMessage.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.accent)
+                                .background(colors.surfaceElevated)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = libraryStatusMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackground
+                            )
+                        }
+                    }
+                }
+
+                SettingsCategory.ABOUT -> {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        Text(
+                            text = "melody",
+                            style = MaterialTheme.typography.displayMedium.copy(
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = (-0.5).sp
+                            ),
+                            color = colors.onBackground
+                        )
+                        Text(
+                            text = "version ${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        Text(
+                            text = "metro hi-res music player",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onBackground
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(index = 2),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         MetroButton(
-                            text = String.format("clear artwork cache (%.1f MB)", cacheMb),
-                            onClick = onClearArtworkCache,
+                            text = if (isCheckingForUpdate) "checking for updates..." else "check for update",
+                            enabled = !isCheckingForUpdate,
+                            onClick = onCheckForUpdate,
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        if (!libraryStatusMessage.isNullOrBlank()) {
+                        if (!updateAboutStatusMessage.isNullOrBlank()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -848,7 +1122,7 @@ fun SettingsScreen(
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text(
-                                    text = libraryStatusMessage,
+                                    text = updateAboutStatusMessage,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onBackground
                                 )
@@ -856,58 +1130,12 @@ fun SettingsScreen(
                         }
                     }
 
-                    3 -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "melody",
-                                style = MaterialTheme.typography.displayMedium.copy(
-                                    fontSize = 36.sp,
-                                    fontWeight = FontWeight.Light,
-                                    letterSpacing = (-0.5).sp
-                                ),
-                                color = colors.onBackground
-                            )
-                            Text(
-                                text = "version ${BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted
-                            )
-                            Text(
-                                text = "metro hi-res music player",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onBackground
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            MetroButton(
-                                text = if (isCheckingForUpdate) "checking for updates..." else "check for update",
-                                enabled = !isCheckingForUpdate,
-                                onClick = onCheckForUpdate,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            if (!updateAboutStatusMessage.isNullOrBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, colors.accent)
-                                        .background(colors.surfaceElevated)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = updateAboutStatusMessage,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onBackground
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(8.dp))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 3)
+                    ) {
                         MetroSectionHeader("AUDIO ENGINE")
 
                         Column(
@@ -920,15 +1148,22 @@ fun SettingsScreen(
                             Text("Media3 / ExoPlayer", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
                             Text("PCM Pipeline: 32-bit float / 16-bit PCM", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
                             Text(
-                                text = "Bit-Perfect Mode: ${if (dspConfig.bitPerfectMode) "Enabled (DSP bypassed)" else "Disabled (DSP active)"}",
+                                text = "TrueSource Mode: ${if (dspConfig.bitPerfectMode) "Enabled (DSP bypassed)" else "Disabled (DSP active)"}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onBackgroundMuted
                             )
                         }
+                    }
 
-                        Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 4)
+                    ) {
                         MetroSectionHeader("DIAGNOSTICS & CREDITS")
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 5)) {
                         MetroButton(
                             text = "export debug log",
                             onClick = {
@@ -940,35 +1175,37 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 6)) {
                         MetroButton(
                             text = "open-source licenses",
                             onClick = { showLicensesDialog = true },
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
 
-                        if (!aboutStatusMessage.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, colors.accent)
-                                    .background(colors.surfaceElevated)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = aboutStatusMessage.orEmpty(),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onBackground
-                                )
-                            }
+                    if (!aboutStatusMessage.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .metroListEntrance(index = 7)
+                                .border(1.dp, colors.accent)
+                                .background(colors.surfaceElevated)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = aboutStatusMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackground
+                            )
                         }
                     }
                 }
             }
         }
-    }
 
-    if (showLicensesDialog) {
+        if (showLicensesDialog) {
         val licenses = remember {
             listOf(
                 "AndroidX Media3 / ExoPlayer" to "Apache License 2.0",

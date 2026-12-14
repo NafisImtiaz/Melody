@@ -855,7 +855,7 @@ class MelodyViewModel @Inject constructor(
                     if (!dspPrefsLoaded || !_autoSwitchDsp.value) return@collect
                     val profile = _deviceProfiles.value[deviceKey] ?: return@collect
                     if (_dspConfig.value.bitPerfectMode) {
-                        showDspBanner("bit-perfect active — ${profile.label} for $deviceKey bypassed")
+                        showDspBanner("TrueSource active — ${profile.label} for $deviceKey bypassed")
                     } else {
                         applyDeviceProfile(profile)
                         showDspBanner("loaded preset: ${profile.label} for $deviceKey")
@@ -2336,7 +2336,7 @@ class MelodyViewModel @Inject constructor(
 
     fun resetBitPerfectRoute() {
         usbDacManager.resetBitPerfectRoute()
-        showAudioInspectionBanner("bit-perfect route reset")
+        showAudioInspectionBanner("TrueSource route reset")
     }
 
     fun readUsbDescriptors() {
@@ -2367,7 +2367,7 @@ class MelodyViewModel @Inject constructor(
                     if (s.supportedBitDepths.isEmpty()) "[UNKNOWN]" else s.supportedBitDepths.joinToString { "${it}b" }
                 }, maxCh=${if (s.maxChannelCount > 0) s.maxChannelCount else "[UNKNOWN]"}"
             )
-            appendLine("bit-perfect support: ${s.bitPerfectSupportNote}")
+            appendLine("TrueSource support: ${s.bitPerfectSupportNote}")
             appendLine(
                 "source: ${
                     if (!s.hasActiveTrack) "[UNKNOWN] no active track" else "${s.sourceSampleRateHz}Hz / ${if (s.sourceBitDepth > 0) "${s.sourceBitDepth}b" else "[UNKNOWN]"} / ${s.sourceChannelCount}ch (${s.sourceCodecLabel})"
@@ -2377,7 +2377,7 @@ class MelodyViewModel @Inject constructor(
                 if (s.directUsbActive) {
                     "requested: direct usb uac 2.0"
                 } else {
-                    "requested bit-perfect: ${s.requestedBitPerfect}"
+                    "requested TrueSource: ${s.requestedBitPerfect}"
                 }
             )
             appendLine(
@@ -2474,7 +2474,7 @@ class MelodyViewModel @Inject constructor(
         val bitPerfectReason = when {
             !hasTrack -> "[UNKNOWN] no active playback"
             streamTel.directUsbActive && !dspCfg.bitPerfectMode ->
-                "[VERIFIED] bit-perfect output request is off (os mixer)"
+                "[VERIFIED] TrueSource output request is off (os mixer)"
             streamTel.directUsbActive && !dspBypassed ->
                 "[VERIFIED] dsp stage active (not bypassed)"
             streamTel.directUsbActive && isDsdPcmConverted && effectiveStreamRate > 0 ->
@@ -2488,10 +2488,10 @@ class MelodyViewModel @Inject constructor(
             streamTel.directUsbActive ->
                 "[UNKNOWN] awaiting direct usb stream lock (src=${srcRate}Hz, usb=${effectiveStreamRate}Hz)"
             Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
-                "[VERIFIED] android api ${Build.VERSION.SDK_INT} < 34 (no bit-perfect mixer api)"
+                "[VERIFIED] android api ${Build.VERSION.SDK_INT} < 34 (no TrueSource mixer api)"
             !usbTel.isUsbDac -> "[VERIFIED] output is ${usbTel.deviceTypeLabel}, not a usb dac"
-            !dspCfg.bitPerfectMode -> "[VERIFIED] bit-perfect output request is off (os mixer)"
-            !usbTel.bitPerfectMixerGranted -> "[VERIFIED] android bit-perfect mixer not granted"
+            !dspCfg.bitPerfectMode -> "[VERIFIED] TrueSource output request is off (os mixer)"
+            !usbTel.bitPerfectMixerGranted -> "[VERIFIED] android TrueSource mixer not granted"
             !dspBypassed -> "[VERIFIED] dsp stage active (not bypassed)"
             streamTel.playerVolume != 1.0f -> "[VERIFIED] player gain != 1.0 (${streamTel.playerVolume})"
             effectiveStreamRate <= 0 || srcRate <= 0 -> "[UNKNOWN] awaiting audiotrack stream initialization"
@@ -2521,7 +2521,7 @@ class MelodyViewModel @Inject constructor(
             if (dspCfg.softLimiterEnabled) add("soft limiter")
         }
         val processingSummary = when {
-            dspCfg.bitPerfectMode -> "[VERIFIED] bypassed (bit-perfect mode)"
+            dspCfg.bitPerfectMode -> "[VERIFIED] bypassed (TrueSource mode)"
             activeStages.isEmpty() -> "[VERIFIED] float32 pass-through (all dsp stages off)"
             else -> "[VERIFIED] active: ${activeStages.joinToString(", ")}"
         }
@@ -2710,7 +2710,7 @@ class MelodyViewModel @Inject constructor(
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})")
             appendLine("Output: ${dev.name} (USB DAC: ${dev.isUsbDac}, Max Ch: ${dev.maxChannelCount})")
             appendLine("Engine: Media3 / ExoPlayer | Pipeline: 32-bit float / 16-bit PCM")
-            appendLine("Bit-Perfect: ${dsp.bitPerfectMode} | ReplayGain: ${dsp.replayGainMode.label} (${dsp.replayGainPreAmpDb} dB)")
+            appendLine("TrueSource: ${dsp.bitPerfectMode} | ReplayGain: ${dsp.replayGainMode.label} (${dsp.replayGainPreAmpDb} dB)")
             appendLine("Last Playback Error: $err")
         }
     }

@@ -13,6 +13,7 @@ hiltNavigationCompose = "1.2.0"
 room = "2.6.1"
 media3 = "1.5.0"
 coil = "2.7.0"
+taglib = "1.0.5"
 coroutines = "1.9.0"
 documentfile = "1.0.1"
 datastore = "1.1.1"
@@ -49,6 +50,7 @@ media3-common = { group = "androidx.media3", name = "media3-common", version.ref
 media3-ffmpeg-decoder = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version = "1.5.0+1" }
 
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+taglib = { group = "io.github.kyant0", name = "taglib", version.ref = "taglib" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }

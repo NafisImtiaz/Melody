@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -51,6 +52,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -308,11 +311,17 @@ fun <T> TurnstileTransition(
         )
     }
     val animationsActive = effectiveConfig.enabled && effectiveConfig.effectiveOverallSpeed() > 0.01f
+    val currentTargetState by rememberUpdatedState(targetState)
+    val currentAnimationsActive by rememberUpdatedState(animationsActive)
     val currentForward by rememberUpdatedState(forward)
     val currentSlideUp by rememberUpdatedState(slideUpFromBottom)
     val currentConfig by rememberUpdatedState(effectiveConfig)
+    val currentOnPhaseChanged by rememberUpdatedState(onPhaseChanged)
+    val currentOnAppBarStateChanged by rememberUpdatedState(onAppBarStateChanged)
+    val currentOnDisplayedStateChanged by rememberUpdatedState(onDisplayedStateChanged)
 
     var activeState by remember { mutableStateOf(targetState) }
+    var visibleState by remember { mutableStateOf(targetState) }
     var outgoingState by remember { mutableStateOf<T?>(null) }
     var phase by remember { mutableStateOf(TurnstilePhase.Idle) }
     var activeForward by remember { mutableStateOf(forward) }
@@ -325,73 +334,275 @@ fun <T> TurnstileTransition(
     val alphaAnim = remember { Animatable(1f) }
     val appBarAnim = remember { Animatable(1f) }
 
-    LaunchedEffect(targetState, animationsActive) {
-        if (targetState == activeState && outgoingState == null && phase == TurnstilePhase.Idle) {
-            return@LaunchedEffect
+    LaunchedEffect(Unit) {
+        suspend fun settleIdle(settledState: T) {
+            outgoingState = null
+            activeSlideUp = false
+            activeState = settledState
+            visibleState = settledState
+            phase = TurnstilePhase.Idle
+            animProgress.snapTo(1f)
+            alphaAnim.snapTo(1f)
+            appBarAnim.snapTo(1f)
+            currentOnPhaseChanged(TurnstilePhase.Idle)
+            currentOnAppBarStateChanged(
+                TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
+            )
+            currentOnDisplayedStateChanged(settledState)
         }
 
-        try {
-            if (!animationsActive) {
-                outgoingState = null
-                activeSlideUp = false
-                activeState = targetState
-                onDisplayedStateChanged(targetState)
-                phase = TurnstilePhase.Idle
-                onPhaseChanged(TurnstilePhase.Idle)
-                animProgress.snapTo(1f)
-                alphaAnim.snapTo(1f)
-                appBarAnim.snapTo(1f)
-                onAppBarStateChanged(TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false))
-                return@LaunchedEffect
-            }
+        snapshotFlow { currentTargetState to currentAnimationsActive }
+            .distinctUntilChanged()
+            .collectLatest { (nextTarget, animOn) ->
+                if (nextTarget == visibleState && nextTarget == activeState && outgoingState == null && phase == TurnstilePhase.Idle) {
+                    return@collectLatest
+                }
 
-            val cfg = currentConfig
-            val dirForward = currentForward
-            val style = cfg.animationType
-            val useSlideUp = currentSlideUp && dirForward
-            if (useSlideUp) {
-                activeSlideUp = true
-                activeForward = true
+                if (!animOn) {
+                    settleIdle(nextTarget)
+                    return@collectLatest
+                }
+
+                // Rapid back-and-forth (e.g. A -> B -> A while A is still exiting):
+                // skip re-exiting A and settle cleanly without flashing B or freezing mid-turn.
+                if (nextTarget == visibleState) {
+                    settleIdle(nextTarget)
+                    return@collectLatest
+                }
+
+                val cfg = currentConfig
+                val dirForward = currentForward
+                val style = cfg.animationType
+                val useSlideUp = currentSlideUp && dirForward
+                val fromState = visibleState
+
+                if (useSlideUp) {
+                    activeSlideUp = true
+                    activeForward = true
+                    activeType = style
+                    outgoingState = fromState
+                    activeState = nextTarget
+                    visibleState = nextTarget
+                    currentOnDisplayedStateChanged(nextTarget)
+                    animProgress.snapTo(0f)
+                    alphaAnim.snapTo(1f)
+                    phase = TurnstilePhase.Entering
+                    currentOnPhaseChanged(TurnstilePhase.Entering)
+                    val appBarOffsetDp = TURNSTILE_APPBAR_OFFSET_DP
+                    currentOnAppBarStateChanged(
+                        TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
+                    )
+                    val slideUpMs = cfg.scaleDuration(MINI_PLAYER_SLIDE_UP_MS)
+                    val barDelayMs = cfg.scaleDelay(80L)
+                    val barRiseMs = cfg.scaleDuration(140)
+                    coroutineScope {
+                        launch {
+                            if (slideUpMs <= 0) {
+                                animProgress.snapTo(1f)
+                            } else {
+                                animProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = slideUpMs, easing = TurnstileDecelerateEasing)
+                                )
+                            }
+                        }
+                        launch {
+                            if (barDelayMs > 0L) delay(barDelayMs)
+                            appBarAnim.snapTo(0f)
+                            if (barRiseMs <= 0) {
+                                appBarAnim.snapTo(1f)
+                                currentOnAppBarStateChanged(
+                                    TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
+                                )
+                            } else {
+                                appBarAnim.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = barRiseMs, easing = FastOutSlowInEasing)
+                                ) {
+                                    currentOnAppBarStateChanged(
+                                        TurnstileAppBarState(
+                                            alpha = value,
+                                            translationYDp = appBarOffsetDp * (1f - value),
+                                            isTransitioning = value < 1f
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    settleIdle(nextTarget)
+                    return@collectLatest
+                }
+
+                activeSlideUp = false
+                activeForward = dirForward
                 activeType = style
-                outgoingState = activeState
-                activeState = targetState
-                onDisplayedStateChanged(targetState)
+
+                val isTurnstileStyle = style == MetroAnimationType.TURNSTILE ||
+                    style == MetroAnimationType.TURNSTILE_WHOLE_PAGE
+                val appBarOffsetDp = if (style == MetroAnimationType.FADE) 0f else TURNSTILE_APPBAR_OFFSET_DP
+
+                // Mount incoming screen at alpha = 0f immediately so Compose measures/lays it out in parallel during Exit.
+                // visibleState remains fromState until Exiting completes and clears outgoingState.
+                outgoingState = fromState
+                activeState = nextTarget
+                phase = TurnstilePhase.Exiting
+                currentOnPhaseChanged(TurnstilePhase.Exiting)
                 animProgress.snapTo(0f)
                 alphaAnim.snapTo(1f)
-                phase = TurnstilePhase.Entering
-                onPhaseChanged(TurnstilePhase.Entering)
-                val appBarOffsetDp = TURNSTILE_APPBAR_OFFSET_DP
-                onAppBarStateChanged(
-                    TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-                )
-                val slideUpMs = cfg.scaleDuration(MINI_PLAYER_SLIDE_UP_MS)
-                val barDelayMs = cfg.scaleDelay(80L)
-                val barRiseMs = cfg.scaleDuration(140)
+                appBarAnim.snapTo(1f)
+
+                val exitMs = when (style) {
+                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                        cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_OUT_MS else TURNSTILE_BACK_OUT_MS, isPage = true)
+                    MetroAnimationType.CLASSIC -> cfg.scaleDuration(CLASSIC_EXIT_MS, isPage = true)
+                    MetroAnimationType.ZOOM -> cfg.scaleDuration(ZOOM_EXIT_MS, isPage = true)
+                    MetroAnimationType.FADE -> cfg.scaleDuration(FADE_EXIT_MS, isPage = true)
+                }
+                val exitOpaqueMs = when (style) {
+                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                        cfg.scaleDelay(if (dirForward) TURNSTILE_FORWARD_OUT_OPAQUE_MS else TURNSTILE_BACK_OUT_OPAQUE_MS, isPage = true)
+                    MetroAnimationType.CLASSIC -> (exitMs * 0.65f).roundToLong()
+                    MetroAnimationType.ZOOM, MetroAnimationType.FADE -> 0L
+                }
+                val exitFadeMs = when (style) {
+                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                        cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_OUT_FADE_MS else TURNSTILE_BACK_OUT_FADE_MS, isPage = true)
+                    MetroAnimationType.CLASSIC -> (exitMs - exitOpaqueMs.toInt()).coerceAtLeast(1)
+                    MetroAnimationType.ZOOM, MetroAnimationType.FADE -> exitMs
+                }
+                val gapMs = if (isTurnstileStyle) {
+                    cfg.scaleDelay(if (dirForward) TURNSTILE_FORWARD_GAP_MS else TURNSTILE_BACK_GAP_MS, isPage = true)
+                } else {
+                    0L
+                }
+                val appBarDropMs = cfg.scaleDuration(TURNSTILE_APPBAR_DROP_MS, isPage = true)
+                val exitEasing = if (isTurnstileStyle) TurnstileAccelerateEasing else MetroEaseIn
+
                 coroutineScope {
+                    // Drop outgoing AppBar icons over 75ms (scaled)
                     launch {
-                        if (slideUpMs <= 0) {
-                            animProgress.snapTo(1f)
+                        if (appBarDropMs <= 0) {
+                            appBarAnim.snapTo(0f)
+                            currentOnAppBarStateChanged(
+                                TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
+                            )
                         } else {
-                            animProgress.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(durationMillis = slideUpMs, easing = TurnstileDecelerateEasing)
+                            appBarAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = appBarDropMs, easing = LinearEasing)
+                            ) {
+                                currentOnAppBarStateChanged(
+                                    TurnstileAppBarState(
+                                        alpha = value,
+                                        translationYDp = appBarOffsetDp * (1f - value),
+                                        isTransitioning = true
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    launch {
+                        if (exitOpaqueMs > 0L) delay(exitOpaqueMs)
+                        if (exitFadeMs <= 0) {
+                            alphaAnim.snapTo(0f)
+                        } else {
+                            alphaAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = exitFadeMs, easing = LinearEasing)
                             )
                         }
                     }
                     launch {
-                        if (barDelayMs > 0L) delay(barDelayMs)
+                        if (exitMs <= 0) {
+                            animProgress.snapTo(1f)
+                        } else {
+                            animProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = exitMs, easing = exitEasing)
+                            )
+                        }
+                    }
+                }
+
+                // Turnaround gap (17ms forward / 10ms back for Turnstile) while outgoing is cleared and incoming stays hidden
+                outgoingState = null
+                visibleState = nextTarget
+                currentOnDisplayedStateChanged(nextTarget)
+                if (gapMs > 0L) {
+                    delay(gapMs)
+                }
+
+                val enterMs = when (style) {
+                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                        cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_IN_MS else TURNSTILE_BACK_IN_MS, isPage = true)
+                    MetroAnimationType.CLASSIC -> cfg.scaleDuration(CLASSIC_IN_MS, isPage = true)
+                    MetroAnimationType.ZOOM -> cfg.scaleDuration(ZOOM_IN_MS, isPage = true)
+                    MetroAnimationType.FADE -> cfg.scaleDuration(FADE_IN_MS, isPage = true)
+                }
+                val enterAlphaMs = cfg.scaleDuration(TURNSTILE_ENTER_ALPHA_MS, isPage = true)
+                val appBarRiseMs = cfg.scaleDuration(TURNSTILE_APPBAR_RISE_MS, isPage = true)
+                val rawEnterDelayMs = cfg.scaleDelay(TURNSTILE_APPBAR_ENTER_DELAY_MS, isPage = true)
+                val appBarEnterDelayMs = if (isTurnstileStyle) {
+                    rawEnterDelayMs.coerceAtMost((enterMs - appBarRiseMs).coerceAtLeast(0).toLong())
+                } else {
+                    (enterMs - appBarRiseMs).coerceAtLeast(0).toLong().coerceAtMost(rawEnterDelayMs)
+                }
+                val enterEasing = when (style) {
+                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE -> TurnstileDecelerateEasing
+                    MetroAnimationType.CLASSIC, MetroAnimationType.ZOOM -> MetroEaseOut
+                    MetroAnimationType.FADE -> FastOutSlowInEasing
+                }
+
+                animProgress.snapTo(0f)
+                alphaAnim.snapTo(0f)
+                phase = TurnstilePhase.Entering
+                currentOnPhaseChanged(TurnstilePhase.Entering)
+                currentOnAppBarStateChanged(
+                    TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
+                )
+
+                coroutineScope {
+                    launch {
+                        val targetAlphaDuration = if (style == MetroAnimationType.ZOOM || style == MetroAnimationType.FADE) {
+                            enterMs
+                        } else {
+                            enterAlphaMs
+                        }
+                        if (targetAlphaDuration <= 0) {
+                            alphaAnim.snapTo(1f)
+                        } else {
+                            alphaAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = targetAlphaDuration, easing = LinearEasing)
+                            )
+                        }
+                    }
+                    launch {
+                        if (enterMs <= 0) {
+                            animProgress.snapTo(1f)
+                        } else {
+                            animProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = enterMs, easing = enterEasing)
+                            )
+                        }
+                    }
+                    // Slide/fade new screen's circular AppBar icons in at +124ms post-enter over 65ms
+                    launch {
+                        if (appBarEnterDelayMs > 0L) delay(appBarEnterDelayMs)
                         appBarAnim.snapTo(0f)
-                        if (barRiseMs <= 0) {
+                        if (appBarRiseMs <= 0) {
                             appBarAnim.snapTo(1f)
-                            onAppBarStateChanged(
+                            currentOnAppBarStateChanged(
                                 TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
                             )
                         } else {
                             appBarAnim.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = barRiseMs, easing = FastOutSlowInEasing)
+                                animationSpec = tween(durationMillis = appBarRiseMs, easing = FastOutSlowInEasing)
                             ) {
-                                onAppBarStateChanged(
+                                currentOnAppBarStateChanged(
                                     TurnstileAppBarState(
                                         alpha = value,
                                         translationYDp = appBarOffsetDp * (1f - value),
@@ -402,208 +613,10 @@ fun <T> TurnstileTransition(
                         }
                     }
                 }
-                outgoingState = null
-                activeSlideUp = false
-                phase = TurnstilePhase.Idle
-                onPhaseChanged(TurnstilePhase.Idle)
-                onAppBarStateChanged(TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false))
-                return@LaunchedEffect
-            }
 
-            activeSlideUp = false
-            activeForward = dirForward
-            activeType = style
-
-            val isTurnstileStyle = style == MetroAnimationType.TURNSTILE ||
-                style == MetroAnimationType.TURNSTILE_WHOLE_PAGE
-            val appBarOffsetDp = if (style == MetroAnimationType.FADE) 0f else TURNSTILE_APPBAR_OFFSET_DP
-
-            // Mount incoming screen at alpha = 0f immediately so Compose measures/lays it out in parallel during Exit
-            outgoingState = activeState
-            activeState = targetState
-            phase = TurnstilePhase.Exiting
-            onPhaseChanged(TurnstilePhase.Exiting)
-            animProgress.snapTo(0f)
-            alphaAnim.snapTo(1f)
-            appBarAnim.snapTo(1f)
-
-            val exitMs = when (style) {
-                MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
-                    cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_OUT_MS else TURNSTILE_BACK_OUT_MS, isPage = true)
-                MetroAnimationType.CLASSIC -> cfg.scaleDuration(CLASSIC_EXIT_MS, isPage = true)
-                MetroAnimationType.ZOOM -> cfg.scaleDuration(ZOOM_EXIT_MS, isPage = true)
-                MetroAnimationType.FADE -> cfg.scaleDuration(FADE_EXIT_MS, isPage = true)
+                // Settled
+                settleIdle(nextTarget)
             }
-            val exitOpaqueMs = when (style) {
-                MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
-                    cfg.scaleDelay(if (dirForward) TURNSTILE_FORWARD_OUT_OPAQUE_MS else TURNSTILE_BACK_OUT_OPAQUE_MS, isPage = true)
-                MetroAnimationType.CLASSIC -> (exitMs * 0.65f).roundToLong()
-                MetroAnimationType.ZOOM, MetroAnimationType.FADE -> 0L
-            }
-            val exitFadeMs = when (style) {
-                MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
-                    cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_OUT_FADE_MS else TURNSTILE_BACK_OUT_FADE_MS, isPage = true)
-                MetroAnimationType.CLASSIC -> (exitMs - exitOpaqueMs.toInt()).coerceAtLeast(1)
-                MetroAnimationType.ZOOM, MetroAnimationType.FADE -> exitMs
-            }
-            val gapMs = if (isTurnstileStyle) {
-                cfg.scaleDelay(if (dirForward) TURNSTILE_FORWARD_GAP_MS else TURNSTILE_BACK_GAP_MS, isPage = true)
-            } else {
-                0L
-            }
-            val appBarDropMs = cfg.scaleDuration(TURNSTILE_APPBAR_DROP_MS, isPage = true)
-            val exitEasing = if (isTurnstileStyle) TurnstileAccelerateEasing else MetroEaseIn
-
-            coroutineScope {
-                // Drop outgoing AppBar icons over 75ms (scaled)
-                launch {
-                    if (appBarDropMs <= 0) {
-                        appBarAnim.snapTo(0f)
-                        onAppBarStateChanged(
-                            TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-                        )
-                    } else {
-                        appBarAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(durationMillis = appBarDropMs, easing = LinearEasing)
-                        ) {
-                            onAppBarStateChanged(
-                                TurnstileAppBarState(
-                                    alpha = value,
-                                    translationYDp = appBarOffsetDp * (1f - value),
-                                    isTransitioning = true
-                                )
-                            )
-                        }
-                    }
-                }
-                launch {
-                    if (exitOpaqueMs > 0L) delay(exitOpaqueMs)
-                    if (exitFadeMs <= 0) {
-                        alphaAnim.snapTo(0f)
-                    } else {
-                        alphaAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(durationMillis = exitFadeMs, easing = LinearEasing)
-                        )
-                    }
-                }
-                launch {
-                    if (exitMs <= 0) {
-                        animProgress.snapTo(1f)
-                    } else {
-                        animProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = exitMs, easing = exitEasing)
-                        )
-                    }
-                }
-            }
-
-            // Turnaround gap (17ms forward / 10ms back for Turnstile) while outgoing is cleared and incoming stays hidden
-            outgoingState = null
-            onDisplayedStateChanged(targetState)
-            if (gapMs > 0L) {
-                delay(gapMs)
-            }
-
-            val enterMs = when (style) {
-                MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
-                    cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_IN_MS else TURNSTILE_BACK_IN_MS, isPage = true)
-                MetroAnimationType.CLASSIC -> cfg.scaleDuration(CLASSIC_IN_MS, isPage = true)
-                MetroAnimationType.ZOOM -> cfg.scaleDuration(ZOOM_IN_MS, isPage = true)
-                MetroAnimationType.FADE -> cfg.scaleDuration(FADE_IN_MS, isPage = true)
-            }
-            val enterAlphaMs = cfg.scaleDuration(TURNSTILE_ENTER_ALPHA_MS, isPage = true)
-            val appBarRiseMs = cfg.scaleDuration(TURNSTILE_APPBAR_RISE_MS, isPage = true)
-            val rawEnterDelayMs = cfg.scaleDelay(TURNSTILE_APPBAR_ENTER_DELAY_MS, isPage = true)
-            val appBarEnterDelayMs = if (isTurnstileStyle) {
-                rawEnterDelayMs.coerceAtMost((enterMs - appBarRiseMs).coerceAtLeast(0).toLong())
-            } else {
-                (enterMs - appBarRiseMs).coerceAtLeast(0).toLong().coerceAtMost(rawEnterDelayMs)
-            }
-            val enterEasing = when (style) {
-                MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE -> TurnstileDecelerateEasing
-                MetroAnimationType.CLASSIC, MetroAnimationType.ZOOM -> MetroEaseOut
-                MetroAnimationType.FADE -> FastOutSlowInEasing
-            }
-
-            animProgress.snapTo(0f)
-            alphaAnim.snapTo(0f)
-            phase = TurnstilePhase.Entering
-            onPhaseChanged(TurnstilePhase.Entering)
-            onAppBarStateChanged(
-                TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-            )
-
-            coroutineScope {
-                launch {
-                    val targetAlphaDuration = if (style == MetroAnimationType.ZOOM || style == MetroAnimationType.FADE) {
-                        enterMs
-                    } else {
-                        enterAlphaMs
-                    }
-                    if (targetAlphaDuration <= 0) {
-                        alphaAnim.snapTo(1f)
-                    } else {
-                        alphaAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = targetAlphaDuration, easing = LinearEasing)
-                        )
-                    }
-                }
-                launch {
-                    if (enterMs <= 0) {
-                        animProgress.snapTo(1f)
-                    } else {
-                        animProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = enterMs, easing = enterEasing)
-                        )
-                    }
-                }
-                // Slide/fade new screen's circular AppBar icons in at +124ms post-enter over 65ms
-                launch {
-                    if (appBarEnterDelayMs > 0L) delay(appBarEnterDelayMs)
-                    appBarAnim.snapTo(0f)
-                    if (appBarRiseMs <= 0) {
-                        appBarAnim.snapTo(1f)
-                        onAppBarStateChanged(
-                            TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
-                        )
-                    } else {
-                        appBarAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = appBarRiseMs, easing = FastOutSlowInEasing)
-                        ) {
-                            onAppBarStateChanged(
-                                TurnstileAppBarState(
-                                    alpha = value,
-                                    translationYDp = appBarOffsetDp * (1f - value),
-                                    isTransitioning = value < 1f
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Settled
-            phase = TurnstilePhase.Idle
-            onPhaseChanged(TurnstilePhase.Idle)
-            onAppBarStateChanged(TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false))
-        } finally {
-            withContext(NonCancellable) {
-                outgoingState = null
-                activeSlideUp = false
-                phase = TurnstilePhase.Idle
-                onPhaseChanged(TurnstilePhase.Idle)
-                onAppBarStateChanged(TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false))
-                animProgress.snapTo(1f)
-                alphaAnim.snapTo(1f)
-                appBarAnim.snapTo(1f)
-            }
-        }
     }
 
     val colors = LocalMetroColors.current
@@ -1158,7 +1171,6 @@ fun Modifier.metroListEntrance(
         val globalEnabled = LocalMetroAnimationsEnabled.current
         val motionConfig = LocalMetroMotionConfig.current
         val turnstilePhase = LocalMetroTurnstilePhase.current
-        val isExiting = turnstilePhase == TurnstilePhase.Exiting
         val animationsActive = globalEnabled && motionConfig.enabled &&
             motionConfig.effectiveOverallSpeed() > 0.01f &&
             motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
@@ -1172,17 +1184,31 @@ fun Modifier.metroListEntrance(
         if (durationMs <= 0) return@composed this
 
         val progress = remember { Animatable(0f) }
-        LaunchedEffect(animationsActive, isExiting) {
-            if (isExiting) return@LaunchedEffect
-            if (delayMs > 0L) {
-                withFrameNanos { }
-                delay(delayMs)
+        LaunchedEffect(animationsActive, turnstilePhase) {
+            when (turnstilePhase) {
+                TurnstilePhase.Exiting -> {
+                    if (progress.value > 0f && progress.value < 1f) {
+                        progress.snapTo(1f)
+                    }
+                }
+                TurnstilePhase.Idle -> {
+                    if (!hasAnimated) {
+                        progress.snapTo(1f)
+                        hasAnimated = true
+                    }
+                }
+                TurnstilePhase.Entering, null -> {
+                    if (delayMs > 0L) {
+                        withFrameNanos { }
+                        delay(delayMs)
+                    }
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = durationMs, easing = MetroTurnstileEaseOut)
+                    )
+                    hasAnimated = true
+                }
             }
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = durationMs, easing = MetroTurnstileEaseOut)
-            )
-            hasAnimated = true
         }
 
         val animType = motionConfig.animationType

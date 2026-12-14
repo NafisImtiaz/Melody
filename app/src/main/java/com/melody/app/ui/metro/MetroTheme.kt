@@ -65,7 +65,18 @@ enum class MetroAccent(val label: String, val color: Color) {
     OLIVE("olive", Color(0xFF6D8764)),
     STEEL("steel", Color(0xFF647687)),
     MAUVE("mauve", Color(0xFF76608A)),
-    TAUPE("taupe", Color(0xFF87794E))
+    TAUPE("taupe", Color(0xFF87794E)),
+    VIVA_MAGENTA("Viva Magenta", Color(0xFFBB2649)),
+    LIVING_CORAL("Living Coral", Color(0xFFFF6F61)),
+    PEACH_FUZZ("Peach Fuzz", Color(0xFFFFBE98)),
+    TERRACOTTA("Terracotta", Color(0xFFD4623F)),
+    MOCHA_MOUSSE("Mocha Mousse", Color(0xFFA47864)),
+    CYBER_MINT("Cyber Mint", Color(0xFF00D2A0)),
+    SAGE("Sage", Color(0xFF6B9080)),
+    CLASSIC_BLUE("Classic Blue", Color(0xFF0F4C81)),
+    VERY_PERI("Very Peri", Color(0xFF6667AB)),
+    DIGITAL_LAVENDER("Digital Lavender", Color(0xFFA899E6)),
+    RADIANT_ORCHID("Radiant Orchid", Color(0xFFB565A7))
 }
 
 fun normalizeHexColor(raw: String): String? {

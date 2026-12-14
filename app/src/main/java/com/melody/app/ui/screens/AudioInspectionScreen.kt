@@ -371,7 +371,7 @@ fun AudioInspectionScreen(
                     "by melody: ${
                         when {
                             state.directUsbActive -> "direct usb uac 2.0"
-                            state.requestedBitPerfect -> "bit-perfect passthrough"
+                            state.requestedBitPerfect -> "TrueSource passthrough"
                             else -> "os mixer (float32 dsp)"
                         }
                     }"
@@ -398,15 +398,15 @@ fun AudioInspectionScreen(
             }
         }
 
-        // 5. DSP / BIT-PERFECT
+        // 5. DSP / TrueSource
         item {
-            InspectionSection(title = "DSP / BIT-PERFECT") {
+            InspectionSection(title = "DSP / TrueSource") {
                 Text(
                     text = state.processingSummary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onBackground
                 )
-                TaggedLine("[VERIFIED]", "bit-perfect path: ${if (state.isBitExact) "bit-exact" else "not bit-exact"}")
+                TaggedLine("[VERIFIED]", "TrueSource path: ${if (state.isBitExact) "bit-exact" else "not bit-exact"}")
                 TaggedLine("[VERIFIED]", "dsp modified ${state.dspModifiedBlocks} of ${state.dspTotalBlocks} blocks")
                 Text(
                     text = state.bitPerfectReason,

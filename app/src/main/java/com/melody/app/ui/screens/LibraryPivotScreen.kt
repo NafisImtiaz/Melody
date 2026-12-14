@@ -149,6 +149,8 @@ fun LibraryPivotScreen(
     onAddToQueue: (List<TrackEntity>) -> Unit = {},
     onOpenAlbum: (AlbumSummary) -> Unit = {},
     onOpenAlbumByName: (String) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
+    onOpenGenre: (String) -> Unit = {},
     onOpenPlaylist: (PlaylistEntity) -> Unit = {},
     onOpenFolder: (folderPath: String, displayName: String, safTreeUri: String?) -> Unit = { _, _, _ -> },
     onPickSafFolder: () -> Unit,
@@ -184,18 +186,22 @@ fun LibraryPivotScreen(
         onTabChanged(currentLogicalTab)
     }
     val scope = rememberCoroutineScope()
+    var tabScrollJob by remember { mutableStateOf<Job?>(null) }
 
     fun scrollToLogicalTab(targetLogical: Int) {
         val safeTarget = targetLogical.coerceIn(0, tabs.lastIndex)
-        val rawDelta = safeTarget - currentLogicalTab
+        val baseVirtual = pagerState.targetPage
+        val baseLogical = wrapPanoramaPageIndex(baseVirtual, tabs.size)
+        val rawDelta = safeTarget - baseLogical
         val half = tabs.size / 2
         val shortestDelta = when {
             rawDelta > half -> rawDelta - tabs.size
             rawDelta < -half -> rawDelta + tabs.size
             else -> rawDelta
         }
-        val destVirtual = (pagerState.currentPage + shortestDelta).coerceIn(0, virtualPageCount - 1)
-        scope.launch {
+        val destVirtual = (baseVirtual + shortestDelta).coerceIn(0, virtualPageCount - 1)
+        tabScrollJob?.cancel()
+        tabScrollJob = scope.launch {
             val pageMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
             if (effectiveAnimationsEnabled && pageMs > 0) {
                 pagerState.animateScrollToPage(
@@ -521,8 +527,7 @@ fun LibraryPivotScreen(
                             )
                         },
                         onSelectArtist = { artist ->
-                            val artistTracks = tracks.filter { it.artist == artist.artist }
-                            if (artistTracks.isNotEmpty()) onPlayTracks(artistTracks, 0)
+                            onOpenArtist(artist.artist)
                         }
                     )
                     2 -> TracksPane(
@@ -548,7 +553,7 @@ fun LibraryPivotScreen(
                                     onOpenAlbumByName(tr.album)
                                 },
                                 MetroMenuOption("go to artist") {
-                                    scrollToLogicalTab(1)
+                                    onOpenArtist(tr.artist)
                                 },
                                 MetroMenuOption("track info") {
                                     trackInfoTarget = tr
@@ -579,8 +584,7 @@ fun LibraryPivotScreen(
                             )
                         }
                     ) { genre ->
-                        val gTracks = tracks.filter { it.genre.ifBlank { "Unknown Genre" } == genre.genre }
-                        if (gTracks.isNotEmpty()) onPlayTracks(gTracks, 0)
+                        onOpenGenre(genre.genre)
                     }
                     4 -> PlaylistsPane(
                         playlists = sortedPlaylists,

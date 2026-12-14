@@ -24,6 +24,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,7 +109,9 @@ import com.melody.app.ui.screens.MetroQueueBottomSheet
 import com.melody.app.ui.screens.NowPlayingScreen
 import com.melody.app.ui.screens.PlaylistDetailScreen
 import com.melody.app.ui.screens.QueueScreen
-import com.melody.app.ui.screens.SettingsScreen
+import com.melody.app.ui.screens.SettingsCategory
+import com.melody.app.ui.screens.SettingsCategoryScreen
+import com.melody.app.ui.screens.SettingsHubScreen
 import com.melody.app.ui.screens.TrackCollectionScreen
 import com.melody.app.ui.viewmodel.AppUpdateUiState
 import com.melody.app.ui.viewmodel.MelodyViewModel
@@ -118,6 +122,8 @@ sealed class MelodyRoute {
     data object Home : MelodyRoute()
     data class Library(val tab: Int = 0, val openSearch: Boolean = false) : MelodyRoute()
     data class AlbumDetail(val albumName: String) : MelodyRoute()
+    data class ArtistDetail(val artistName: String) : MelodyRoute()
+    data class GenreDetail(val genreName: String) : MelodyRoute()
     data class PlaylistDetail(val playlistId: Long) : MelodyRoute()
     data class FolderDetail(
         val folderPath: String,
@@ -132,11 +138,12 @@ sealed class MelodyRoute {
     data object Equalizer : MelodyRoute()
     data object Queue : MelodyRoute()
     data object Settings : MelodyRoute()
+    data class SettingsDetail(val category: SettingsCategory) : MelodyRoute()
     data object AudioInspection : MelodyRoute()
 }
 
 private fun MelodyRoute.hasBottomAppBar(): Boolean = when (this) {
-    is MelodyRoute.Settings, is MelodyRoute.Lyrics -> false
+    is MelodyRoute.Settings, is MelodyRoute.SettingsDetail, is MelodyRoute.Lyrics -> false
     else -> true
 }
 
@@ -144,6 +151,8 @@ private fun MelodyRoute.allowsMiniPlayer(homePage: Int): Boolean = when (this) {
     is MelodyRoute.Home -> homePage != 0
     is MelodyRoute.Library,
     is MelodyRoute.AlbumDetail,
+    is MelodyRoute.ArtistDetail,
+    is MelodyRoute.GenreDetail,
     is MelodyRoute.PlaylistDetail,
     is MelodyRoute.FolderDetail,
     is MelodyRoute.Favourites,
@@ -598,7 +607,6 @@ class MainActivity : ComponentActivity() {
                 val onOpenEqualizer = remember { { navigateTo(MelodyRoute.Equalizer) } }
                 var showQueueSheet by remember { mutableStateOf(false) }
                 val onOpenQueue = remember { { showQueueSheet = true } }
-                var settingsSelectedTab by rememberSaveable { mutableIntStateOf(0) }
                 val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
                 val onPlayAndOpen = remember(vm) {
                     { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
@@ -633,7 +641,14 @@ class MainActivity : ComponentActivity() {
                 var appBarTurnstileState by remember { mutableStateOf(TurnstileAppBarState()) }
                 var bottomBarConfig by remember { mutableStateOf(MetroBottomBarConfig()) }
                 var collapseSignal by remember { mutableIntStateOf(0) }
+                var isAppBarExpanded by remember { mutableStateOf(false) }
                 var showHomeSearch by remember { mutableStateOf(false) }
+
+                LaunchedEffect(displayedRoute) {
+                    if (!displayedRoute.hasBottomAppBar()) {
+                        isAppBarExpanded = false
+                    }
+                }
 
                 BackHandler(enabled = showHomeSearch) {
                     showHomeSearch = false
@@ -879,6 +894,8 @@ class MainActivity : ComponentActivity() {
                                             onAddToQueue = vm::addToQueue,
                                             onOpenAlbum = { album -> navigateTo(MelodyRoute.AlbumDetail(album.album)) },
                                             onOpenAlbumByName = { albumName -> navigateTo(MelodyRoute.AlbumDetail(albumName)) },
+                                            onOpenArtist = { artistName -> navigateTo(MelodyRoute.ArtistDetail(artistName)) },
+                                            onOpenGenre = { genreName -> navigateTo(MelodyRoute.GenreDetail(genreName)) },
                                             onOpenPlaylist = { playlist -> navigateTo(MelodyRoute.PlaylistDetail(playlist.id)) },
                                             onOpenFolder = { folderPath, displayName, safTreeUri ->
                                                 navigateTo(MelodyRoute.FolderDetail(folderPath, displayName, safTreeUri))
@@ -971,6 +988,59 @@ class MainActivity : ComponentActivity() {
                                             onPlayAt = { idx -> onPlayAndOpen(albumTracks, idx) },
                                             onPlayAll = { onPlayAndOpen(albumTracks, 0) },
                                             onShuffleAll = { onPlayAndOpen(albumTracks.shuffled(), 0) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.ArtistDetail -> {
+                                        val allTracks by vm.allTracks.collectAsState()
+                                        val artistTracks = remember(allTracks, screen.artistName) {
+                                            allTracks
+                                                .filter { it.artist == screen.artistName }
+                                                .sortedWith(
+                                                    compareBy<com.melody.app.data.db.TrackEntity> { it.album.lowercase() }
+                                                        .thenBy { it.trackNumber }
+                                                        .thenBy { it.title.lowercase() }
+                                                )
+                                        }
+                                        TrackCollectionScreen(
+                                            title = screen.artistName,
+                                            emptyMessage = "no tracks found for this artist",
+                                            tracks = artistTracks,
+                                            animationsEnabled = animationsEnabled,
+                                            showAlbumHeader = false,
+                                            headerSubtitle = if (artistTracks.isNotEmpty()) "${artistTracks.size} tracks" else null,
+                                            miniPlayer = miniPlayerSlot,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(artistTracks, idx) },
+                                            onPlayAll = { onPlayAndOpen(artistTracks, 0) },
+                                            onShuffleAll = { onPlayAndOpen(artistTracks.shuffled(), 0) }
+                                        )
+                                    }
+
+                                    is MelodyRoute.GenreDetail -> {
+                                        val allTracks by vm.allTracks.collectAsState()
+                                        val genreTracks = remember(allTracks, screen.genreName) {
+                                            allTracks
+                                                .filter { it.genre.ifBlank { "Unknown Genre" } == screen.genreName }
+                                                .sortedWith(
+                                                    compareBy<com.melody.app.data.db.TrackEntity> { it.artist.lowercase() }
+                                                        .thenBy { it.album.lowercase() }
+                                                        .thenBy { it.trackNumber }
+                                                        .thenBy { it.title.lowercase() }
+                                                )
+                                        }
+                                        TrackCollectionScreen(
+                                            title = screen.genreName,
+                                            emptyMessage = "no tracks found in this genre",
+                                            tracks = genreTracks,
+                                            animationsEnabled = animationsEnabled,
+                                            showAlbumHeader = false,
+                                            headerSubtitle = if (genreTracks.isNotEmpty()) "${genreTracks.size} tracks" else null,
+                                            miniPlayer = miniPlayerSlot,
+                                            onBack = ::navigateBack,
+                                            onPlayAt = { idx -> onPlayAndOpen(genreTracks, idx) },
+                                            onPlayAll = { onPlayAndOpen(genreTracks, 0) },
+                                            onShuffleAll = { onPlayAndOpen(genreTracks.shuffled(), 0) }
                                         )
                                     }
 
@@ -1132,7 +1202,9 @@ class MainActivity : ComponentActivity() {
                                             onDeletePreset = vm::deleteEqPreset,
                                             onImportEq = vm::importEqFromUri,
                                             onExportEq = vm::exportCurrentEqToUri,
-                                            onOpenAudioSettings = onOpenSettings,
+                                            onOpenAudioSettings = {
+                                                navigateTo(MelodyRoute.SettingsDetail(SettingsCategory.AUDIO_PLAYBACK))
+                                            },
                                             onToggleAutoPreAmp = vm::setAutoPreAmpEnabled,
                                             onSetReplayGainMode = vm::setReplayGainMode,
                                             onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
@@ -1169,14 +1241,43 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.Settings -> {
                                         val outputDevice by vm.outputDevice.collectAsState()
+                                        val dspConfig by vm.dspConfig.collectAsState()
+                                        val excludedFolders by vm.excludedFolders.collectAsState()
+                                        SettingsHubScreen(
+                                            themeMode = themeMode,
+                                            accent = accent,
+                                            customAccentHex = customAccentHex,
+                                            savedCustomAccents = savedCustomAccents,
+                                            animationType = animationType,
+                                            outputDevice = outputDevice,
+                                            dspConfig = dspConfig,
+                                            bitPerfectOutputMode = bitPerfectOutputMode,
+                                            dsdOutputMode = dsdOutputMode,
+                                            dsdConversionQuality = dsdConversionQuality,
+                                            dsdTargetPcmRate = dsdTargetPcmRate,
+                                            gaplessPlayback = gaplessPlayback,
+                                            crossfadeSec = crossfadeSec,
+                                            autoScanOnStartup = autoScanOnStartup,
+                                            excludedFoldersCount = excludedFolders.size,
+                                            localLyrics = localLyrics,
+                                            onOpenCategory = { category ->
+                                                navigateTo(MelodyRoute.SettingsDetail(category))
+                                            }
+                                        )
+                                    }
+
+                                    is MelodyRoute.SettingsDetail -> {
+                                        val outputDevice by vm.outputDevice.collectAsState()
                                         val audioInspectionState by vm.audioInspectionState.collectAsState()
                                         val dspConfig by vm.dspConfig.collectAsState()
+                                        val renegotiateOnDacConnect by vm.renegotiateOnDacConnect.collectAsState()
                                         val autoSwitchDsp by vm.autoSwitchDsp.collectAsState()
                                         val deviceProfiles by vm.deviceProfiles.collectAsState()
                                         val isScanning by vm.isScanning.collectAsState()
                                         val minTrackDurationSec by vm.minTrackDurationSec.collectAsState()
                                         val excludedFolders by vm.excludedFolders.collectAsState()
-                                        SettingsScreen(
+                                        SettingsCategoryScreen(
+                                            category = screen.category,
                                             themeMode = themeMode,
                                             accent = accent,
                                             customAccentHex = customAccentHex,
@@ -1205,6 +1306,7 @@ class MainActivity : ComponentActivity() {
                                             dsdTargetPcmRate = dsdTargetPcmRate,
                                             dsdOutputMode = dsdOutputMode,
                                             bitPerfectOutputMode = bitPerfectOutputMode,
+                                            renegotiateOnDacConnect = renegotiateOnDacConnect,
                                             resumeOnLaunch = resumeOnLaunch,
                                             pauseOnDisconnect = pauseOnDisconnect,
                                             autoPlayOnConnect = autoPlayOnConnect,
@@ -1239,6 +1341,7 @@ class MainActivity : ComponentActivity() {
                                             onSetKeepScreenOn = vm::setKeepScreenOn,
                                             onSetLockScreenAlbumArt = vm::setLockScreenAlbumArt,
                                             onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
+                                            onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                             onUpdateDspConfig = vm::updateDspConfig,
                                             onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
                                             onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice,
@@ -1271,9 +1374,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onExportDebugLog = vm::buildDebugLog,
                                             onCheckForUpdate = vm::checkForUpdatesManually,
-                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) },
-                                            initialTab = settingsSelectedTab,
-                                            onTabSelected = { settingsSelectedTab = it }
+                                            onOpenAudioInspection = { navigateTo(MelodyRoute.AudioInspection) }
                                         )
                                     }
 
@@ -1333,6 +1434,19 @@ class MainActivity : ComponentActivity() {
                                     onNext = vm::skipNext
                                 )
                             }
+
+                            if (isAppBarExpanded && displayedRoute.hasBottomAppBar()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            collapseSignal++
+                                        }
+                                )
+                            }
                         }
 
                         if (displayedRoute.hasBottomAppBar()) {
@@ -1364,7 +1478,8 @@ class MainActivity : ComponentActivity() {
                                     appBarTurnstileState.translationYDp +
                                         (1f - launchBarAnim.value) * 18f
                                 },
-                                collapseSignal = collapseSignal
+                                collapseSignal = collapseSignal,
+                                onExpandedChange = { isAppBarExpanded = it }
                             )
                         }
                         }

@@ -94,6 +94,7 @@ import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.ln
@@ -214,7 +215,7 @@ fun EqualizerDspScreen(
                 if (!currentBitPerfect) {
                     currentToggleEq(!currentEqEnabled)
                 } else {
-                    statusBanner = "bit-perfect mode is active — dsp is bypassed"
+                    statusBanner = "TrueSource mode is active — dsp is bypassed"
                 }
             }
         )
@@ -277,9 +278,12 @@ fun EqualizerDspScreen(
         }
     }
 
+    var tabScrollJob by remember { mutableStateOf<Job?>(null) }
+
     fun scrollToTab(targetPage: Int) {
         val safeTarget = targetPage.coerceIn(0, tabs.lastIndex)
-        scope.launch {
+        tabScrollJob?.cancel()
+        tabScrollJob = scope.launch {
             val durationMs = motionConfig.scaleDuration(WP8_PIVOT_SWIPE_SETTLE_MS, isPage = true)
             if (durationMs <= 0) {
                 pagerState.scrollToPage(safeTarget)
@@ -319,7 +323,7 @@ fun EqualizerDspScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "bit-perfect mode is active — dsp is bypassed",
+                    text = "TrueSource mode is active — dsp is bypassed",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onBackground,
                     modifier = Modifier.weight(1f)

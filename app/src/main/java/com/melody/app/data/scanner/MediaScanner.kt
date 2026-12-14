@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
+import com.kyant.taglib.TagLib
 import com.melody.app.data.db.TrackEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,13 @@ class MediaScanner @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val audioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "wv", "aiff", "dsf", "dff")
-    private val folderArtNames = listOf("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png")
+    private val folderArtNames = setOf(
+        "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+        "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
+        "front.jpg", "front.jpeg", "front.png", "front.webp",
+        "album.jpg", "album.jpeg", "album.png", "album.webp",
+        "artwork.jpg", "artwork.jpeg", "artwork.png", "artwork.webp"
+    )
 
     suspend fun scanAll(
         safTreeUris: List<String>,
@@ -50,13 +57,73 @@ class MediaScanner @Inject constructor(
         val result = LinkedHashMap<String, TrackEntity>()
         scanMediaStore(albumArtPriority).forEach { if (!isExcluded(it.folderPath)) result[it.uri] = it }
         safTreeUris.forEach { treeUri ->
-            scanSafTree(Uri.parse(treeUri)).forEach { track ->
+            scanSafTree(Uri.parse(treeUri), albumArtPriority).forEach { track ->
                 if (!isExcluded(track.folderPath)) {
                     result.putIfAbsent(track.uri, track)
                 }
             }
         }
         result.values.toList()
+    }
+
+    private data class TagLibMetadata(
+        val title: String? = null,
+        val artist: String? = null,
+        val albumArtist: String? = null,
+        val album: String? = null,
+        val genre: String? = null,
+        val year: Int = 0,
+        val trackNumber: Int = 0,
+        val discNumber: Int = 0
+    )
+
+    private fun readTagLibMetadata(uri: Uri): TagLibMetadata? {
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val metadata = TagLib.getMetadata(
+                    fd = pfd.dup().detachFd(),
+                    readPictures = false
+                ) ?: return@use null
+
+                val propMap = metadata.propertyMap
+                if (propMap.isEmpty()) return@use null
+
+                val lowerMap = HashMap<String, Array<String>>(propMap.size)
+                for ((k, v) in propMap) {
+                    lowerMap[k.uppercase()] = v
+                }
+
+                fun firstValue(vararg keys: String): String? {
+                    for (key in keys) {
+                        val value = lowerMap[key]?.firstOrNull { it.isNotBlank() }?.trim()
+                        if (!value.isNullOrBlank()) return value
+                    }
+                    return null
+                }
+
+                val yearRaw = firstValue("DATE", "YEAR")
+                val year = yearRaw?.take(4)?.toIntOrNull() ?: 0
+                val trackNumber = firstValue("TRACKNUMBER")
+                    ?.substringBefore('/')
+                    ?.trim()
+                    ?.toIntOrNull() ?: 0
+                val discNumber = firstValue("DISCNUMBER")
+                    ?.substringBefore('/')
+                    ?.trim()
+                    ?.toIntOrNull() ?: 0
+
+                TagLibMetadata(
+                    title = firstValue("TITLE"),
+                    artist = firstValue("ARTIST"),
+                    albumArtist = firstValue("ALBUMARTIST", "ALBUM ARTIST", "TPE2"),
+                    album = firstValue("ALBUM"),
+                    genre = firstValue("GENRE"),
+                    year = year,
+                    trackNumber = trackNumber,
+                    discNumber = discNumber
+                )
+            }
+        }.getOrNull()
     }
 
     private fun queryGenreMap(): Map<Long, String> {
@@ -117,6 +184,7 @@ class MediaScanner @Inject constructor(
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projectionList.add(MediaStore.Audio.Media.GENRE)
+            projectionList.add(MediaStore.Audio.Media.ALBUM_ARTIST)
         }
         val projection = projectionList.toTypedArray()
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
@@ -135,6 +203,9 @@ class MediaScanner @Inject constructor(
             val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
             } else -1
+            val albumArtistCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
+            } else -1
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
@@ -147,22 +218,25 @@ class MediaScanner @Inject constructor(
                 val disc = if (rawTrack >= 1000) rawTrack / 1000 else 1
                 val trackNum = if (rawTrack >= 1000) rawTrack % 1000 else rawTrack
                 val albumId = cursor.getLong(albumIdCol)
-                val embeddedArtUri = ContentUris.withAppendedId(
+                val mediaStoreArtUri = ContentUris.withAppendedId(
                     Uri.parse("content://media/external/audio/albumart"),
                     albumId
                 ).toString()
                 val folderPath = File(path).parent ?: "/"
                 val folderArtUri = if (path.isNotBlank()) findFolderArtUri(folderPath) else null
-                val artUri = when (albumArtPriority) {
-                    AlbumArtPriority.FOLDER_FIRST -> folderArtUri ?: embeddedArtUri
-                    AlbumArtPriority.EMBEDDED_FIRST -> embeddedArtUri
-                }
+                val artUri = TrackArtworkFetcher.buildUri(
+                    trackUri = uri,
+                    folderArtUri = folderArtUri,
+                    mediaStoreArtUri = mediaStoreArtUri,
+                    priority = albumArtPriority
+                )
 
                 val lrcCandidate = if (path.isNotBlank()) {
                     val lrcFile = File(path.substringBeforeLast('.') + ".lrc")
                     if (lrcFile.exists()) lrcFile.absolutePath else null
                 } else null
 
+                val tagMeta = readTagLibMetadata(uri)
                 val dsfMeta = when (ext) {
                     "DSF" -> probeDsfMetadata(uri)
                     "DFF" -> probeDffMetadata(uri)
@@ -179,19 +253,43 @@ class MediaScanner @Inject constructor(
                     probeAudioFormat(uri)
                 }
 
+                val cursorArtist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() }
+                val cursorAlbumArtist = if (albumArtistCol >= 0) {
+                    cursor.getString(albumArtistCol)?.takeIf { it.isNotBlank() }
+                } else null
+                val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
+                    ?: cursorArtist
+                    ?: "Unknown Artist"
+
                 tracks.add(
                     TrackEntity(
                         uri = uri.toString(),
-                        title = dsfMeta?.title?.takeIf { it.isNotBlank() } ?: cursor.getString(titleCol) ?: "Unknown Title",
-                        artist = dsfMeta?.artist?.takeIf { it.isNotBlank() } ?: cursor.getString(artistCol) ?: "Unknown Artist",
-                        albumArtist = dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
-                            ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
-                            ?: cursor.getString(artistCol) ?: "Unknown Artist",
-                        album = dsfMeta?.album?.takeIf { it.isNotBlank() } ?: cursor.getString(albumCol) ?: "Unknown Album",
-                        genre = dsfMeta?.genre?.takeIf { it.isNotBlank() } ?: resolvedGenre,
-                        year = dsfMeta?.year?.takeIf { it > 0 } ?: cursor.getInt(yearCol),
-                        trackNumber = dsfMeta?.trackNumber?.takeIf { it > 0 } ?: trackNum,
-                        discNumber = dsfMeta?.discNumber?.takeIf { it > 0 } ?: disc,
+                        title = tagMeta?.title?.takeIf { it.isNotBlank() }
+                            ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
+                            ?: cursor.getString(titleCol)?.takeIf { it.isNotBlank() }
+                            ?: "Unknown Title",
+                        artist = resolvedArtist,
+                        albumArtist = tagMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                            ?: dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                            ?: cursorAlbumArtist
+                            ?: resolvedArtist,
+                        album = tagMeta?.album?.takeIf { it.isNotBlank() }
+                            ?: dsfMeta?.album?.takeIf { it.isNotBlank() }
+                            ?: cursor.getString(albumCol)?.takeIf { it.isNotBlank() }
+                            ?: "Unknown Album",
+                        genre = tagMeta?.genre?.takeIf { it.isNotBlank() }
+                            ?: dsfMeta?.genre?.takeIf { it.isNotBlank() }
+                            ?: resolvedGenre,
+                        year = tagMeta?.year?.takeIf { it > 0 }
+                            ?: dsfMeta?.year?.takeIf { it > 0 }
+                            ?: cursor.getInt(yearCol),
+                        trackNumber = tagMeta?.trackNumber?.takeIf { it > 0 }
+                            ?: dsfMeta?.trackNumber?.takeIf { it > 0 }
+                            ?: trackNum,
+                        discNumber = tagMeta?.discNumber?.takeIf { it > 0 }
+                            ?: dsfMeta?.discNumber?.takeIf { it > 0 }
+                            ?: disc,
                         durationMs = cursor.getLong(durCol).takeIf { it > 0L } ?: audioProps.durationMs,
                         sampleRateHz = audioProps.sampleRateHz,
                         bitDepth = audioProps.bitDepth,
@@ -208,27 +306,33 @@ class MediaScanner @Inject constructor(
         return tracks
     }
 
-    private fun scanSafTree(treeUri: Uri): List<TrackEntity> {
+    private fun scanSafTree(treeUri: Uri, albumArtPriority: AlbumArtPriority): List<TrackEntity> {
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
         val tracks = mutableListOf<TrackEntity>()
-        walkDocumentTree(root, root.name ?: "Folder", tracks)
+        walkDocumentTree(root, root.name ?: "Folder", albumArtPriority, tracks)
         return tracks
     }
 
-    private fun walkDocumentTree(dir: DocumentFile, folderPath: String, out: MutableList<TrackEntity>) {
+    private fun walkDocumentTree(
+        dir: DocumentFile,
+        folderPath: String,
+        albumArtPriority: AlbumArtPriority,
+        out: MutableList<TrackEntity>
+    ) {
         val children = dir.listFiles()
         val folderArt = children.firstOrNull {
             val n = it.name?.lowercase() ?: ""
-            n == "cover.jpg" || n == "cover.png" || n == "folder.jpg" || n == "front.jpg"
+            n in folderArtNames
         }?.uri?.toString()
 
         children.forEach { file ->
             if (file.isDirectory) {
-                walkDocumentTree(file, "$folderPath/${file.name ?: "sub"}", out)
+                walkDocumentTree(file, "$folderPath/${file.name ?: "sub"}", albumArtPriority, out)
             } else {
                 val name = file.name ?: return@forEach
                 val ext = name.substringAfterLast('.', "").lowercase()
                 if (ext in audioExtensions) {
+                    val tagMeta = readTagLibMetadata(file.uri)
                     val dsfMeta = when (ext) {
                         "dsf" -> probeDsfMetadata(file.uri)
                         "dff" -> probeDffMetadata(file.uri)
@@ -244,27 +348,47 @@ class MediaScanner @Inject constructor(
                     } else {
                         probeAudioFormat(file.uri)
                     }
+                    val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
+                        ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
+                        ?: "Unknown Artist"
+                    val artUri = TrackArtworkFetcher.buildUri(
+                        trackUri = file.uri,
+                        folderArtUri = folderArt,
+                        mediaStoreArtUri = null,
+                        priority = albumArtPriority
+                    )
                     out.add(
                         TrackEntity(
                             uri = file.uri.toString(),
-                            title = dsfMeta?.title?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.'),
-                            artist = dsfMeta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
-                            albumArtist = dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
-                                ?: "Unknown Artist",
-                            album = dsfMeta?.album?.takeIf { it.isNotBlank() } ?: dir.name ?: "Folder",
-                            genre = dsfMeta?.genre?.takeIf { it.isNotBlank() }
+                            title = tagMeta?.title?.takeIf { it.isNotBlank() }
+                                ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
+                                ?: name.substringBeforeLast('.'),
+                            artist = resolvedArtist,
+                            albumArtist = tagMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                                ?: dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                                ?: resolvedArtist,
+                            album = tagMeta?.album?.takeIf { it.isNotBlank() }
+                                ?: dsfMeta?.album?.takeIf { it.isNotBlank() }
+                                ?: dir.name ?: "Folder",
+                            genre = tagMeta?.genre?.takeIf { it.isNotBlank() }
+                                ?: dsfMeta?.genre?.takeIf { it.isNotBlank() }
                                 ?: extractGenreRetriever(file.uri).ifBlank { "Unknown Genre" },
-                            year = dsfMeta?.year ?: 0,
-                            trackNumber = dsfMeta?.trackNumber ?: 0,
-                            discNumber = dsfMeta?.discNumber ?: 1,
+                            year = tagMeta?.year?.takeIf { it > 0 }
+                                ?: dsfMeta?.year?.takeIf { it > 0 }
+                                ?: 0,
+                            trackNumber = tagMeta?.trackNumber?.takeIf { it > 0 }
+                                ?: dsfMeta?.trackNumber?.takeIf { it > 0 }
+                                ?: 0,
+                            discNumber = tagMeta?.discNumber?.takeIf { it > 0 }
+                                ?: dsfMeta?.discNumber?.takeIf { it > 0 }
+                                ?: 1,
                             durationMs = props.durationMs,
                             sampleRateHz = props.sampleRateHz,
                             bitDepth = props.bitDepth,
                             bitrateKbps = props.bitrateKbps,
                             format = dsfMeta?.formatLabel ?: ext.uppercase(),
                             folderPath = folderPath,
-                            albumArtUri = folderArt
+                            albumArtUri = artUri
                         )
                     )
                 }
@@ -496,10 +620,7 @@ class MediaScanner @Inject constructor(
             ((tagHeader[7].toInt() and 0x7F) shl 14) or
             ((tagHeader[8].toInt() and 0x7F) shl 7) or
             (tagHeader[9].toInt() and 0x7F)
-        if (tagSize <= 0 || tagSize > 512 * 1024) return base
-
-        val payload = ByteArray(tagSize)
-        if (!readExact(stream, payload, tagSize)) return base
+        if (tagSize <= 0 || tagSize > 16 * 1024 * 1024) return base
 
         var title = base.title
         var artist = base.artist
@@ -510,26 +631,30 @@ class MediaScanner @Inject constructor(
         var discNumber = base.discNumber
         var year = base.year
 
-        var pos = 0
-        while (pos + 10 <= payload.size) {
-            if (payload[pos] == 0.toByte()) break
-            val frameId = String(payload, pos, 4, Charsets.ISO_8859_1)
+        val frameHeader = ByteArray(10)
+        var consumed = 0
+        while (consumed + 10 <= tagSize) {
+            if (!readExact(stream, frameHeader, 10)) break
+            if (frameHeader[0] == 0.toByte()) break
+            val frameId = String(frameHeader, 0, 4, Charsets.ISO_8859_1)
             val frameSize = if (majorVersion == 4) {
-                ((payload[pos + 4].toInt() and 0x7F) shl 21) or
-                    ((payload[pos + 5].toInt() and 0x7F) shl 14) or
-                    ((payload[pos + 6].toInt() and 0x7F) shl 7) or
-                    (payload[pos + 7].toInt() and 0x7F)
+                ((frameHeader[4].toInt() and 0x7F) shl 21) or
+                    ((frameHeader[5].toInt() and 0x7F) shl 14) or
+                    ((frameHeader[6].toInt() and 0x7F) shl 7) or
+                    (frameHeader[7].toInt() and 0x7F)
             } else {
-                ((payload[pos + 4].toInt() and 0xFF) shl 24) or
-                    ((payload[pos + 5].toInt() and 0xFF) shl 16) or
-                    ((payload[pos + 6].toInt() and 0xFF) shl 8) or
-                    (payload[pos + 7].toInt() and 0xFF)
+                ((frameHeader[4].toInt() and 0xFF) shl 24) or
+                    ((frameHeader[5].toInt() and 0xFF) shl 16) or
+                    ((frameHeader[6].toInt() and 0xFF) shl 8) or
+                    (frameHeader[7].toInt() and 0xFF)
             }
-            pos += 10
-            if (frameSize <= 0 || pos + frameSize > payload.size) break
+            consumed += 10
+            if (frameSize <= 0 || consumed + frameSize > tagSize) break
 
-            if (frameId.startsWith("T") && frameId != "TXXX") {
-                val text = decodeId3Text(payload, pos, frameSize)
+            if (frameId.startsWith("T") && frameId != "TXXX" && frameSize <= 64 * 1024) {
+                val frameBody = ByteArray(frameSize)
+                if (!readExact(stream, frameBody, frameSize)) break
+                val text = decodeId3Text(frameBody, 0, frameSize)
                 when (frameId) {
                     "TIT2" -> title = text
                     "TPE1" -> artist = text
@@ -540,8 +665,10 @@ class MediaScanner @Inject constructor(
                     "TPOS" -> discNumber = text.substringBefore('/').toIntOrNull() ?: discNumber
                     "TYER", "TDRC" -> year = text.take(4).toIntOrNull() ?: year
                 }
+            } else {
+                if (!skipExact(stream, frameSize.toLong())) break
             }
-            pos += frameSize
+            consumed += frameSize
         }
 
         return base.copy(
@@ -554,6 +681,23 @@ class MediaScanner @Inject constructor(
             discNumber = discNumber,
             year = year
         )
+    }
+
+    private fun skipExact(stream: InputStream, count: Long): Boolean {
+        var remaining = count
+        val scratch = ByteArray(4096)
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val toRead = minOf(remaining, scratch.size.toLong()).toInt()
+                val read = stream.read(scratch, 0, toRead)
+                if (read <= 0) return false
+                remaining -= read.toLong()
+            }
+        }
+        return true
     }
 
     private fun decodeId3Text(data: ByteArray, offset: Int, length: Int): String {

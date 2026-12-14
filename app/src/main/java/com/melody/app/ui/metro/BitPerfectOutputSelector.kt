@@ -46,7 +46,7 @@ fun BitPerfectOutputSelector(
         modifier = modifier.fillMaxWidth()
     ) {
         Text(
-            text = "bit-perfect output",
+            text = "TrueSource output",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             color = colors.onBackgroundMuted
@@ -77,7 +77,7 @@ fun BitPerfectOutputSelector(
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = "Expand bit-perfect output",
+                    contentDescription = "Expand TrueSource output",
                     tint = colors.onBackgroundMuted,
                     modifier = Modifier.size(20.dp)
                 )

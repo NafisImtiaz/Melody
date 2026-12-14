@@ -49,7 +49,7 @@ enum class BitPerfectOutputMode(
     ),
     ANDROID_NATIVE(
         label = "android native",
-        subtitle = "bypasses eq/dsp and requests android 14+ native bit-perfect mixer",
+        subtitle = "bypasses eq/dsp and requests android 14+ native TrueSource mixer",
         bitPerfectMode = true,
         directUsbDriverEnabled = false
     ),
