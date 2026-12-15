@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -83,6 +84,7 @@ import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.rememberIsCompactLandscape
 
 /**
  * Shared Windows Phone Metro track list screen used for Albums, Playlists, Favourites, and Most Played.
@@ -98,6 +100,8 @@ fun TrackCollectionScreen(
     headerArtUri: String? = null,
     headerSubtitle: String? = null,
     heroContent: (@Composable (Modifier) -> Unit)? = null,
+    landscapeDualPane: Boolean = false,
+    landscapeEyebrow: String? = null,
     onRemoveTrack: ((TrackEntity) -> Unit)? = null,
     extraPrimaryActions: List<MetroAppBarAction> = emptyList(),
     secondaryActions: List<MetroAppBarAction> = emptyList(),
@@ -108,11 +112,231 @@ fun TrackCollectionScreen(
     onShuffleAll: () -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
     val context = LocalContext.current
+    val heroBoxHeight = if (isCompactLandscape) 144.dp else 232.dp
+    val heroArtSize = if (isCompactLandscape) 136.dp else 220.dp
+
+    val appBarActions = remember(tracks.isNotEmpty(), extraPrimaryActions, onPlayAll, onShuffleAll) {
+        listOf(
+            MetroAppBarAction(
+                icon = Icons.Default.PlayArrow,
+                label = "play all",
+                onClick = { if (tracks.isNotEmpty()) onPlayAll() }
+            ),
+            MetroAppBarAction(
+                icon = Icons.Default.Shuffle,
+                label = "shuffle",
+                onClick = { if (tracks.isNotEmpty()) onShuffleAll() }
+            )
+        ) + extraPrimaryActions
+    }
+    val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
+    if (registerBottomBar != null) {
+        androidx.compose.runtime.LaunchedEffect(appBarActions, secondaryActions) {
+            registerBottomBar(
+                com.melody.app.ui.metro.MetroBottomBarConfig(
+                    primaryActions = appBarActions,
+                    secondaryActions = secondaryActions
+                )
+            )
+        }
+    }
+
+    if (isCompactLandscape && landscapeDualPane) {
+        val listState = rememberLazyListState()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .metroScreenBackground()
+                .statusBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                // Unscrollable left pane: sharp 0dp cover/collage + title & subtitle clearing the bottom mini player
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.36f)
+                        .navigationBarsPadding()
+                        .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 54.dp)
+                ) {
+                    if (!landscapeEyebrow.isNullOrBlank()) {
+                        Text(
+                            text = landscapeEyebrow.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp
+                            ),
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                    ) {
+                        if (heroContent != null) {
+                            heroContent(Modifier.fillMaxSize())
+                        } else {
+                            AlbumArtHeroBox(
+                                title = title,
+                                headerArtUri = headerArtUri,
+                                animationsEnabled = featherEnabled,
+                                onPlayAll = onPlayAll,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Text(
+                        text = title.lowercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.onBackground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (headerSubtitle != null) {
+                        Text(
+                            text = headerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Scrollable right pane: track list with mini player bottom clearance
+                if (tracks.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(horizontal = 24.dp, vertical = 16.dp)
+                    ) {
+                        Text(
+                            text = emptyMessage.lowercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onBackgroundMuted,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 72.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        itemsIndexed(
+                            items = tracks,
+                            key = { idx, t -> "${t.id}_$idx" },
+                            contentType = { _, _ -> "collection_track" }
+                        ) { idx, track ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .metroListEntrance(idx, featherEnabled)
+                                    .metroTilt { onPlayAt(idx) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .background(colors.surfaceElevated)
+                                ) {
+                                    if (track.albumArtUri != null) {
+                                        val thumbReq = remember(track.albumArtUri, context) {
+                                            ImageRequest.Builder(context)
+                                                .data(track.albumArtUri)
+                                                .size(160)
+                                                .crossfade(false)
+                                                .build()
+                                        }
+                                        AsyncImage(
+                                            model = thumbReq,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = colors.onBackgroundMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subtitle = if (showPlayCount && track.playCount > 0) {
+                                        "${track.playCount} plays · ${track.artist} · ${track.format}"
+                                    } else {
+                                        "${track.artist} · ${track.format}"
+                                    }
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackgroundMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = formatDurationMs(track.durationMs),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted
+                                )
+                                if (onRemoveTrack != null) {
+                                    IconButton(onClick = { onRemoveTrack(track) }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "remove track",
+                                            tint = colors.onBackgroundMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (registerBottomBar == null) {
+                miniPlayer?.invoke()
+                MetroAppBar(
+                    primaryActions = appBarActions,
+                    secondaryActions = secondaryActions
+                )
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -122,15 +346,15 @@ fun TrackCollectionScreen(
     ) {
         Text(
             text = title.lowercase(),
-            style = MaterialTheme.typography.headlineLarge,
+            style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
             color = colors.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
                 start = 20.dp,
                 end = 20.dp,
-                top = 8.dp,
-                bottom = if (headerSubtitle != null) 2.dp else 10.dp
+                top = if (isCompactLandscape) 4.dp else 8.dp,
+                bottom = if (headerSubtitle != null) 2.dp else if (isCompactLandscape) 4.dp else 10.dp
             )
         )
         if (headerSubtitle != null) {
@@ -140,12 +364,12 @@ fun TrackCollectionScreen(
                 color = colors.onBackgroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = if (isCompactLandscape) 4.dp else 10.dp)
             )
         }
 
         val listState = rememberLazyListState()
-        val heroHeightPx = with(LocalDensity.current) { 232.dp.toPx() }
+        val heroHeightPx = with(LocalDensity.current) { heroBoxHeight.toPx() }
 
         if (tracks.isEmpty()) {
             if (showAlbumHeader) {
@@ -153,17 +377,17 @@ fun TrackCollectionScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(232.dp)
+                        .height(heroBoxHeight)
                 ) {
                     if (heroContent != null) {
-                        heroContent(Modifier.size(220.dp))
+                        heroContent(Modifier.size(heroArtSize))
                     } else {
                         AlbumArtHeroBox(
                             title = title,
                             headerArtUri = headerArtUri,
                             animationsEnabled = featherEnabled,
                             onPlayAll = onPlayAll,
-                            modifier = Modifier.size(220.dp)
+                            modifier = Modifier.size(heroArtSize)
                         )
                     }
                 }
@@ -195,7 +419,7 @@ fun TrackCollectionScreen(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(232.dp)
+                                .height(heroBoxHeight)
                                 .padding(bottom = 6.dp)
                                 .graphicsLayer {
                                     val scrollFraction = if (listState.firstVisibleItemIndex == 0) {
@@ -210,14 +434,14 @@ fun TrackCollectionScreen(
                                 }
                         ) {
                             if (heroContent != null) {
-                                heroContent(Modifier.size(220.dp))
+                                heroContent(Modifier.size(heroArtSize))
                             } else {
                                 AlbumArtHeroBox(
                                     title = title,
                                     headerArtUri = headerArtUri,
                                     animationsEnabled = featherEnabled,
                                     onPlayAll = onPlayAll,
-                                    modifier = Modifier.size(220.dp)
+                                    modifier = Modifier.size(heroArtSize)
                                 )
                             }
                         }
@@ -287,6 +511,12 @@ fun TrackCollectionScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = formatDurationMs(track.durationMs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
                         if (onRemoveTrack != null) {
                             IconButton(onClick = { onRemoveTrack(track) }) {
                                 Icon(
@@ -302,31 +532,7 @@ fun TrackCollectionScreen(
             }
         }
 
-        val appBarActions = remember(tracks.isNotEmpty(), extraPrimaryActions, onPlayAll, onShuffleAll) {
-            listOf(
-                MetroAppBarAction(
-                    icon = Icons.Default.PlayArrow,
-                    label = "play all",
-                    onClick = { if (tracks.isNotEmpty()) onPlayAll() }
-                ),
-                MetroAppBarAction(
-                    icon = Icons.Default.Shuffle,
-                    label = "shuffle",
-                    onClick = { if (tracks.isNotEmpty()) onShuffleAll() }
-                )
-            ) + extraPrimaryActions
-        }
-        val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
-        if (registerBottomBar != null) {
-            androidx.compose.runtime.LaunchedEffect(appBarActions, secondaryActions) {
-                registerBottomBar(
-                    com.melody.app.ui.metro.MetroBottomBarConfig(
-                        primaryActions = appBarActions,
-                        secondaryActions = secondaryActions
-                    )
-                )
-            }
-        } else {
+        if (registerBottomBar == null) {
             miniPlayer?.invoke()
             MetroAppBar(
                 primaryActions = appBarActions,
@@ -367,6 +573,7 @@ fun PlaylistDetailScreen(
     miniPlayer: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
@@ -571,6 +778,200 @@ fun PlaylistDetailScreen(
                 null
             }
         )
+    } else if (isCompactLandscape) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .metroScreenBackground()
+                .statusBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                // Unscrollable left pane: PLAYLISTS eyebrow + cover/collage + name & subtitle clearing bottom mini player
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.36f)
+                        .navigationBarsPadding()
+                        .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 54.dp)
+                ) {
+                    Text(
+                        text = "PLAYLISTS",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.5.sp
+                        ),
+                        color = colors.onBackgroundMuted,
+                        maxLines = 1
+                    )
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                    ) {
+                        PlaylistCoverArt(
+                            title = playlist.name,
+                            customArtUri = playlist.coverArtUri,
+                            tracks = playlistTracks,
+                            imageSizePx = 384,
+                            placeholderIconSize = 34.dp,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .metroListEntrance(0, featherEnabled)
+                                .metroTilt(onClick = {
+                                    if (playlistTracks.isNotEmpty()) onPlayAll() else onChangeArt()
+                                })
+                        )
+                    }
+                    Text(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.onBackground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onBackgroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Scrollable right pane: playlist tracks (with selection mode & long-press context menu)
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 72.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    if (playlistTracks.isEmpty()) {
+                        item(key = "playlist_empty_landscape") {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp)
+                            ) {
+                                Text(
+                                    text = "no songs in this playlist yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onBackgroundMuted
+                                )
+                                Text(
+                                    text = "tap + to add songs",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted.copy(alpha = 0.75f)
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = playlistTracks,
+                            key = { _, t -> t.id },
+                            contentType = { _, _ -> "playlist_track" }
+                        ) { idx, track ->
+                            val isChecked = track.id in selectedRemoveIds
+                            val rowContent: @Composable () -> Unit = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp)
+                                ) {
+                                    if (isSelectionMode) {
+                                        MetroSquareCheckbox(checked = isChecked)
+                                        Spacer(Modifier.width(12.dp))
+                                    }
+                                    val thumbReq = remember(track.albumArtUri, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(track.albumArtUri)
+                                            .size(144)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = thumbReq,
+                                        contentDescription = track.album,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .background(colors.surfaceElevated)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${track.artist} · ${track.format}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onBackgroundMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = formatDurationMs(track.durationMs),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackgroundMuted
+                                    )
+                                }
+                            }
+                            val rowClickModifier = if (isSelectionMode) {
+                                Modifier.clickable {
+                                    selectedRemoveIds = if (isChecked) {
+                                        selectedRemoveIds - track.id
+                                    } else {
+                                        selectedRemoveIds + track.id
+                                    }
+                                }
+                            } else {
+                                Modifier
+                                    .metroContextMenuAnchor(
+                                        actions = {
+                                            listOf(
+                                                MetroMenuOption("play next") { onPlayNext(listOf(track)) },
+                                                MetroMenuOption("add to queue") { onAddToQueue(listOf(track)) },
+                                                MetroMenuOption("remove from playlist") { onRemoveTrack(track) }
+                                            )
+                                        },
+                                        anchorContent = rowContent
+                                    )
+                                    .metroTilt(onClick = { onPlayAt(idx) })
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .metroListEntrance(idx, featherEnabled)
+                                    .then(rowClickModifier)
+                            ) {
+                                rowContent()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (registerBottomBar == null) {
+                miniPlayer?.invoke()
+                MetroAppBar(
+                    primaryActions = primaryActions,
+                    secondaryActions = secondaryActions
+                )
+            }
+        }
     } else {
         Column(
             modifier = Modifier
@@ -594,7 +995,7 @@ fun PlaylistDetailScreen(
                         )
                         Text(
                             text = playlist.name,
-                            style = MaterialTheme.typography.displayMedium,
+                            style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
                             color = colors.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -604,7 +1005,7 @@ fun PlaylistDetailScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onBackgroundMuted
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(if (isCompactLandscape) 8.dp else 12.dp))
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.fillMaxWidth()
@@ -614,9 +1015,9 @@ fun PlaylistDetailScreen(
                                 customArtUri = playlist.coverArtUri,
                                 tracks = playlistTracks,
                                 imageSizePx = 384,
-                                placeholderIconSize = 44.dp,
+                                placeholderIconSize = if (isCompactLandscape) 34.dp else 44.dp,
                                 modifier = Modifier
-                                    .size(168.dp)
+                                    .size(if (isCompactLandscape) 124.dp else 168.dp)
                                     .metroListEntrance(0, featherEnabled)
                                     .metroTilt(onClick = {
                                         if (playlistTracks.isNotEmpty()) onPlayAll() else onChangeArt()
@@ -1146,6 +1547,7 @@ fun FolderDetailScreen(
     miniPlayer: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
@@ -1212,7 +1614,12 @@ fun FolderDetailScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp)
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = if (isCompactLandscape) 4.dp else 8.dp,
+                    bottom = if (isCompactLandscape) 6.dp else 12.dp
+                )
         ) {
             Text(
                 text = "FOLDERS",
@@ -1224,7 +1631,7 @@ fun FolderDetailScreen(
             )
             Text(
                 text = folderName,
-                style = MaterialTheme.typography.displayMedium,
+                style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
                 color = colors.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

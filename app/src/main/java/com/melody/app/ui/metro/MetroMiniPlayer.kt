@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -26,12 +27,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
@@ -43,12 +50,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -63,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.melody.app.ui.viewmodel.PlaybackUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -83,18 +90,20 @@ fun MetroMiniPlayer(
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    trailingAppBarDocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val visEnterMs = motionConfig.scaleDuration(240)
     val visEnterFadeMs = motionConfig.scaleDuration(200)
     val visExitMs = motionConfig.scaleDuration(200)
     val visExitFadeMs = motionConfig.scaleDuration(160)
-    val swipeInMs = motionConfig.scaleDuration(260)
-    val swipeFadeInMs = motionConfig.scaleDuration(220)
-    val swipeOutMs = motionConfig.scaleDuration(200)
+    val swipeInMs = motionConfig.scaleDuration(300)
+    val swipeFadeInMs = motionConfig.scaleDuration(180)
+    val swipeOutMs = motionConfig.scaleDuration(300)
     val swipeFadeOutMs = motionConfig.scaleDuration(160)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -123,13 +132,42 @@ fun MetroMiniPlayer(
         val progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
         val dragOffsetX = remember { Animatable(0f) }
-        // -1 = swiped left (next), +1 = swiped right (previous)
-        var swipeDirection by remember { mutableIntStateOf(-1) }
+        // [0] = effective slide direction (-1 = next/left, +1 = prev/right)
+        // [1] = explicit swipe/button direction (0 = none, -1 = next, +1 = prev)
+        // [2] = last queue index (for inferring auto-advance / external skip direction)
+        val dirState = remember {
+            IntArray(3).also {
+                it[0] = -1
+                it[1] = 0
+                it[2] = playback.currentIndex
+            }
+        }
+        val lastTrackIdRef = remember { arrayOf<Long?>(track.id) }
+        if (track.id != lastTrackIdRef[0]) {
+            dirState[0] = when {
+                dirState[1] != 0 -> dirState[1]
+                playback.currentIndex >= 0 && dirState[2] >= 0 && playback.currentIndex < dirState[2] -> 1
+                else -> -1
+            }
+            dirState[1] = 0
+            lastTrackIdRef[0] = track.id
+            dirState[2] = playback.currentIndex
+        } else if (playback.currentIndex != dirState[2]) {
+            dirState[2] = playback.currentIndex
+        }
+
+        // Reset drag offset on the exact frame the new track arrives so AnimatedContent hands off seamlessly.
+        LaunchedEffect(track.id) {
+            if (dragOffsetX.value != 0f) {
+                dragOffsetX.snapTo(0f)
+            }
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.miniPlayerSurface)
+                .then(if (trailingAppBarDocked) Modifier.navigationBarsPadding() else Modifier)
         ) {
             // 2dp full-width top playback progress bar
             Box(
@@ -146,12 +184,17 @@ fun MetroMiniPlayer(
                 )
             }
 
-            // 58dp main content row
+            // Main content row (compact 42dp in landscape, 58dp in portrait)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            if (trailingAppBarDocked) WindowInsetsSides.Start else WindowInsetsSides.Horizontal
+                        )
+                    )
+                    .height(if (isCompactLandscape) 42.dp else 58.dp)
                     .padding(start = 10.dp, end = 12.dp)
             ) {
                 // Interactive finger-tracked swipeable track info + thumbnail
@@ -171,17 +214,45 @@ fun MetroMiniPlayer(
                                 },
                                 onDragEnd = {
                                     val dx = dragOffsetX.value
+                                    val startTrackId = track.id
                                     scope.launch {
                                         when {
                                             dx < -80f -> {
-                                                swipeDirection = -1
-                                                dragOffsetX.snapTo(0f)
+                                                dirState[1] = -1
                                                 onNext()
+                                                // Fallback if queue has 1 track and track.id doesn't change
+                                                delay(180L)
+                                                if (lastTrackIdRef[0] == startTrackId && dragOffsetX.value != 0f) {
+                                                    if (animationsActive) {
+                                                        dragOffsetX.animateTo(
+                                                            targetValue = 0f,
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.72f,
+                                                                stiffness = Spring.StiffnessMedium
+                                                            )
+                                                        )
+                                                    } else {
+                                                        dragOffsetX.snapTo(0f)
+                                                    }
+                                                }
                                             }
                                             dx > 80f -> {
-                                                swipeDirection = 1
-                                                dragOffsetX.snapTo(0f)
+                                                dirState[1] = 1
                                                 onPrevious()
+                                                delay(180L)
+                                                if (lastTrackIdRef[0] == startTrackId && dragOffsetX.value != 0f) {
+                                                    if (animationsActive) {
+                                                        dragOffsetX.animateTo(
+                                                            targetValue = 0f,
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.72f,
+                                                                stiffness = Spring.StiffnessMedium
+                                                            )
+                                                        )
+                                                    } else {
+                                                        dragOffsetX.snapTo(0f)
+                                                    }
+                                                }
                                             }
                                             else -> {
                                                 if (animationsActive) {
@@ -224,17 +295,21 @@ fun MetroMiniPlayer(
                             if (!animationsActive || (swipeInMs <= 0 && swipeOutMs <= 0)) {
                                 EnterTransition.None togetherWith ExitTransition.None
                             } else {
-                                val dir = swipeDirection
+                                val dir = dirState[0]
                                 if (dir < 0) {
-                                    // Next: slide in from right, slide out to left
-                                    (slideInHorizontally(tween(swipeInMs, easing = MetroEaseOut)) { it / 2 } + fadeIn(tween(swipeFadeInMs))) togetherWith
-                                        (slideOutHorizontally(tween(swipeOutMs, easing = MetroEaseIn)) { -it / 2 } + fadeOut(tween(swipeFadeOutMs)))
+                                    // Next: full-width slide in from right, slide out to left
+                                    (slideInHorizontally(tween(swipeInMs, easing = MetroEaseOut)) { it } +
+                                        fadeIn(tween(swipeFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                        (slideOutHorizontally(tween(swipeOutMs, easing = MetroEaseOut)) { -it } +
+                                            fadeOut(tween(swipeFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
                                 } else {
-                                    // Previous: slide in from left, slide out to right
-                                    (slideInHorizontally(tween(swipeInMs, easing = MetroEaseOut)) { -it / 2 } + fadeIn(tween(swipeFadeInMs))) togetherWith
-                                        (slideOutHorizontally(tween(swipeOutMs, easing = MetroEaseIn)) { it / 2 } + fadeOut(tween(swipeFadeOutMs)))
+                                    // Previous: full-width slide in from left, slide out to right
+                                    (slideInHorizontally(tween(swipeInMs, easing = MetroEaseOut)) { -it } +
+                                        fadeIn(tween(swipeFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                        (slideOutHorizontally(tween(swipeOutMs, easing = MetroEaseOut)) { it } +
+                                            fadeOut(tween(swipeFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
                                 }
-                            }
+                            } using SizeTransform(clip = true)
                         },
                         label = "miniPlayerTrackSwipe",
                         modifier = Modifier.graphicsLayer {
@@ -247,15 +322,16 @@ fun MetroMiniPlayer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(onClick = onOpenNowPlaying)
-                                .padding(vertical = 6.dp)
+                                .padding(vertical = if (isCompactLandscape) 2.dp else 6.dp)
                         ) {
                             val artReq = remember(currentTrack.albumArtUri, context) {
                                 ImageRequest.Builder(context).data(currentTrack.albumArtUri).size(128).crossfade(false).build()
                             }
+                            val thumbSize = if (isCompactLandscape) 32.dp else 42.dp
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(thumbSize)
                                     .background(colors.surfaceElevated)
                             ) {
                                 if (currentTrack.albumArtUri != null) {
@@ -263,40 +339,51 @@ fun MetroMiniPlayer(
                                         model = artReq,
                                         contentDescription = currentTrack.album,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(42.dp)
+                                        modifier = Modifier.size(thumbSize)
                                     )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Default.MusicNote,
                                         contentDescription = null,
                                         tint = colors.miniPlayerSubtitle,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(if (isCompactLandscape) 16.dp else 20.dp)
                                     )
                                 }
                             }
 
                             Spacer(Modifier.width(10.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
+                            if (isCompactLandscape) {
                                 Text(
-                                    text = currentTrack.title,
+                                    text = "${currentTrack.title} · ${currentTrack.artist}",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = colors.miniPlayerTitle,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                val subtitleText = if (showAudioQualityBadge) {
-                                    "${currentTrack.artist} · ${currentTrack.format} ${currentTrack.bitDepth}b/${currentTrack.sampleRateHz / 1000f}k"
-                                } else {
-                                    currentTrack.artist
+                            } else {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = currentTrack.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.miniPlayerTitle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subtitleText = if (showAudioQualityBadge) {
+                                        "${currentTrack.artist} · ${currentTrack.format} ${currentTrack.bitDepth}b/${currentTrack.sampleRateHz / 1000f}k"
+                                    } else {
+                                        currentTrack.artist
+                                    }
+                                    Text(
+                                        text = subtitleText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.miniPlayerSubtitle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text(
-                                    text = subtitleText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.miniPlayerSubtitle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
@@ -316,7 +403,7 @@ fun MetroMiniPlayer(
                                 .metroTilt(
                                     enabled = animationsActive,
                                     onClick = {
-                                        swipeDirection = 1
+                                        dirState[1] = 1
                                         onPrevious()
                                     }
                                 )
@@ -351,7 +438,7 @@ fun MetroMiniPlayer(
                                 .metroTilt(
                                     enabled = animationsActive,
                                     onClick = {
-                                        swipeDirection = -1
+                                        dirState[1] = -1
                                         onNext()
                                     }
                                 )
@@ -377,7 +464,7 @@ fun MetroMiniPlayer(
                                 .metroTilt(
                                     enabled = animationsActive,
                                     onClick = {
-                                        swipeDirection = 1
+                                        dirState[1] = 1
                                         onPrevious()
                                     }
                                 )
@@ -414,7 +501,7 @@ fun MetroMiniPlayer(
                                 .metroTilt(
                                     enabled = animationsActive,
                                     onClick = {
-                                        swipeDirection = -1
+                                        dirState[1] = -1
                                         onNext()
                                     }
                                 )

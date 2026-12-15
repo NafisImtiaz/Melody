@@ -92,8 +92,10 @@ import com.melody.app.ui.metro.MetroToggleSwitch
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.metroListEntrance
+import androidx.compose.foundation.layout.heightIn
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.viewmodel.DeviceDspProfile
 import kotlin.math.roundToInt
 
@@ -127,6 +129,7 @@ fun SettingsHubScreen(
     onOpenCategory: (SettingsCategory) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val activeAccentLabel = remember(accent, customAccentHex, savedCustomAccents) {
         val activeHex = customAccentHex
         if (activeHex == null) {
@@ -147,8 +150,13 @@ fun SettingsHubScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = if (isCompactLandscape) 4.dp else 8.dp,
+                bottom = 32.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 12.dp else 20.dp)
         ) {
             item(key = "settings_hub_header") {
                 Column(
@@ -164,7 +172,7 @@ fun SettingsHubScreen(
                     )
                     Text(
                         text = "settings",
-                        style = MaterialTheme.typography.displayMedium,
+                        style = if (isCompactLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayMedium,
                         color = colors.onBackground
                     )
                 }
@@ -233,7 +241,6 @@ fun SettingsCategoryScreen(
     nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     showAudioQualityBadge: Boolean = true,
     keepScreenOn: Boolean = false,
-    lockScreenAlbumArt: Boolean = true,
     outputDevice: ActiveOutputDevice,
     isBitExact: Boolean = false,
     isDirectUsbActive: Boolean = false,
@@ -252,7 +259,6 @@ fun SettingsCategoryScreen(
     pauseOnDisconnect: Boolean = true,
     autoPlayOnConnect: Boolean = false,
     swipeMiniPlayerToSkip: Boolean = true,
-    volumeButtonSkip: Boolean = false,
     isScanning: Boolean,
     minTrackDurationSec: Int = 0,
     excludedFolders: List<ExcludedFolderEntity> = emptyList(),
@@ -273,7 +279,6 @@ fun SettingsCategoryScreen(
     onSetAmoledPureBlack: (Boolean) -> Unit = {},
     onSetAlbumGradientEnabled: (Boolean) -> Unit = {},
     onSetArtistWatermarkEnabled: (Boolean) -> Unit = {},
-    onSetAnimationsEnabled: (Boolean) -> Unit,
     animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
     parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.STRONGER,
     onSetAnimationType: (MetroAnimationType) -> Unit = {},
@@ -282,7 +287,6 @@ fun SettingsCategoryScreen(
     onSetNowPlayingControlStyle: (NowPlayingControlStyle) -> Unit = {},
     onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
     onSetKeepScreenOn: (Boolean) -> Unit = {},
-    onSetLockScreenAlbumArt: (Boolean) -> Unit = {},
     onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
     onUpdateDspConfig: (DspConfig) -> Unit = {},
@@ -300,7 +304,6 @@ fun SettingsCategoryScreen(
     onSetPauseOnDisconnect: (Boolean) -> Unit = {},
     onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
     onSetSwipeMiniPlayerToSkip: (Boolean) -> Unit = {},
-    onSetVolumeButtonSkip: (Boolean) -> Unit = {},
     onRescanLibrary: () -> Unit,
     onPickSafFolder: () -> Unit,
     onSetMinTrackDurationSec: (Int) -> Unit = {},
@@ -329,6 +332,7 @@ fun SettingsCategoryScreen(
         }
     }
 
+    val isCompactLandscape = rememberIsCompactLandscape()
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -337,8 +341,13 @@ fun SettingsCategoryScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = if (isCompactLandscape) 4.dp else 8.dp,
+                    bottom = 32.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 12.dp else 18.dp)
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -353,7 +362,7 @@ fun SettingsCategoryScreen(
                 )
                 Text(
                     text = category.title,
-                    style = MaterialTheme.typography.displayMedium,
+                    style = if (isCompactLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayMedium,
                     color = colors.onBackground
                 )
             }
@@ -439,21 +448,13 @@ fun SettingsCategoryScreen(
                         ) {
                             MetroSectionHeader("MOTION")
 
-                            MetroToggleSettingRow(
-                                title = "metro animations",
-                                subtitle = "Turnstile, 3D touch tilt, and feather list motion",
-                                checked = animationsEnabled,
-                                onCheckedChange = onSetAnimationsEnabled
-                            )
-
                             MetroDropdownSelector(
                                 label = "animation type",
                                 selectedLabel = animationType.label,
                                 options = MetroAnimationType.entries,
                                 optionLabel = { it.label },
                                 selectedOption = animationType,
-                                onSelect = onSetAnimationType,
-                                enabled = animationsEnabled
+                                onSelect = onSetAnimationType
                             )
 
                             MetroDropdownSelector(
@@ -462,8 +463,7 @@ fun SettingsCategoryScreen(
                                 options = MetroParallaxStrength.entries,
                                 optionLabel = { it.label },
                                 selectedOption = parallaxStrength,
-                                onSelect = onSetParallaxStrength,
-                                enabled = animationsEnabled
+                                onSelect = onSetParallaxStrength
                             )
                         }
 
@@ -504,13 +504,6 @@ fun SettingsCategoryScreen(
                                 subtitle = "Prevent display sleep while viewing Now Playing",
                                 checked = keepScreenOn,
                                 onCheckedChange = onSetKeepScreenOn
-                            )
-
-                            MetroToggleSettingRow(
-                                title = "lock screen album art",
-                                subtitle = "Expose cover artwork to system media notification",
-                                checked = lockScreenAlbumArt,
-                                onCheckedChange = onSetLockScreenAlbumArt
                             )
                         }
                     }
@@ -884,13 +877,6 @@ fun SettingsCategoryScreen(
                         checked = swipeMiniPlayerToSkip,
                         onCheckedChange = onSetSwipeMiniPlayerToSkip
                     )
-
-                    MetroToggleSettingRow(
-                        title = "volume button track skip",
-                        subtitle = "Long-press volume up/down to skip while screen is off or locked",
-                        checked = volumeButtonSkip,
-                        onCheckedChange = onSetVolumeButtonSkip
-                    )
                 }
 
                 SettingsCategory.LIBRARY -> {
@@ -1227,8 +1213,9 @@ fun SettingsCategoryScreen(
                     .padding(horizontal = 20.dp)
                     .border(2.dp, colors.accent)
                     .background(colors.background)
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(if (isCompactLandscape) 14.dp else 20.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp)
             ) {
                 Text(
                     text = "open-source licenses",
@@ -1238,7 +1225,7 @@ fun SettingsCategoryScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
+                        .heightIn(min = 80.dp, max = if (isCompactLandscape) 150.dp else 300.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1352,19 +1339,42 @@ private fun BackgroundBatteryUsageSettingRow() {
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                val appDetailsIntent = Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", context.packageName, null)
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { context.startActivity(appDetailsIntent) }
-                    .onFailure {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
+                val launchFallback: () -> Unit = {
+                    val appDetailsIntent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)
+                    ).apply {
+                        if (context !is android.app.Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                     }
+                    runCatching { context.startActivity(appDetailsIntent) }
+                        .onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                        if (context !is android.app.Activity) {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                }
+                if (!isUnrestricted) {
+                    val requestIntent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${context.packageName}")
+                    ).apply {
+                        if (context !is android.app.Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    runCatching { context.startActivity(requestIntent) }
+                        .onFailure { launchFallback() }
+                } else {
+                    launchFallback()
+                }
             }
             .padding(vertical = 8.dp)
     ) {
@@ -1383,7 +1393,7 @@ private fun BackgroundBatteryUsageSettingRow() {
             color = if (isUnrestricted) colors.accent else colors.onBackgroundMuted
         )
         Text(
-            text = "set to unrestricted so android does not throttle or pause background playback during multitasking or direct usb dac streaming. (app info -> battery -> unrestricted)",
+            text = "set to unrestricted so android does not throttle or pause background playback during multitasking or direct usb dac streaming.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onBackgroundMuted
         )

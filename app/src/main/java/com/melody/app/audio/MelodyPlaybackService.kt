@@ -41,6 +41,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import com.decent.usbaudio.media3.UsbAudioSink
@@ -466,6 +467,7 @@ class MelodyPlaybackService : MediaLibraryService() {
             isDirectUsbActiveProvider = { isDirectUsbSessionActive() }
         )
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
+            .setBitmapLoader(CacheBitmapLoader(MelodyArtworkBitmapLoader(this)))
             .build()
 
         registerDeviceConnectReceiver()
@@ -825,6 +827,31 @@ class MelodyPlaybackService : MediaLibraryService() {
         }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_AND_EXIT) {
+            fadeJob?.cancel()
+            abandonPauseModeAudioFocus()
+            runCatching {
+                mediaLibrarySession?.player?.let { p ->
+                    p.playWhenReady = false
+                    p.stop()
+                    p.clearMediaItems()
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { usbAudioSink?.disconnectAndReleaseToKernel() }
+            }
+            directUsbVolumeController.onDeviceDetached()
+            if (::directUsbWakeLock.isInitialized) {
+                directUsbWakeLock.release()
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         return mediaLibrarySession
     }
@@ -860,6 +887,7 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        const val ACTION_STOP_AND_EXIT = "com.melody.app.action.STOP_AND_EXIT"
         const val MIN_PCM_BUFFER_DURATION_US = 750_000
         const val MAX_PCM_BUFFER_DURATION_US = 1_500_000
         const val PCM_BUFFER_MULTIPLICATION_FACTOR = 4

@@ -31,15 +31,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -94,6 +100,7 @@ import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.metroAppLaunchEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.decent.usbaudio.UsbAudioPermissionHelper
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -107,6 +114,7 @@ import com.melody.app.ui.screens.LibraryPivotScreen
 import com.melody.app.ui.screens.LyricsScreen
 import com.melody.app.ui.screens.MetroQueueBottomSheet
 import com.melody.app.ui.screens.NowPlayingScreen
+import com.melody.app.ui.screens.PlaylistCoverArt
 import com.melody.app.ui.screens.PlaylistDetailScreen
 import com.melody.app.ui.screens.QueueScreen
 import com.melody.app.ui.screens.SettingsCategory
@@ -347,7 +355,6 @@ class MainActivity : ComponentActivity() {
             val nowPlayingControlStyle by vm.nowPlayingControlStyle.collectAsState()
             val showAudioQualityBadge by vm.showAudioQualityBadge.collectAsState()
             val keepScreenOn by vm.keepScreenOn.collectAsState()
-            val lockScreenAlbumArt by vm.lockScreenAlbumArt.collectAsState()
             val gaplessPlayback by vm.gaplessPlayback.collectAsState()
             val crossfadeSec by vm.crossfadeSec.collectAsState()
             val audioFocusMode by vm.audioFocusMode.collectAsState()
@@ -608,6 +615,12 @@ class MainActivity : ComponentActivity() {
                 var showQueueSheet by remember { mutableStateOf(false) }
                 val onOpenQueue = remember { { showQueueSheet = true } }
                 val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
+                val onExitApp = remember(vm) {
+                    {
+                        vm.stopPlaybackAndExit()
+                        finish()
+                    }
+                }
                 val onPlayAndOpen = remember(vm) {
                     { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
                         vm.playTracks(list, idx)
@@ -733,17 +746,12 @@ class MainActivity : ComponentActivity() {
                         }
                     ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(metroColors.background)
-                                .background(metroColors.ambientGradient)
-                        ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
+                        val isCompactLandscape = rememberIsCompactLandscape()
+                        val hasAppBar = displayedRoute.hasBottomAppBar()
+                        val useVerticalAppBar = isCompactLandscape && hasAppBar
+
+                        val contentAndMiniPlayerSlot: @Composable (Modifier) -> Unit = { contentBoxModifier ->
+                            Box(modifier = contentBoxModifier) {
 
                             TurnstileTransition(
                                 targetState = route,
@@ -983,6 +991,8 @@ class MainActivity : ComponentActivity() {
                                             showAlbumHeader = true,
                                             headerArtUri = firstTrack?.albumArtUri,
                                             headerSubtitle = subtitle,
+                                            landscapeDualPane = true,
+                                            landscapeEyebrow = "ALBUMS",
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onPlayAndOpen(albumTracks, idx) },
@@ -1009,6 +1019,20 @@ class MainActivity : ComponentActivity() {
                                             animationsEnabled = animationsEnabled,
                                             showAlbumHeader = false,
                                             headerSubtitle = if (artistTracks.isNotEmpty()) "${artistTracks.size} tracks" else null,
+                                            heroContent = { mod ->
+                                                PlaylistCoverArt(
+                                                    title = screen.artistName,
+                                                    customArtUri = null,
+                                                    tracks = artistTracks,
+                                                    imageSizePx = 384,
+                                                    placeholderIconSize = 36.dp,
+                                                    modifier = mod.metroTilt(onClick = {
+                                                        if (artistTracks.isNotEmpty()) onPlayAndOpen(artistTracks, 0)
+                                                    })
+                                                )
+                                            },
+                                            landscapeDualPane = true,
+                                            landscapeEyebrow = "ARTISTS",
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onPlayAndOpen(artistTracks, idx) },
@@ -1036,6 +1060,20 @@ class MainActivity : ComponentActivity() {
                                             animationsEnabled = animationsEnabled,
                                             showAlbumHeader = false,
                                             headerSubtitle = if (genreTracks.isNotEmpty()) "${genreTracks.size} tracks" else null,
+                                            heroContent = { mod ->
+                                                PlaylistCoverArt(
+                                                    title = screen.genreName,
+                                                    customArtUri = null,
+                                                    tracks = genreTracks,
+                                                    imageSizePx = 384,
+                                                    placeholderIconSize = 36.dp,
+                                                    modifier = mod.metroTilt(onClick = {
+                                                        if (genreTracks.isNotEmpty()) onPlayAndOpen(genreTracks, 0)
+                                                    })
+                                                )
+                                            },
+                                            landscapeDualPane = true,
+                                            landscapeEyebrow = "GENRES",
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onPlayAndOpen(genreTracks, idx) },
@@ -1292,7 +1330,6 @@ class MainActivity : ComponentActivity() {
                                             nowPlayingControlStyle = nowPlayingControlStyle,
                                             showAudioQualityBadge = showAudioQualityBadge,
                                             keepScreenOn = keepScreenOn,
-                                            lockScreenAlbumArt = lockScreenAlbumArt,
                                             outputDevice = outputDevice,
                                             isBitExact = audioInspectionState.isBitExact,
                                             isDirectUsbActive = audioInspectionState.directUsbActive,
@@ -1311,7 +1348,6 @@ class MainActivity : ComponentActivity() {
                                             pauseOnDisconnect = pauseOnDisconnect,
                                             autoPlayOnConnect = autoPlayOnConnect,
                                             swipeMiniPlayerToSkip = swipeMiniPlayerToSkip,
-                                            volumeButtonSkip = volumeButtonSkip,
                                             isScanning = isScanning,
                                             minTrackDurationSec = minTrackDurationSec,
                                             excludedFolders = excludedFolders,
@@ -1332,14 +1368,12 @@ class MainActivity : ComponentActivity() {
                                             onSetAmoledPureBlack = vm::setAmoledPureBlack,
                                             onSetAlbumGradientEnabled = vm::setAlbumGradientEnabled,
                                             onSetArtistWatermarkEnabled = vm::setArtistWatermarkEnabled,
-                                            onSetAnimationsEnabled = vm::setAnimationsEnabled,
                                             onSetAnimationType = vm::setAnimationType,
                                             onSetParallaxStrength = vm::setParallaxStrength,
                                             onSetStartupTab = vm::setStartupTab,
                                             onSetNowPlayingControlStyle = vm::setNowPlayingControlStyle,
                                             onSetShowAudioQualityBadge = vm::setShowAudioQualityBadge,
                                             onSetKeepScreenOn = vm::setKeepScreenOn,
-                                            onSetLockScreenAlbumArt = vm::setLockScreenAlbumArt,
                                             onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                             onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                             onUpdateDspConfig = vm::updateDspConfig,
@@ -1357,7 +1391,6 @@ class MainActivity : ComponentActivity() {
                                             onSetPauseOnDisconnect = vm::setPauseOnDisconnect,
                                             onSetAutoPlayOnConnect = vm::setAutoPlayOnConnect,
                                             onSetSwipeMiniPlayerToSkip = vm::setSwipeMiniPlayerToSkip,
-                                            onSetVolumeButtonSkip = vm::setVolumeButtonSkip,
                                             onRescanLibrary = vm::rescanLibrary,
                                             onPickSafFolder = onPickSafFolder,
                                             onSetMinTrackDurationSec = vm::setMinTrackDurationSec,
@@ -1431,11 +1464,12 @@ class MainActivity : ComponentActivity() {
                                     onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
                                     onTogglePlayPause = vm::togglePlayPause,
                                     onPrevious = vm::skipPrevious,
-                                    onNext = vm::skipNext
+                                    onNext = vm::skipNext,
+                                    trailingAppBarDocked = useVerticalAppBar
                                 )
                             }
 
-                            if (isAppBarExpanded && displayedRoute.hasBottomAppBar()) {
+                            if (isAppBarExpanded && hasAppBar) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1447,41 +1481,92 @@ class MainActivity : ComponentActivity() {
                                         }
                                 )
                             }
+                            }
                         }
 
-                        if (displayedRoute.hasBottomAppBar()) {
-                            val hideOverflow = bottomBarConfig.hideOverflow ||
-                                displayedRoute is MelodyRoute.AudioInspection
-                            val effectiveSecondaryActions = remember(
-                                bottomBarConfig.secondaryActions,
-                                hideOverflow,
-                                onOpenSettings
-                            ) {
-                                if (hideOverflow) {
-                                    emptyList()
-                                } else if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
-                                    bottomBarConfig.secondaryActions
-                                } else {
-                                    bottomBarConfig.secondaryActions + MetroAppBarAction(
-                                        icon = Icons.Default.Settings,
-                                        label = "settings",
-                                        onClick = onOpenSettings
-                                    )
+                        val appBarSlot: @Composable (Boolean) -> Unit = { vertical ->
+                            if (hasAppBar) {
+                                val hideOverflow = bottomBarConfig.hideOverflow ||
+                                    displayedRoute is MelodyRoute.AudioInspection
+                                val effectiveSecondaryActions = remember(
+                                    bottomBarConfig.secondaryActions,
+                                    hideOverflow,
+                                    onOpenSettings,
+                                    onExitApp
+                                ) {
+                                    if (hideOverflow) {
+                                        emptyList()
+                                    } else {
+                                        val withSettings = if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
+                                            bottomBarConfig.secondaryActions
+                                        } else {
+                                            bottomBarConfig.secondaryActions + MetroAppBarAction(
+                                                icon = Icons.Default.Settings,
+                                                label = "settings",
+                                                onClick = onOpenSettings
+                                            )
+                                        }
+                                        if (withSettings.any { it.label.equals("exit", ignoreCase = true) }) {
+                                            withSettings
+                                        } else {
+                                            withSettings + MetroAppBarAction(
+                                                icon = Icons.AutoMirrored.Filled.ExitToApp,
+                                                label = "exit",
+                                                onClick = onExitApp
+                                            )
+                                        }
+                                    }
                                 }
+                                MetroAppBar(
+                                    primaryActions = bottomBarConfig.primaryActions,
+                                    secondaryActions = effectiveSecondaryActions,
+                                    hideOverflow = hideOverflow,
+                                    iconAlpha = { appBarTurnstileState.alpha * launchBarAnim.value },
+                                    iconTranslationYDp = {
+                                        appBarTurnstileState.translationYDp +
+                                            (1f - launchBarAnim.value) * 18f
+                                    },
+                                    collapseSignal = collapseSignal,
+                                    onExpandedChange = { isAppBarExpanded = it },
+                                    vertical = vertical
+                                )
                             }
-                            MetroAppBar(
-                                primaryActions = bottomBarConfig.primaryActions,
-                                secondaryActions = effectiveSecondaryActions,
-                                hideOverflow = hideOverflow,
-                                iconAlpha = { appBarTurnstileState.alpha * launchBarAnim.value },
-                                iconTranslationYDp = {
-                                    appBarTurnstileState.translationYDp +
-                                        (1f - launchBarAnim.value) * 18f
-                                },
-                                collapseSignal = collapseSignal,
-                                onExpandedChange = { isAppBarExpanded = it }
-                            )
                         }
+
+                        if (isCompactLandscape) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(metroColors.background)
+                                    .background(metroColors.ambientGradient)
+                            ) {
+                                contentAndMiniPlayerSlot(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .weight(1f)
+                                        .windowInsetsPadding(
+                                            WindowInsets.safeDrawing.only(
+                                                if (hasAppBar) WindowInsetsSides.Start else WindowInsetsSides.Horizontal
+                                            )
+                                        )
+                                )
+                                appBarSlot(true)
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(metroColors.background)
+                                    .background(metroColors.ambientGradient)
+                            ) {
+                                contentAndMiniPlayerSlot(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                )
+                                appBarSlot(false)
+                            }
                         }
 
                         if (showHomeSearch) {
@@ -1526,6 +1611,7 @@ private fun MetroUpdateWindowCard(
     onPrimaryAction: () -> Unit
 ) {
     val metroColors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val formattedChangelog = remember(release.changelog) {
         AppUpdateManager.formatChangelog(release.changelog)
     }
@@ -1543,8 +1629,9 @@ private fun MetroUpdateWindowCard(
             .fillMaxWidth()
             .border(2.dp, metroColors.accent, RectangleShape)
             .background(metroColors.background, RectangleShape)
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(if (isCompactLandscape) 14.dp else 20.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 10.dp else 14.dp)
     ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -1575,7 +1662,10 @@ private fun MetroUpdateWindowCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 280.dp)
+                        .heightIn(
+                            min = if (isCompactLandscape) 64.dp else 120.dp,
+                            max = if (isCompactLandscape) 130.dp else 280.dp
+                        )
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(

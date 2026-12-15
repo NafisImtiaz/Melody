@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -44,6 +47,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -118,8 +123,24 @@ fun AudioInspectionScreen(
 ) {
     val colors = LocalMetroColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val clipboard = LocalClipboardManager.current
     val currentRefreshVolume by rememberUpdatedState(onRefreshVolume)
+    var isIgnoringBatteryOptimizations by remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        mutableStateOf(pm == null || pm.isIgnoringBatteryOptimizations(context.packageName))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                isIgnoringBatteryOptimizations = pm == null || pm.isIgnoringBatteryOptimizations(context.packageName)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         currentRefreshVolume()
@@ -468,28 +489,43 @@ fun AudioInspectionScreen(
                     onSelectMode = onSelectBitPerfectOutputMode
                 )
                 val showBatteryNotice = (state.directUsbActive || bitPerfectOutputMode == BitPerfectOutputMode.DIRECT_USB) &&
-                    remember(state.directUsbActive, bitPerfectOutputMode) {
-                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                        pm != null && !pm.isIgnoringBatteryOptimizations(context.packageName)
-                    }
+                    !isIgnoringBatteryOptimizations
                 if (showBatteryNotice) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, colors.accent, RectangleShape)
                             .clickable {
-                                val appDetailsIntent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null)
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { context.startActivity(appDetailsIntent) }
+                                val requestIntent = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).apply {
+                                    if (context !is android.app.Activity) {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                runCatching { context.startActivity(requestIntent) }
                                     .onFailure {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            )
+                                        val appDetailsIntent = Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null)
+                                        ).apply {
+                                            if (context !is android.app.Activity) {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
                                         }
+                                        runCatching { context.startActivity(appDetailsIntent) }
+                                            .onFailure {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                            if (context !is android.app.Activity) {
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
                                     }
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp)

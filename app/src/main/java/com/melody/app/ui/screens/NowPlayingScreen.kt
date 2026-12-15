@@ -19,18 +19,22 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Equalizer
@@ -274,6 +278,296 @@ fun NowPlayingScreen(
                 .padding(horizontal = 20.dp)
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isCompactLandscape = maxWidth > maxHeight && maxHeight < 520.dp
+                if (isCompactLandscape) {
+                    val landArtSize = (maxHeight - 16.dp).coerceIn(150.dp, (maxWidth * 0.42f).coerceAtLeast(150.dp))
+                    val landLyricsWidth = (maxWidth * 0.44f).coerceAtLeast(220.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        // Left Column: Artwork HorizontalPager or InlineLyricsView
+                        if (showLyrics) {
+                            Box(
+                                modifier = Modifier
+                                    .width(landLyricsWidth)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                InlineLyricsView(
+                                    lrcLines = playback.lrcLines,
+                                    staticLyrics = playback.staticLyrics,
+                                    positionMsFlow = positionMsFlow,
+                                    onSeek = onSeek,
+                                    onImportLrc = onImportLrc
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier.size(landArtSize),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                HorizontalPager(
+                                    state = pagerState,
+                                    beyondViewportPageCount = 1,
+                                    pageSpacing = 12.dp,
+                                    userScrollEnabled = queue.size > 1,
+                                    modifier = Modifier.fillMaxSize()
+                                ) { page ->
+                                    val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
+                                    val artReq = remember(pageTrack?.albumArtUri, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(pageTrack?.albumArtUri)
+                                            .size(800)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AsyncImage(
+                                            model = artReq,
+                                            contentDescription = pageTrack?.album,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(landArtSize)
+                                                .background(colors.surfaceElevated)
+                                                .clickable { showLyrics = true }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Right Column: Kicker, error/badge, title/artist/fav, seek bar, transport controls
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            Text(
+                                text = "now playing",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onBackgroundMuted
+                            )
+
+                            if (playback.playbackError != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xFFA20025))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "Playback error: ${playback.playbackError}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onAccent,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (track != null && showAudioQualityBadge) {
+                                val driverLabel = when {
+                                    outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
+                                    outputDevice.isUsbDac -> "USB DAC · DSP"
+                                    dspConfig.bitPerfectMode -> "DIRECT · TrueSource"
+                                    else -> outputDevice.name.uppercase()
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .background(colors.surfaceElevated)
+                                        .clickable(onClick = onOpenEqualizer)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track?.title ?: "No track selected",
+                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                                        } else {
+                                            MaterialTheme.typography.titleLarge
+                                        },
+                                        color = colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track?.let {
+                                            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                "${it.artist} • ${it.album}"
+                                            } else {
+                                                "${it.artist} — ${it.album}"
+                                            }
+                                        } ?: "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackgroundMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (track != null) {
+                                    IconButton(
+                                        onClick = { onToggleFavourite(track) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            contentDescription = "Favourite",
+                                            tint = if (track.isFavourite) colors.accent else colors.onBackground
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                Wp10NowPlayingSeekBar(
+                                    positionMsFlow = positionMsFlow,
+                                    durationMs = playback.durationMs,
+                                    sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                    onSeek = onSeek
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    IconButton(onClick = onPrevious, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = MetroIcons.Wp10Previous,
+                                            contentDescription = "Previous",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(40.dp)) {
+                                        Icon(
+                                            imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                                            contentDescription = "Play/Pause",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = MetroIcons.Wp10Next,
+                                            contentDescription = "Next",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                                Icons.Default.RepeatOne
+                                            } else {
+                                                Icons.Default.Repeat
+                                            },
+                                            contentDescription = "Repeat",
+                                            tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
+                                                colors.accent
+                                            } else {
+                                                colors.onBackground.copy(alpha = 0.78f)
+                                            },
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.Shuffle,
+                                            contentDescription = "Shuffle",
+                                            tint = if (playback.shuffleEnabled) {
+                                                colors.accent
+                                            } else {
+                                                colors.onBackground.copy(alpha = 0.78f)
+                                            },
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                NowPlayingSeekBar(
+                                    positionMsFlow = positionMsFlow,
+                                    durationMs = playback.durationMs,
+                                    sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                    onSeek = onSeek
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            Icons.Default.Shuffle,
+                                            "Shuffle",
+                                            tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .border(1.5.dp, colors.onBackground, CircleShape)
+                                            .clickable(onClick = onPrevious)
+                                    ) {
+                                        Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(22.dp))
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .border(2.dp, colors.onBackground, CircleShape)
+                                            .clickable(onClick = onTogglePlayPause)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .border(1.5.dp, colors.onBackground, CircleShape)
+                                            .clickable(onClick = onNext)
+                                    ) {
+                                        Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(22.dp))
+                                    }
+                                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                            contentDescription = "Repeat",
+                                            tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
                 val artworkSize = minOf(maxWidth, (maxHeight - 280.dp).coerceAtLeast(180.dp))
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Simple left-aligned WP8.1 title header
@@ -577,6 +871,7 @@ fun NowPlayingScreen(
                         Spacer(Modifier.weight(0.55f))
                     }
                 }
+                }
             }
         }
 
@@ -639,7 +934,10 @@ fun NowPlayingScreen(
             shape = RectangleShape,
             title = { Text("track metadata") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     Text("Title: ${track.title}")
                     Text("Artist: ${track.artist}")
                     Text("Album: ${track.album}")
@@ -664,7 +962,10 @@ fun NowPlayingScreen(
             shape = RectangleShape,
             title = { Text("sleep timer") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     listOf(0 to "off", 15 to "15 minutes", 30 to "30 minutes", 60 to "60 minutes").forEach { (mins, label) ->
                         MetroButton(
                             text = label,

@@ -378,15 +378,15 @@ fun MetroTheme(
     } else {
         bg
     }
-    val tintDurationMs = effectiveMotionConfig.scaleDuration(450)
+    val tintDurationMs = effectiveMotionConfig.scaleDuration(700)
     val topTintColor by animateColorAsState(
         targetValue = targetTopTint,
-        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs),
+        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs, easing = MetroEaseOut),
         label = "albumTopTint"
     )
     val midTintColor by animateColorAsState(
         targetValue = targetMidTint,
-        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs),
+        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs, easing = MetroEaseOut),
         label = "albumMidTint"
     )
 

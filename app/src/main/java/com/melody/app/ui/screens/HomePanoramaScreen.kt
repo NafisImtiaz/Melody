@@ -1,10 +1,19 @@
 package com.melody.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -120,6 +129,9 @@ import com.melody.app.data.db.TrackEntity
 import com.melody.app.ui.metro.LocalMetroAnimationsEnabled
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.MetroEaseOut
+import com.melody.app.ui.metro.MetroPivotEaseOut
+import com.melody.app.ui.metro.WP8_PANORAMA_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
@@ -140,10 +152,12 @@ import com.melody.app.ui.metro.forMetroTileFace
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import com.melody.app.ui.viewmodel.PlaybackUiState
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -210,6 +224,35 @@ fun HomePanoramaScreen(
         pageCount = { HOME_PANORAMA_VIRTUAL_PAGE_COUNT }
     )
     val currentLogicalPage = wrapPanoramaPageIndex(pagerState.currentPage, HOME_PANORAMA_PAGE_COUNT)
+    val panoramaTabs = remember { listOf("now playing", "collection", "recently added") }
+    val pagerScope = rememberCoroutineScope()
+    var tabScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    fun scrollToPanoramaTab(targetLogical: Int) {
+        val safeTarget = targetLogical.coerceIn(0, HOME_PANORAMA_PAGE_COUNT - 1)
+        val baseVirtual = pagerState.targetPage
+        val baseLogical = wrapPanoramaPageIndex(baseVirtual, HOME_PANORAMA_PAGE_COUNT)
+        val rawDelta = safeTarget - baseLogical
+        val half = HOME_PANORAMA_PAGE_COUNT / 2
+        val shortestDelta = when {
+            rawDelta > half -> rawDelta - HOME_PANORAMA_PAGE_COUNT
+            rawDelta < -half -> rawDelta + HOME_PANORAMA_PAGE_COUNT
+            else -> rawDelta
+        }
+        val destVirtual = (baseVirtual + shortestDelta).coerceIn(0, HOME_PANORAMA_VIRTUAL_PAGE_COUNT - 1)
+        tabScrollJob?.cancel()
+        tabScrollJob = pagerScope.launch {
+            val pageMs = motionConfig.scaleDuration(WP8_PANORAMA_SWIPE_SETTLE_MS, isPage = true)
+            if (effectiveAnimationsEnabled && pageMs > 0) {
+                pagerState.animateScrollToPage(
+                    destVirtual,
+                    animationSpec = tween(durationMillis = pageMs, easing = MetroPivotEaseOut)
+                )
+            } else {
+                pagerState.scrollToPage(destVirtual)
+            }
+        }
+    }
     LaunchedEffect(pagerState) {
         snapshotFlow { wrapPanoramaPageIndex(pagerState.settledPage, HOME_PANORAMA_PAGE_COUNT) }
             .distinctUntilChanged()
@@ -418,6 +461,8 @@ fun HomePanoramaScreen(
             entranceGlide = { entranceGlide.value },
             realPageCount = HOME_PANORAMA_PAGE_COUNT,
             circular = true,
+            landscapeTabs = panoramaTabs,
+            onSelectLandscapeTab = ::scrollToPanoramaTab,
             bottomOverlay = {
                 if (registerBottomBar == null) {
                     Column(
@@ -587,10 +632,529 @@ private fun PanoramaNowPlayingPane(
     onToggleFavourite: (TrackEntity) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val slideMs = motionConfig.scaleDuration(300)
+    val slideFadeInMs = motionConfig.scaleDuration(180)
+    val slideFadeOutMs = motionConfig.scaleDuration(160)
+    val isCompactLandscape = rememberIsCompactLandscape()
     val context = LocalContext.current
     val current = playback.currentTrack
     val nextTrack = remember(playback.queue, playback.currentIndex) {
         if (playback.currentIndex >= 0) playback.queue.getOrNull(playback.currentIndex + 1) else null
+    }
+
+    // [0] = effective slide direction (-1 = next/slide left, +1 = prev/slide right)
+    // [1] = explicit button tap direction (0 = none, -1 = next, +1 = prev)
+    // [2] = last queue index (for inferring auto-advance / external skip direction)
+    val dirState = remember {
+        IntArray(3).also {
+            it[0] = -1
+            it[1] = 0
+            it[2] = playback.currentIndex
+        }
+    }
+    val lastTrackIdRef = remember { arrayOf<Long?>(current?.id) }
+    val currentId = current?.id
+    if (currentId != lastTrackIdRef[0]) {
+        dirState[0] = when {
+            dirState[1] != 0 -> dirState[1]
+            playback.currentIndex >= 0 && dirState[2] >= 0 && playback.currentIndex < dirState[2] -> 1
+            else -> -1
+        }
+        dirState[1] = 0
+        lastTrackIdRef[0] = currentId
+        dirState[2] = playback.currentIndex
+    } else if (playback.currentIndex != dirState[2]) {
+        dirState[2] = playback.currentIndex
+    }
+
+    val onPreviousWithDir = {
+        dirState[1] = 1
+        onPrevious()
+    }
+    val onNextWithDir = {
+        dirState[1] = -1
+        onNext()
+    }
+
+    if (isCompactLandscape) {
+        val positionMs by positionMsFlow.collectAsState()
+        val durationMs = playback.durationMs.coerceAtLeast(0L)
+        val progress = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 6.dp)
+        ) {
+            if (current != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    // Left: height-matched square album art (fits single screen without scroll)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 2.dp)
+                            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                            .clipToBounds()
+                            .metroTilt(onClick = onOpenNowPlaying)
+                            .background(colors.surfaceElevated)
+                    ) {
+                        AnimatedContent(
+                            targetState = current,
+                            contentKey = { it.id },
+                            transitionSpec = {
+                                if (!animationsActive || slideMs <= 0) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val dir = dirState[0]
+                                    if (dir < 0) {
+                                        (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                            fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                            (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                                fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                    } else {
+                                        (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                            fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                            (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                                fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                    }
+                                } using SizeTransform(clip = true)
+                            },
+                            label = "panoramaNowPlayingLandscapeArtSlide",
+                            modifier = Modifier.fillMaxSize()
+                        ) { displayedTrack ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.surfaceElevated)
+                            ) {
+                                if (displayedTrack.albumArtUri != null) {
+                                    val heroReq = remember(displayedTrack.albumArtUri, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(displayedTrack.albumArtUri)
+                                            .size(640)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = heroReq,
+                                        contentDescription = displayedTrack.album,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Album,
+                                        contentDescription = null,
+                                        tint = colors.onBackgroundMuted,
+                                        modifier = Modifier.size(56.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Right: title/artist, progress bar + timestamps, transport + action buttons, compact Next:
+                    Column(
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(vertical = 2.dp)
+                    ) {
+                        AnimatedContent(
+                            targetState = current,
+                            contentKey = { it.id },
+                            transitionSpec = {
+                                if (!animationsActive || slideMs <= 0) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val dir = dirState[0]
+                                    if (dir < 0) {
+                                        (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                            fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                            (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                                fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                    } else {
+                                        (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                            fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                            (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                                fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                    }
+                                } using SizeTransform(clip = true)
+                            },
+                            label = "panoramaNowPlayingLandscapeTitleSlide",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .metroTilt(onClick = onOpenNowPlaying)
+                        ) { displayedTrack ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = displayedTrack.title,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "By ${displayedTrack.artist}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = formatHomeDuration(positionMs),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onBackgroundMuted
+                                )
+                                Canvas(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(22.dp)
+                                        .pointerInput(durationMs) {
+                                            detectTapGestures { offset ->
+                                                if (durationMs > 0L) {
+                                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    onSeek((frac * durationMs).toLong())
+                                                }
+                                            }
+                                        }
+                                ) {
+                                    val trackStroke = 2.dp.toPx()
+                                    val thumbRadius = 7.dp.toPx()
+                                    val thumbStroke = 2.dp.toPx()
+                                    val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+                                    val centerY = size.height / 2f
+                                    val thumbX = thumbRadius + usableWidth * progress
+
+                                    drawLine(
+                                        color = colors.onBackground.copy(alpha = 0.22f),
+                                        start = Offset(thumbRadius, centerY),
+                                        end = Offset(size.width - thumbRadius, centerY),
+                                        strokeWidth = trackStroke
+                                    )
+                                    drawLine(
+                                        color = colors.onBackground,
+                                        start = Offset(thumbRadius, centerY),
+                                        end = Offset(thumbX, centerY),
+                                        strokeWidth = trackStroke
+                                    )
+                                    drawCircle(
+                                        color = colors.background,
+                                        radius = thumbRadius,
+                                        center = Offset(thumbX, centerY)
+                                    )
+                                    drawCircle(
+                                        color = colors.onBackground,
+                                        radius = thumbRadius,
+                                        center = Offset(thumbX, centerY),
+                                        style = Stroke(width = thumbStroke)
+                                    )
+                                }
+                                Text(
+                                    text = formatHomeDuration(durationMs),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onBackgroundMuted
+                                )
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                BoxWithConstraints(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(18.dp)
+                                        .pointerInput(durationMs) {
+                                            detectTapGestures { offset ->
+                                                if (durationMs > 0L) {
+                                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    onSeek((frac * durationMs).toLong())
+                                                }
+                                            }
+                                        }
+                                ) {
+                                    val density = LocalDensity.current
+                                    val trackWidthPx = with(density) { maxWidth.toPx() }
+                                    val thumbWidthPx = with(density) { 4.dp.toPx() }
+                                    val thumbX = ((trackWidthPx - thumbWidthPx) * progress).toInt()
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .background(colors.onBackgroundMuted.copy(alpha = 0.35f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(progress)
+                                                .fillMaxHeight()
+                                                .background(colors.accent)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(thumbX, 0) }
+                                            .width(4.dp)
+                                            .height(10.dp)
+                                            .background(colors.onBackground)
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = formatHomeDuration(positionMs),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onBackgroundMuted
+                                    )
+                                    Text(
+                                        text = formatHomeDuration(durationMs),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onBackgroundMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .metroTilt(onClick = onPreviousWithDir)
+                                    ) {
+                                        Icon(
+                                            imageVector = MetroIcons.Wp10Previous,
+                                            contentDescription = "Previous",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .metroTilt(onClick = onTogglePlayPause)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .metroTilt(onClick = onNextWithDir)
+                                    ) {
+                                        Icon(
+                                            imageVector = MetroIcons.Wp10Next,
+                                            contentDescription = "Next",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .border(1.5.dp, colors.onBackground, CircleShape)
+                                            .metroTilt(onClick = onPreviousWithDir)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipPrevious,
+                                            contentDescription = "Previous",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .border(1.5.dp, colors.onBackground, CircleShape)
+                                            .metroTilt(onClick = onTogglePlayPause)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .border(1.5.dp, colors.onBackground, CircleShape)
+                                            .metroTilt(onClick = onNextWithDir)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipNext,
+                                            contentDescription = "Next",
+                                            tint = colors.onBackground,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.weight(1f))
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shuffle,
+                                        contentDescription = "Shuffle",
+                                        tint = if (playback.shuffleEnabled) colors.accent else colors.onBackground,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(onClick = onCycleRepeat, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                            Icons.Default.RepeatOne
+                                        } else {
+                                            Icons.Default.Repeat
+                                        },
+                                        contentDescription = "Repeat",
+                                        tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackground,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onToggleFavourite(current) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (current.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = "Favourite",
+                                        tint = if (current.isFavourite) colors.accent else colors.onBackground,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(onClick = onOpenQueue, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                        contentDescription = "Queue",
+                                        tint = colors.onBackground,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (nextTrack != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Next: ",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onBackgroundMuted
+                                )
+                                AnimatedContent(
+                                    targetState = nextTrack,
+                                    contentKey = { it.id },
+                                    transitionSpec = {
+                                        if (!animationsActive || slideMs <= 0) {
+                                            EnterTransition.None togetherWith ExitTransition.None
+                                        } else {
+                                            val dir = dirState[0]
+                                            if (dir < 0) {
+                                                (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                                    fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                                    (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                                        fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                            } else {
+                                                (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                                    fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                                    (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                                        fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                            }
+                                        } using SizeTransform(clip = true)
+                                    },
+                                    label = "panoramaNowPlayingLandscapeNextSlide",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clipToBounds()
+                                ) { displayedNext ->
+                                    Text(
+                                        text = "${displayedNext.title} · ${displayedNext.artist}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.height(2.dp))
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(colors.surfaceElevated)
+                        .clickable(enabled = allTracks.isNotEmpty(), onClick = onPlayAll)
+                        .padding(18.dp),
+                    contentAlignment = Alignment.BottomStart
+                ) {
+                    Text(
+                        text = if (allTracks.isEmpty()) "no tracks scanned yet\ntap rescan in ... menu" else "tap to start playback\n${allTracks.size} tracks ready",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onBackgroundMuted
+                    )
+                }
+            }
+        }
+        return
     }
 
     Column(
@@ -601,33 +1165,57 @@ private fun PanoramaNowPlayingPane(
     ) {
         Text(
             text = "now playing",
-            style = MaterialTheme.typography.displayMedium,
+            style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
             color = colors.onBackground
         )
 
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(if (isCompactLandscape) 10.dp else 26.dp))
 
         if (current != null) {
-            Column(
+            AnimatedContent(
+                targetState = current,
+                contentKey = { it.id },
+                transitionSpec = {
+                    if (!animationsActive || slideMs <= 0) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        val dir = dirState[0]
+                        if (dir < 0) {
+                            (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                    fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                        } else {
+                            (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                    fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                        }
+                    } using SizeTransform(clip = true)
+                },
+                label = "panoramaNowPlayingTitleSlide",
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clipToBounds()
                     .metroTilt(onClick = onOpenNowPlaying)
-            ) {
-                Text(
-                    text = current.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "By ${current.artist}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onBackgroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            ) { displayedTrack ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = displayedTrack.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "By ${displayedTrack.artist}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onBackgroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -641,32 +1229,72 @@ private fun PanoramaNowPlayingPane(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f)
+                        .then(
+                            if (isCompactLandscape) {
+                                Modifier.size(156.dp)
+                            } else {
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                            }
+                        )
+                        .clipToBounds()
                         .metroTilt(onClick = onOpenNowPlaying)
                         .background(colors.surfaceElevated)
                 ) {
-                    if (current.albumArtUri != null) {
-                        val heroReq = remember(current.albumArtUri, context) {
-                            ImageRequest.Builder(context)
-                                .data(current.albumArtUri)
-                                .size(640)
-                                .crossfade(false)
-                                .build()
+                    AnimatedContent(
+                        targetState = current,
+                        contentKey = { it.id },
+                        transitionSpec = {
+                            if (!animationsActive || slideMs <= 0) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                val dir = dirState[0]
+                                if (dir < 0) {
+                                    (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                        fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                        (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                            fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                } else {
+                                    (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                        fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                        (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                            fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                }
+                            } using SizeTransform(clip = true)
+                        },
+                        label = "panoramaNowPlayingArtSlide",
+                        modifier = Modifier.fillMaxSize()
+                    ) { displayedTrack ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colors.surfaceElevated)
+                        ) {
+                            if (displayedTrack.albumArtUri != null) {
+                                val heroReq = remember(displayedTrack.albumArtUri, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(displayedTrack.albumArtUri)
+                                        .size(640)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = heroReq,
+                                    contentDescription = displayedTrack.album,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Album,
+                                    contentDescription = null,
+                                    tint = colors.onBackgroundMuted,
+                                    modifier = Modifier.size(64.dp)
+                                )
+                            }
                         }
-                        AsyncImage(
-                            model = heroReq,
-                            contentDescription = current.album,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Album,
-                            contentDescription = null,
-                            tint = colors.onBackgroundMuted,
-                            modifier = Modifier.size(64.dp)
-                        )
                     }
                 }
 
@@ -864,20 +1492,49 @@ private fun PanoramaNowPlayingPane(
                     color = colors.onBackgroundMuted
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = nextTrack.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = nextTrack.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onBackgroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                AnimatedContent(
+                    targetState = nextTrack,
+                    contentKey = { it.id },
+                    transitionSpec = {
+                        if (!animationsActive || slideMs <= 0) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            val dir = dirState[0]
+                            if (dir < 0) {
+                                (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                    fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                    (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                        fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                            } else {
+                                (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                    fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                    (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                        fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                            }
+                        } using SizeTransform(clip = true)
+                    },
+                    label = "panoramaNowPlayingNextTrackSlide",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds()
+                ) { displayedNext ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = displayedNext.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = displayedNext.artist,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Spacer(Modifier.height(18.dp))
             } else {
                 Spacer(Modifier.height(6.dp))
@@ -896,7 +1553,7 @@ private fun PanoramaNowPlayingPane(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .metroTilt(onClick = onPrevious)
+                            .metroTilt(onClick = onPreviousWithDir)
                     ) {
                         Icon(
                             imageVector = MetroIcons.Wp10Previous,
@@ -922,7 +1579,7 @@ private fun PanoramaNowPlayingPane(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .metroTilt(onClick = onNext)
+                            .metroTilt(onClick = onNextWithDir)
                     ) {
                         Icon(
                             imageVector = MetroIcons.Wp10Next,
@@ -945,7 +1602,7 @@ private fun PanoramaNowPlayingPane(
                         modifier = Modifier
                             .size(46.dp)
                             .border(2.dp, colors.onBackground, CircleShape)
-                            .metroTilt(onClick = onPrevious)
+                            .metroTilt(onClick = onPreviousWithDir)
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipPrevious,
@@ -973,7 +1630,7 @@ private fun PanoramaNowPlayingPane(
                         modifier = Modifier
                             .size(46.dp)
                             .border(2.dp, colors.onBackground, CircleShape)
-                            .metroTilt(onClick = onNext)
+                            .metroTilt(onClick = onNextWithDir)
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
@@ -1018,6 +1675,7 @@ private fun PanoramaCollectionPane(
     onOpenLibraryTab: (Int) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val items = remember {
         listOf(
             "favorites" to -1,
@@ -1033,16 +1691,19 @@ private fun PanoramaCollectionPane(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 4.dp else 8.dp),
+        contentPadding = if (isCompactLandscape) PaddingValues(bottom = 64.dp) else PaddingValues(0.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 4.dp else 8.dp)
     ) {
-        item {
-            Text(
-                text = "collection",
-                style = MaterialTheme.typography.displayMedium,
-                color = colors.onBackground,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
+        if (!isCompactLandscape) {
+            item {
+                Text(
+                    text = "collection",
+                    style = MaterialTheme.typography.displayMedium,
+                    color = colors.onBackground,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
         }
 
         itemsIndexed(
@@ -1060,7 +1721,7 @@ private fun PanoramaCollectionPane(
                     .metroTilt {
                         if (tabIndex < 0) onOpenFavourites() else onOpenLibraryTab(tabIndex)
                     }
-                    .padding(vertical = 12.dp)
+                    .padding(vertical = if (isCompactLandscape) 8.dp else 12.dp)
             )
         }
     }
@@ -1074,6 +1735,32 @@ private fun PanoramaRecentPane(
     onPlayTrack: (Int) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
+    if (isCompactLandscape) {
+        val recent = remember(recentTracks) { recentTracks.take(20) }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(5),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 72.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            gridItemsIndexed(
+                items = recent,
+                key = { _, t -> t.id },
+                contentType = { _, _ -> "recent_tile" }
+            ) { idx, track ->
+                MetroRecentLiveTile(
+                    track = track,
+                    animationsEnabled = animationsEnabled,
+                    onClick = { onPlayTrack(idx) },
+                    modifier = Modifier.metroListEntrance(idx, featherEnabled)
+                )
+            }
+        }
+        return
+    }
+
     val recent = remember(recentTracks) { recentTracks.take(16) }
     Column(
         modifier = Modifier
@@ -1226,16 +1913,17 @@ private fun PanoramaPlaylistsPane(
     onOpenPlaylist: (Long) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 36.dp, end = 0.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 36.dp, end = 0.dp, top = if (isCompactLandscape) 4.dp else 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item(key = "playlists_header", contentType = "header") {
             Text(
                 text = "playlists",
-                style = MaterialTheme.typography.displayMedium,
+                style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
                 color = colors.onBackground,
                 modifier = Modifier.padding(bottom = 4.dp)
             )

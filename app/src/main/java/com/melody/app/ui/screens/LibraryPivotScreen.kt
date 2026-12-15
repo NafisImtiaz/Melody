@@ -105,6 +105,7 @@ import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -456,6 +457,7 @@ fun LibraryPivotScreen(
                     }
                 )
         ) {
+            val isCompactLandscape = rememberIsCompactLandscape()
             MetroPivotHeader(
                 title = "COLLECTION",
                 tabs = tabs,
@@ -463,7 +465,7 @@ fun LibraryPivotScreen(
                 onSelectTab = ::scrollToLogicalTab,
                 onBack = null,
                 circular = true,
-                modifier = Modifier.padding(top = 6.dp)
+                modifier = Modifier.padding(top = if (isCompactLandscape) 2.dp else 6.dp)
             )
 
             HorizontalPager(
@@ -847,11 +849,17 @@ private fun AlbumsPane(
     onSelectAlbum: (AlbumSummary) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val context = LocalContext.current
     if (isGrid) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
+            columns = GridCells.Fixed(if (isCompactLandscape) 4 else 2),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 8.dp,
+                top = if (isCompactLandscape) 8.dp else 16.dp,
+                bottom = 84.dp
+            ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1075,6 +1083,7 @@ private fun TracksPane(
                                 Text("${track.artist} · ${track.album}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (track.isHiRes) {
+                                Spacer(Modifier.width(8.dp))
                                 Box(
                                     modifier = Modifier
                                         .background(colors.accent)
@@ -1083,6 +1092,12 @@ private fun TracksPane(
                                     Text("HI-RES", style = MaterialTheme.typography.labelMedium, color = colors.onAccent)
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatTrackDurationMs(track.durationMs),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted
+                            )
                         }
                     }
                     Box(
@@ -1742,6 +1757,13 @@ private fun MetroSortOptionRow(
             color = if (selected) colors.onAccent else colors.onBackground
         )
     }
+}
+
+private fun formatTrackDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "$mins:${secs.toString().padStart(2, '0')}"
 }
 
 private sealed interface GroupedRow<out T> {

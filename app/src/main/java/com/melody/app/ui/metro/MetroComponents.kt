@@ -9,12 +9,15 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -34,18 +37,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -57,6 +67,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,6 +129,12 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
+@Composable
+fun rememberIsCompactLandscape(): Boolean {
+    val config = LocalConfiguration.current
+    return config.screenWidthDp > config.screenHeightDp && config.screenHeightDp < 520
+}
+
 /**
  * Windows Phone Panorama container with unified 3-layer parallax for both
  * the two-stage WP8 launch entrance and interactive horizontal swiping:
@@ -136,11 +154,14 @@ fun MetroPanoramaScaffold(
     entranceGlide: () -> Float = { 1f },
     realPageCount: Int = pagerState.pageCount,
     circular: Boolean = false,
+    landscapeTabs: List<String> = emptyList(),
+    onSelectLandscapeTab: ((Int) -> Unit)? = null,
     bottomOverlay: @Composable () -> Unit = {},
     pageContent: @Composable (page: Int) -> Unit
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val effectiveRealPageCount = realPageCount.coerceAtLeast(1)
     val parallaxMultiplier = motionConfig.parallaxStrength.multiplier
     val swipeSettleMs = motionConfig.scaleDuration(WP8_PANORAMA_SWIPE_SETTLE_MS, isPage = true)
@@ -162,15 +183,9 @@ fun MetroPanoramaScaffold(
     val fallbackWidthPx = with(localDensity) { screenWidthDp.dp.toPx() }
     val viewportWidthPx = remember(fallbackWidthPx) { floatArrayOf(fallbackWidthPx) }
 
-    val bgRequest = remember(backgroundArtUrl, context) {
-        backgroundArtUrl?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(512)
-                .crossfade(false)
-                .build()
-        }
-    }
+    val bgAnimationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val bgFadeMs = motionConfig.scaleDuration(700)
+    val effectiveBgArtUrl = if (colors.albumGradientEnabled) backgroundArtUrl else null
 
     Box(
         modifier = modifier
@@ -191,46 +206,67 @@ fun MetroPanoramaScaffold(
                 .fillMaxSize()
                 .clipToBounds()
         ) {
-            if (bgRequest != null && colors.albumGradientEnabled) {
-                AsyncImage(
-                    model = bgRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .layout { measurable, constraints ->
-                            val extraWidth = (constraints.maxWidth * 2.6f).roundToInt()
-                            val placeable = measurable.measure(
-                                constraints.copy(
-                                    minWidth = extraWidth,
-                                    maxWidth = extraWidth
+            AnimatedContent(
+                targetState = effectiveBgArtUrl,
+                transitionSpec = {
+                    if (!bgAnimationsActive || bgFadeMs <= 0) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        fadeIn(tween(bgFadeMs, easing = MetroEaseOut)) togetherWith
+                            fadeOut(tween(bgFadeMs, easing = MetroEaseOut))
+                    } using SizeTransform(clip = false)
+                },
+                label = "panoramaBackdropArtCrossfade",
+                modifier = Modifier.fillMaxSize()
+            ) { artUrl ->
+                if (artUrl != null) {
+                    val artReq = remember(artUrl, context) {
+                        ImageRequest.Builder(context)
+                            .data(artUrl)
+                            .size(512)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = artReq,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .layout { measurable, constraints ->
+                                val extraWidth = (constraints.maxWidth * 2.6f).roundToInt()
+                                val placeable = measurable.measure(
+                                    constraints.copy(
+                                        minWidth = extraWidth,
+                                        maxWidth = extraWidth
+                                    )
                                 )
-                            )
-                            layout(constraints.maxWidth, placeable.height) {
-                                placeable.placeRelative(
-                                    x = -(constraints.maxWidth * 0.35f).roundToInt(),
-                                    y = 0
-                                )
+                                layout(constraints.maxWidth, placeable.height) {
+                                    placeable.placeRelative(
+                                        x = -(constraints.maxWidth * 0.35f).roundToInt(),
+                                        y = 0
+                                    )
+                                }
                             }
-                        }
-                        .graphicsLayer {
-                            val containerW = viewportWidthPx[0].coerceAtLeast(1f)
-                            val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
-                            val pageOffset = if (circular && effectiveRealPageCount > 1) {
-                                computeCircularPanoramaPageOffset(
-                                    currentPage = pagerState.currentPage,
-                                    currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
-                                    realPageCount = effectiveRealPageCount
-                                )
-                            } else {
-                                pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            .graphicsLayer {
+                                val containerW = viewportWidthPx[0].coerceAtLeast(1f)
+                                val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
+                                val pageOffset = if (circular && effectiveRealPageCount > 1) {
+                                    computeCircularPanoramaPageOffset(
+                                        currentPage = pagerState.currentPage,
+                                        currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                        realPageCount = effectiveRealPageCount
+                                    )
+                                } else {
+                                    pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                }
+                                val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_BACKGROUND_GLIDE_RATIO * parallaxMultiplier)
+                                val swipeOffset = -pageOffset * (pageStride * WP8_PARALLAX_BACKGROUND_SWIPE_RATIO * parallaxMultiplier)
+                                alpha = if (colors.isDark) 0.16f else 0.10f
+                                translationX = glideOffset + swipeOffset
                             }
-                            val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_BACKGROUND_GLIDE_RATIO * parallaxMultiplier)
-                            val swipeOffset = -pageOffset * (pageStride * WP8_PARALLAX_BACKGROUND_SWIPE_RATIO * parallaxMultiplier)
-                            alpha = if (colors.isDark) 0.16f else 0.10f
-                            translationX = glideOffset + swipeOffset
-                        }
-                )
+                    )
+                }
             }
 
             if (!watermarkText.isNullOrBlank()) {
@@ -276,14 +312,40 @@ fun MetroPanoramaScaffold(
                     .weight(1f)
                     .statusBarsPadding()
             ) {
-                // Panorama header with unified launch glide (0.85x) and slow WP8 swipe parallax
+                // Panorama header: stationary title + top-right active tab in landscape;
+                // classic WP8 parallax title in portrait (invariant preserved).
                 val lowerTitle = title.lowercase()
-                val titleStyle = MaterialTheme.typography.displayLarge.copy(
-                    fontSize = 78.sp,
-                    lineHeight = 82.sp,
-                    fontWeight = FontWeight.Light,
-                    letterSpacing = (-2.0).sp
-                )
+                if (isCompactLandscape && landscapeTabs.isNotEmpty()) {
+                    val activeTabIndex = if (circular && effectiveRealPageCount > 1) {
+                        wrapPanoramaPageIndex(pagerState.currentPage, effectiveRealPageCount)
+                    } else {
+                        pagerState.currentPage.coerceIn(0, landscapeTabs.lastIndex)
+                    }
+                    MetroLandscapeTopHeader(
+                        title = lowerTitle,
+                        tabs = landscapeTabs,
+                        activeTabIndex = activeTabIndex,
+                        onSelectTab = { idx -> onSelectLandscapeTab?.invoke(idx) },
+                        modifier = headerModifier
+                    )
+                } else {
+                val titleStyle = if (isCompactLandscape) {
+                    MaterialTheme.typography.displayLarge.copy(
+                        fontSize = 46.sp,
+                        lineHeight = 50.sp,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = (-1.2).sp
+                    )
+                } else {
+                    MaterialTheme.typography.displayLarge.copy(
+                        fontSize = 78.sp,
+                        lineHeight = 82.sp,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = (-2.0).sp
+                    )
+                }
+                val titleTopPad = if (isCompactLandscape) 2.dp else 8.dp
+                val titleBottomPad = if (isCompactLandscape) 0.dp else 4.dp
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -296,7 +358,7 @@ fun MetroPanoramaScaffold(
                         maxLines = 1,
                         softWrap = false,
                         modifier = headerModifier
-                            .padding(start = 20.dp, top = 8.dp, bottom = 4.dp)
+                            .padding(start = 20.dp, top = titleTopPad, bottom = titleBottomPad)
                             .graphicsLayer {
                                 val containerW = viewportWidthPx[0].coerceAtLeast(1f)
                                 val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
@@ -336,7 +398,7 @@ fun MetroPanoramaScaffold(
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier
-                                .padding(start = 20.dp, top = 8.dp, bottom = 4.dp)
+                                .padding(start = 20.dp, top = titleTopPad, bottom = titleBottomPad)
                                 .graphicsLayer {
                                     val containerW = viewportWidthPx[0].coerceAtLeast(1f)
                                     val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
@@ -357,6 +419,7 @@ fun MetroPanoramaScaffold(
                                 }
                         )
                     }
+                }
                 }
 
                 HorizontalPager(
@@ -545,6 +608,134 @@ fun rememberMetroPivotFlingBehavior(
  * - Trailing spacer sized to at least viewport width so even the last tabs align cleanly to the left edge
  */
 @Composable
+private fun MetroLandscapeTopHeader(
+    title: String,
+    tabs: List<String>,
+    activeTabIndex: Int,
+    onSelectTab: (Int) -> Unit,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val tabAnimMs = motionConfig.scaleDuration(220)
+    var tabMenuOpen by remember { mutableStateOf(false) }
+    val safeIndex = activeTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+    val activeLabel = tabs.getOrElse(safeIndex) { "" }.lowercase()
+
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (onBack != null) 8.dp else 20.dp,
+                end = 16.dp,
+                top = 2.dp,
+                bottom = 2.dp
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.onBackgroundMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (title.isNotBlank()) {
+                Text(
+                    text = title.lowercase(),
+                    style = MaterialTheme.typography.displayLarge.copy(
+                        fontSize = 36.sp,
+                        lineHeight = 40.sp,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = (-1.0).sp
+                    ),
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (tabs.isNotEmpty()) {
+            Spacer(Modifier.width(12.dp))
+            Box(contentAlignment = Alignment.BottomEnd) {
+                AnimatedContent(
+                    targetState = activeLabel,
+                    transitionSpec = {
+                        if (!animationsActive || tabAnimMs <= 0) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            (fadeIn(tween(tabAnimMs, easing = MetroEaseOut)) +
+                                slideInVertically(tween(tabAnimMs, easing = MetroEaseOut)) { it / 3 }) togetherWith
+                                (fadeOut(tween((tabAnimMs * 0.75f).roundToInt().coerceAtLeast(1), easing = MetroEaseIn)) +
+                                    slideOutVertically(tween((tabAnimMs * 0.75f).roundToInt().coerceAtLeast(1), easing = MetroEaseIn)) { -it / 3 })
+                        } using SizeTransform(clip = false)
+                    },
+                    label = "landscapeTopRightTab",
+                    modifier = Modifier
+                        .clipToBounds()
+                        .clickable { tabMenuOpen = true }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) { tabText ->
+                    Text(
+                        text = tabText,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 20.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.ExtraLight,
+                            letterSpacing = 0.sp
+                        ),
+                        color = colors.onBackgroundMuted,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = tabMenuOpen,
+                    onDismissRequest = { tabMenuOpen = false },
+                    shape = RectangleShape,
+                    containerColor = colors.surfaceElevated,
+                    modifier = Modifier.border(1.dp, colors.border, RectangleShape)
+                ) {
+                    tabs.forEachIndexed { idx, tab ->
+                        val isSelected = idx == safeIndex
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tab.lowercase(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isSelected) colors.accent else colors.onBackground,
+                                    maxLines = 1
+                                )
+                            },
+                            onClick = {
+                                tabMenuOpen = false
+                                onSelectTab(idx)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MetroPivotHeader(
     tabs: List<String>,
     pagerState: PagerState,
@@ -555,8 +746,27 @@ fun MetroPivotHeader(
     circular: Boolean = false
 ) {
     val colors = LocalMetroColors.current
-    val scrollState = rememberScrollState()
+    val isCompactLandscape = rememberIsCompactLandscape()
     val isCircular = circular && tabs.size > 1
+
+    if (isCompactLandscape && tabs.isNotEmpty()) {
+        val activeTabIndex = if (isCircular) {
+            wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+        } else {
+            pagerState.currentPage.coerceIn(0, tabs.lastIndex)
+        }
+        MetroLandscapeTopHeader(
+            title = (title ?: "").lowercase(),
+            tabs = tabs,
+            activeTabIndex = activeTabIndex,
+            onSelectTab = onSelectTab,
+            onBack = onBack,
+            modifier = modifier
+        )
+        return
+    }
+
+    val scrollState = rememberScrollState()
     val totalSlots = if (isCircular) tabs.size * 3 else tabs.size
     val tabPositions = remember(tabs, isCircular) { FloatArray(totalSlots) { -1f } }
     var placedCount by remember(tabs, isCircular) { mutableIntStateOf(0) }
@@ -605,8 +815,8 @@ fun MetroPivotHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(
                     start = if (onBack != null) 8.dp else 20.dp,
-                    top = 6.dp,
-                    bottom = 2.dp
+                    top = if (isCompactLandscape) 2.dp else 6.dp,
+                    bottom = if (isCompactLandscape) 0.dp else 2.dp
                 )
             ) {
                 if (onBack != null) {
@@ -632,12 +842,17 @@ fun MetroPivotHeader(
             }
         }
 
+        val pivotTabStyle = if (isCompactLandscape) {
+            MetroPivotTabStyle.copy(fontSize = 32.sp, lineHeight = 36.sp)
+        } else {
+            MetroPivotTabStyle
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 0.dp else 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 18.dp else 24.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             for (slotIndex in 0 until totalSlots) {
@@ -645,7 +860,7 @@ fun MetroPivotHeader(
                 val tab = tabs[logicalIndex]
                 Text(
                     text = tab.lowercase(),
-                    style = MetroPivotTabStyle,
+                    style = pivotTabStyle,
                     color = colors.onBackground,
                     maxLines = 1,
                     softWrap = false,
@@ -956,10 +1171,12 @@ fun MetroAppBar(
     iconTranslationYDp: () -> Float = { 0f },
     collapseSignal: Int = 0,
     onExpandedChange: (Boolean) -> Unit = {},
+    vertical: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val iconOutMs = motionConfig.scaleDuration(140, isPage = false)
     val iconInDelayMs = motionConfig.scaleDelay(70L, isPage = false)
@@ -992,6 +1209,252 @@ fun MetroAppBar(
         expanded = false
     }
 
+    val showOverflow = !hideOverflow && secondaryActions.isNotEmpty()
+    val visiblePrimary = primaryActions.take(4)
+
+    if (vertical) {
+        val barWidth by animateDpAsState(
+            targetValue = if (expanded) 224.dp else 56.dp,
+            animationSpec = if (!animationsActive || (drawerExpandMs <= 0 && drawerShrinkMs <= 0)) {
+                snap()
+            } else {
+                tween(
+                    durationMillis = if (expanded) drawerExpandMs else drawerShrinkMs,
+                    easing = if (expanded) MetroEaseOut else MetroEaseIn
+                )
+            },
+            label = "verticalMetroAppBarWidth"
+        )
+        var dragDeltaX by remember { mutableFloatStateOf(0f) }
+
+        Box(
+            modifier = modifier
+                .fillMaxHeight()
+                .background(colors.appBarBackground)
+                .pointerInput(dragThresholdPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragDeltaX = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            dragDeltaX += dragAmount
+                        },
+                        onDragEnd = {
+                            if (dragDeltaX < -dragThresholdPx) {
+                                expanded = true
+                            } else if (dragDeltaX > dragThresholdPx) {
+                                expanded = false
+                            }
+                            dragDeltaX = 0f
+                        },
+                        onDragCancel = { dragDeltaX = 0f }
+                    )
+                }
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(barWidth)
+                    .fillMaxHeight()
+            ) {
+                if (showOverflow) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(top = 8.dp, end = 8.dp, bottom = 4.dp)
+                            .size(width = 40.dp, height = 28.dp)
+                            .graphicsLayer {
+                                alpha = iconAlpha()
+                                translationX = iconTranslationYDp().dp.toPx()
+                            }
+                            .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .background(colors.onBackground, CircleShape)
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp)
+                        .graphicsLayer {
+                            alpha = iconAlpha()
+                            translationX = iconTranslationYDp().dp.toPx()
+                        }
+                ) {
+                    visiblePrimary.forEachIndexed { idx, action ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                        ) {
+                            AnimatedContent(
+                                targetState = action,
+                                contentKey = { it.label },
+                                transitionSpec = {
+                                    if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else {
+                                        (slideInVertically(
+                                            animationSpec = tween(
+                                                durationMillis = iconInMs,
+                                                delayMillis = iconInDelayMs.toInt(),
+                                                easing = iconBounceEasing
+                                            ),
+                                            initialOffsetY = { (it * 1.15f).roundToInt() }
+                                        ) + fadeIn(
+                                            animationSpec = tween(
+                                                durationMillis = iconFadeInMs,
+                                                delayMillis = iconInDelayMs.toInt(),
+                                                easing = MetroEaseOut
+                                            )
+                                        )) togetherWith (slideOutVertically(
+                                            animationSpec = tween(
+                                                durationMillis = iconOutMs,
+                                                easing = MetroEaseIn
+                                            ),
+                                            targetOffsetY = { -(it * 0.85f).roundToInt() }
+                                        ) + fadeOut(
+                                            animationSpec = tween(
+                                                durationMillis = iconOutMs,
+                                                easing = MetroEaseIn
+                                            )
+                                        )) using SizeTransform(clip = false)
+                                    }
+                                },
+                                label = "verticalAppBarSlot_$idx"
+                            ) { item ->
+                                val tint = if (item.active) colors.accent else colors.onBackground
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.End,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                        .clickable {
+                                            expanded = false
+                                            item.onClick()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    AnimatedVisibility(
+                                        visible = expanded,
+                                        enter = if (!animationsActive || labelExpandMs <= 0) {
+                                            EnterTransition.None
+                                        } else {
+                                            expandHorizontally(
+                                                animationSpec = tween(labelExpandMs, easing = MetroEaseOut),
+                                                expandFrom = Alignment.End
+                                            ) + fadeIn(tween(labelFadeInMs, easing = MetroEaseOut))
+                                        },
+                                        exit = if (!animationsActive || labelShrinkMs <= 0) {
+                                            ExitTransition.None
+                                        } else {
+                                            shrinkHorizontally(
+                                                animationSpec = tween(labelShrinkMs, easing = MetroEaseIn),
+                                                shrinkTowards = Alignment.End
+                                            ) + fadeOut(tween(labelFadeOutMs, easing = MetroEaseIn))
+                                        },
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    ) {
+                                        Text(
+                                            text = item.label.lowercase(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = tint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(end = 12.dp)
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .border(1.5.dp, tint, CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = item.icon,
+                                            contentDescription = item.label,
+                                            tint = tint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = expanded && showOverflow,
+                        enter = if (!animationsActive || drawerExpandMs <= 0) {
+                            EnterTransition.None
+                        } else {
+                            expandVertically(
+                                animationSpec = tween(drawerExpandMs, easing = MetroEaseOut),
+                                expandFrom = Alignment.Top
+                            ) + fadeIn(tween(drawerFadeInMs, easing = MetroEaseOut))
+                        },
+                        exit = if (!animationsActive || drawerShrinkMs <= 0) {
+                            ExitTransition.None
+                        } else {
+                            shrinkVertically(
+                                animationSpec = tween(drawerShrinkMs, easing = MetroEaseIn),
+                                shrinkTowards = Alignment.Top
+                            ) + fadeOut(tween(drawerFadeOutMs, easing = MetroEaseIn))
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 8.dp)
+                        ) {
+                            if (visiblePrimary.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                        .height(1.dp)
+                                        .background(colors.border)
+                                )
+                            }
+                            secondaryActions.forEach { item ->
+                                Text(
+                                    text = item.label.lowercase(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expanded = false
+                                            item.onClick()
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1015,9 +1478,8 @@ fun MetroAppBar(
                 )
             }
             .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
     ) {
-        val showOverflow = !hideOverflow && secondaryActions.isNotEmpty()
-        val visiblePrimary = primaryActions.take(4)
         val useWeightedSlots = visiblePrimary.size >= 4
         val slotWidth = 64.dp
         val slotSpacing = if (useWeightedSlots) 4.dp else 16.dp
@@ -1031,7 +1493,10 @@ fun MetroAppBar(
                 modifier = Modifier
                     .then(if (useWeightedSlots) Modifier.fillMaxWidth() else Modifier)
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = if (showOverflow) 44.dp else if (useWeightedSlots) 8.dp else 16.dp, vertical = 11.dp)
+                    .padding(
+                        horizontal = if (showOverflow) 44.dp else if (useWeightedSlots) 8.dp else 16.dp,
+                        vertical = if (isCompactLandscape) 6.dp else 11.dp
+                    )
                     .graphicsLayer {
                         alpha = iconAlpha()
                         translationY = iconTranslationYDp().dp.toPx()
@@ -1094,14 +1559,14 @@ fun MetroAppBar(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(if (isCompactLandscape) 30.dp else 34.dp)
                                         .border(1.5.dp, tint, CircleShape)
                                 ) {
                                     Icon(
                                         imageVector = item.icon,
                                         contentDescription = item.label,
                                         tint = tint,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(if (isCompactLandscape) 16.dp else 18.dp)
                                     )
                                 }
                                 AnimatedVisibility(
@@ -1145,7 +1610,7 @@ fun MetroAppBar(
                     verticalAlignment = Alignment.Top,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 7.dp, end = 4.dp)
+                        .padding(top = if (isCompactLandscape) 4.dp else 7.dp, end = 4.dp)
                         .size(width = 40.dp, height = 24.dp)
                         .graphicsLayer {
                             alpha = iconAlpha()
@@ -1187,7 +1652,9 @@ fun MetroAppBar(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .heightIn(max = if (isCompactLandscape) 160.dp else 360.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 4.dp else 8.dp)
             ) {
                 secondaryActions.forEach { item ->
                     Text(
@@ -1202,7 +1669,7 @@ fun MetroAppBar(
                                 expanded = false
                                 item.onClick()
                             }
-                            .padding(vertical = 12.dp)
+                            .padding(vertical = if (isCompactLandscape) 8.dp else 12.dp)
                     )
                 }
             }

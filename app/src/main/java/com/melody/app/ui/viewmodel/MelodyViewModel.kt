@@ -493,7 +493,7 @@ class MelodyViewModel @Inject constructor(
         _amoledPureBlack.value = prefs[KEY_AMOLED_PURE_BLACK] ?: true
         _albumGradientEnabled.value = prefs[KEY_ALBUM_GRADIENT] ?: true
         _artistWatermarkEnabled.value = prefs[KEY_ARTIST_WATERMARK] ?: true
-        _animationsEnabled.value = prefs[KEY_ANIMATIONS_ENABLED] ?: true
+        _animationsEnabled.value = true
         _animationType.value = MetroAnimationType.fromKey(prefs[KEY_ANIMATION_TYPE])
         _parallaxStrength.value = MetroParallaxStrength.fromKey(prefs[KEY_PARALLAX_STRENGTH])
         prefs[KEY_STARTUP_TAB]?.let { raw ->
@@ -506,7 +506,7 @@ class MelodyViewModel @Inject constructor(
         }
         _showAudioQualityBadge.value = prefs[KEY_SHOW_AUDIO_BADGE] ?: true
         _keepScreenOn.value = prefs[KEY_KEEP_SCREEN_ON] ?: false
-        _lockScreenAlbumArt.value = prefs[KEY_LOCK_SCREEN_ART] ?: true
+        _lockScreenAlbumArt.value = true
 
         val bitPerfect = prefs[KEY_BIT_PERFECT_MODE] ?: false
         val directUsbDriver = prefs[KEY_DIRECT_USB_DRIVER] ?: false
@@ -545,7 +545,7 @@ class MelodyViewModel @Inject constructor(
         val pauseDisconnect = prefs[KEY_PAUSE_ON_DISCONNECT] ?: true
         val autoPlayConnect = prefs[KEY_AUTO_PLAY_ON_CONNECT] ?: false
         val swipeMini = prefs[KEY_SWIPE_MINI_PLAYER] ?: true
-        val volSkip = prefs[KEY_VOLUME_BUTTON_SKIP] ?: false
+        val volSkip = false
 
         _gaplessPlayback.value = gapless
         _crossfadeSec.value = crossfade
@@ -1170,8 +1170,14 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    private fun TrackEntity.toMediaItem(includeArtwork: Boolean = _lockScreenAlbumArt.value): MediaItem =
-        MediaItem.Builder()
+    private fun TrackEntity.toMediaItem(includeArtwork: Boolean = _lockScreenAlbumArt.value): MediaItem {
+        val mediaArtUri = if (includeArtwork && !albumArtUri.isNullOrBlank()) {
+            com.melody.app.data.scanner.TrackArtworkFetcher.registerTrackArtUri(id, albumArtUri)
+            com.melody.app.data.scanner.TrackArtworkFetcher.buildContentUri(context.packageName, id)
+        } else {
+            null
+        }
+        return MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(Uri.parse(uri))
             .setMediaMetadata(
@@ -1179,10 +1185,11 @@ class MelodyViewModel @Inject constructor(
                     .setTitle(title)
                     .setArtist(artist)
                     .setAlbumTitle(album)
-                    .setArtworkUri(if (includeArtwork) albumArtUri?.let(Uri::parse) else null)
+                    .setArtworkUri(mediaArtUri)
                     .build()
             )
             .build()
+    }
 
     private fun loadLyricsForTrack(track: TrackEntity) {
         if (!_localLyrics.value) {
@@ -2059,10 +2066,22 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    fun setAnimationsEnabled(enabled: Boolean) {
-        _animationsEnabled.value = enabled
-        viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ANIMATIONS_ENABLED] = enabled }
+    fun stopPlaybackAndExit() {
+        setSleepTimer(0)
+        runCatching {
+            mediaController?.let { ctrl ->
+                ctrl.playWhenReady = false
+                ctrl.stop()
+                ctrl.clearMediaItems()
+            }
+        }
+        val exitIntent = android.content.Intent(context, MelodyPlaybackService::class.java).apply {
+            action = MelodyPlaybackService.ACTION_STOP_AND_EXIT
+        }
+        runCatching {
+            context.startService(exitIntent)
+        }.onFailure {
+            runCatching { context.stopService(android.content.Intent(context, MelodyPlaybackService::class.java)) }
         }
     }
 
@@ -2105,19 +2124,6 @@ class MelodyViewModel @Inject constructor(
         _keepScreenOn.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_KEEP_SCREEN_ON] = enabled }
-        }
-    }
-
-    fun setLockScreenAlbumArt(enabled: Boolean) {
-        _lockScreenAlbumArt.value = enabled
-        viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_LOCK_SCREEN_ART] = enabled }
-        }
-        val ctrl = mediaController ?: return
-        val q = _playback.value.queue
-        if (q.isNotEmpty()) {
-            val updatedItems = q.map { it.toMediaItem(includeArtwork = enabled) }
-            ctrl.replaceMediaItems(0, ctrl.mediaItemCount.coerceAtMost(updatedItems.size), updatedItems)
         }
     }
 

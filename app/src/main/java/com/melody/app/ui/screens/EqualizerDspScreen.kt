@@ -35,9 +35,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -202,26 +202,27 @@ fun EqualizerDspScreen(
 
     val currentEqEnabled by rememberUpdatedState(dspConfig.eqEnabled)
     val currentBitPerfect by rememberUpdatedState(dspConfig.bitPerfectMode)
-    val currentToggleEq by rememberUpdatedState(onToggleEqEnabled)
+    val currentAutoPreAmp by rememberUpdatedState(dspConfig.autoPreAmpEnabled)
+    val currentToggleAutoPreAmp by rememberUpdatedState(onToggleAutoPreAmp)
     val currentResetEq by rememberUpdatedState(onResetEq)
     val currentResetEffects by rememberUpdatedState(onResetEffects)
 
     val currentPage = pagerState.currentPage
-    val primaryActions = remember(currentPage, dspConfig.eqEnabled, dspConfig.bitPerfectMode) {
-        val toggleEqAction = MetroAppBarAction(
-            icon = Icons.Default.PowerSettingsNew,
-            label = if (dspConfig.eqEnabled) "eq off" else "eq on",
-            onClick = {
-                if (!currentBitPerfect) {
-                    currentToggleEq(!currentEqEnabled)
-                } else {
-                    statusBanner = "TrueSource mode is active — dsp is bypassed"
-                }
-            }
-        )
+    val primaryActions = remember(currentPage, dspConfig.autoPreAmpEnabled, dspConfig.bitPerfectMode) {
         when (currentPage) {
             0 -> listOf(
-                toggleEqAction,
+                MetroAppBarAction(
+                    icon = Icons.Default.Shield,
+                    label = "auto headroom",
+                    active = dspConfig.autoPreAmpEnabled && !dspConfig.bitPerfectMode,
+                    onClick = {
+                        if (!currentBitPerfect) {
+                            currentToggleAutoPreAmp(!currentAutoPreAmp)
+                        } else {
+                            statusBanner = "TrueSource mode is active — dsp is bypassed"
+                        }
+                    }
+                ),
                 MetroAppBarAction(
                     icon = Icons.Default.Save,
                     label = "save preset",
@@ -234,14 +235,13 @@ fun EqualizerDspScreen(
                 )
             )
             2 -> listOf(
-                toggleEqAction,
                 MetroAppBarAction(
                     icon = Icons.Default.RestartAlt,
                     label = "reset effects",
                     onClick = currentResetEffects
                 )
             )
-            else -> listOf(toggleEqAction)
+            else -> emptyList()
         }
     }
 
@@ -420,16 +420,7 @@ fun EqualizerDspScreen(
                         )
                     }
 
-                    // 4. Auto Headroom Toggle (ON by default)
-                    DspMetroToggleRow(
-                        title = "auto headroom",
-                        subtitle = "automatically reduces gain to prevent clipping when boosting eq",
-                        checked = dspConfig.autoPreAmpEnabled,
-                        enabled = eqControlsEnabled,
-                        onCheckedChange = onToggleAutoPreAmp
-                    )
-
-                    // 5. 10-Band Graphic EQ Vertical Faders (-12 dB to +12 dB)
+                    // 4. 10-Band Graphic EQ Vertical Faders (-12 dB to +12 dB)
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()

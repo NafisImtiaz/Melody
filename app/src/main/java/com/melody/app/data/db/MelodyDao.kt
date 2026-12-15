@@ -90,6 +90,9 @@ interface MelodyDao {
     @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
     suspend fun getTrackByUri(uri: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
+    fun getTrackByIdSync(id: Long): TrackEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTracksIgnore(tracks: List<TrackEntity>)
 
