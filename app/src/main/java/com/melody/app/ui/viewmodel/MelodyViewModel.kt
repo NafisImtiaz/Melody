@@ -86,6 +86,7 @@ import com.melody.app.ui.metro.MetroParallaxStrength
 import com.melody.app.ui.metro.MetroStartupTab
 import com.melody.app.ui.metro.MetroThemeMode
 import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.extractAlbumAccentColor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -137,6 +138,7 @@ private val KEY_ANIMATION_TYPE = stringPreferencesKey("animation_type")
 private val KEY_PARALLAX_STRENGTH = stringPreferencesKey("parallax_strength")
 private val KEY_STARTUP_TAB = stringPreferencesKey("startup_tab")
 private val KEY_NOW_PLAYING_CONTROL_STYLE = stringPreferencesKey("now_playing_control_style")
+private val KEY_WP10_BUTTON_PLACEMENT = stringPreferencesKey("wp10_button_placement")
 private val KEY_SHOW_AUDIO_BADGE = booleanPreferencesKey("show_audio_quality_badge")
 private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
 private val KEY_LOCK_SCREEN_ART = booleanPreferencesKey("lock_screen_album_art")
@@ -284,6 +286,9 @@ class MelodyViewModel @Inject constructor(
 
     private val _nowPlayingControlStyle = MutableStateFlow(NowPlayingControlStyle.WINDOWS_PHONE_8_1)
     val nowPlayingControlStyle: StateFlow<NowPlayingControlStyle> = _nowPlayingControlStyle.asStateFlow()
+
+    private val _wp10ButtonPlacement = MutableStateFlow(Wp10ButtonPlacement.MIDDLE)
+    val wp10ButtonPlacement: StateFlow<Wp10ButtonPlacement> = _wp10ButtonPlacement.asStateFlow()
 
     private val _showAudioQualityBadge = MutableStateFlow(true)
     val showAudioQualityBadge: StateFlow<Boolean> = _showAudioQualityBadge.asStateFlow()
@@ -502,6 +507,11 @@ class MelodyViewModel @Inject constructor(
         prefs[KEY_NOW_PLAYING_CONTROL_STYLE]?.let { raw ->
             runCatching { NowPlayingControlStyle.valueOf(raw) }.getOrNull()?.let {
                 _nowPlayingControlStyle.value = it
+            }
+        }
+        prefs[KEY_WP10_BUTTON_PLACEMENT]?.let { raw ->
+            runCatching { Wp10ButtonPlacement.valueOf(raw) }.getOrNull()?.let {
+                _wp10ButtonPlacement.value = it
             }
         }
         _showAudioQualityBadge.value = prefs[KEY_SHOW_AUDIO_BADGE] ?: true
@@ -1561,6 +1571,10 @@ class MelodyViewModel @Inject constructor(
             withContext(Dispatchers.IO) {
                 repository.rescanLibrary(_albumArtPriority.value)
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            android.util.Log.e("MelodyViewModel", "Library rescan failed", t)
         } finally {
             _isScanning.value = false
         }
@@ -2110,6 +2124,13 @@ class MelodyViewModel @Inject constructor(
         _nowPlayingControlStyle.value = style
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_NOW_PLAYING_CONTROL_STYLE] = style.name }
+        }
+    }
+
+    fun setWp10ButtonPlacement(placement: Wp10ButtonPlacement) {
+        _wp10ButtonPlacement.value = placement
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_WP10_BUTTON_PLACEMENT] = placement.name }
         }
     }
 

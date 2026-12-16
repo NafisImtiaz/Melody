@@ -114,6 +114,11 @@ enum class NowPlayingControlStyle(val label: String) {
     WINDOWS_PHONE_10("windows phone 10")
 }
 
+enum class Wp10ButtonPlacement(val label: String) {
+    ORIGINAL("original"),
+    MIDDLE("middle")
+}
+
 @Immutable
 data class MetroColors(
     val background: Color,

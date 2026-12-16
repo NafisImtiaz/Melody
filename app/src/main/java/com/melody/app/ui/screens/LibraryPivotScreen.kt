@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -502,7 +503,9 @@ fun LibraryPivotScreen(
                                 }
                             )
                         },
-                        onSelectAlbum = { album -> onOpenAlbum(album) }
+                        onSelectAlbum = { album -> onOpenAlbum(album) },
+                        onPickSafFolder = onPickSafFolder,
+                        onRescan = onRescanLibrary
                     )
                     1 -> ArtistsPane(
                         artists = sortedArtists,
@@ -530,7 +533,9 @@ fun LibraryPivotScreen(
                         },
                         onSelectArtist = { artist ->
                             onOpenArtist(artist.artist)
-                        }
+                        },
+                        onPickSafFolder = onPickSafFolder,
+                        onRescan = onRescanLibrary
                     )
                     2 -> TracksPane(
                         tracks = sortedTracks,
@@ -562,7 +567,9 @@ fun LibraryPivotScreen(
                                 }
                             )
                         },
-                        onPlay = { idx -> onPlayTracks(sortedTracks, idx) }
+                        onPlay = { idx -> onPlayTracks(sortedTracks, idx) },
+                        onPickSafFolder = onPickSafFolder,
+                        onRescan = onRescanLibrary
                     )
                     3 -> GenresPane(
                         genres = sortedGenres,
@@ -584,7 +591,9 @@ fun LibraryPivotScreen(
                                     tracksPendingPlaylist = gTracks
                                 }
                             )
-                        }
+                        },
+                        onPickSafFolder = onPickSafFolder,
+                        onRescan = onRescanLibrary
                     ) { genre ->
                         onOpenGenre(genre.genre)
                     }
@@ -651,7 +660,9 @@ fun LibraryPivotScreen(
                         },
                         onOpenFolder = { folderInfo ->
                             onOpenFolder(folderInfo.rawPath, folderInfo.leafName, folderInfo.safTreeUri)
-                        }
+                        },
+                        onPickSafFolder = onPickSafFolder,
+                        onRescan = onRescanLibrary
                     )
                 }
             }
@@ -718,10 +729,11 @@ fun LibraryPivotScreen(
                     )
                 }
             }
-            val secondaryActions = remember(onOpenQueue, onOpenEqualizer, onRescanLibrary, onOpenSettings) {
+            val secondaryActions = remember(onOpenQueue, onOpenEqualizer, onPickSafFolder, onRescanLibrary, onOpenSettings) {
                 listOf(
                     MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue),
                     MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer),
+                    MetroAppBarAction(Icons.Default.CreateNewFolder, "add music folder", onPickSafFolder),
                     MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescanLibrary),
                     MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
                 )
@@ -837,6 +849,69 @@ fun LibraryPivotScreen(
 }
 
 @Composable
+private fun EmptyLibraryFolderPrompt(
+    message: String,
+    onPickSafFolder: () -> Unit,
+    onRescan: () -> Unit,
+    animationsEnabled: Boolean
+) {
+    val colors = LocalMetroColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = message.lowercase(),
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.onBackgroundMuted
+        )
+        Text(
+            text = "tap below to pick your music folder or rescan",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onBackgroundMuted.copy(alpha = 0.78f)
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .background(colors.accent, androidx.compose.ui.graphics.RectangleShape)
+                    .metroTilt(enabled = animationsEnabled, onClick = onPickSafFolder)
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "pick music folder",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .border(1.5.dp, colors.onBackground, androidx.compose.ui.graphics.RectangleShape)
+                    .metroTilt(enabled = animationsEnabled, onClick = onRescan)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "rescan",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onBackground,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AlbumsPane(
     albums: List<AlbumSummary>,
     isGrid: Boolean,
@@ -846,8 +921,19 @@ private fun AlbumsPane(
     featherEnabled: Boolean,
     onOpenJumpList: () -> Unit,
     albumContextActions: (AlbumSummary) -> List<MetroMenuOption>,
-    onSelectAlbum: (AlbumSummary) -> Unit
+    onSelectAlbum: (AlbumSummary) -> Unit,
+    onPickSafFolder: () -> Unit = {},
+    onRescan: () -> Unit = {}
 ) {
+    if (albums.isEmpty()) {
+        EmptyLibraryFolderPrompt(
+            message = "no albums found yet",
+            onPickSafFolder = onPickSafFolder,
+            onRescan = onRescan,
+            animationsEnabled = animationsEnabled
+        )
+        return
+    }
     val colors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
     val context = LocalContext.current
@@ -967,8 +1053,19 @@ private fun ArtistsPane(
     animationsEnabled: Boolean,
     onOpenJumpList: () -> Unit,
     artistContextActions: (ArtistSummary) -> List<MetroMenuOption>,
-    onSelectArtist: (ArtistSummary) -> Unit
+    onSelectArtist: (ArtistSummary) -> Unit,
+    onPickSafFolder: () -> Unit = {},
+    onRescan: () -> Unit = {}
 ) {
+    if (artists.isEmpty()) {
+        EmptyLibraryFolderPrompt(
+            message = "no artists found yet",
+            onPickSafFolder = onPickSafFolder,
+            onRescan = onRescan,
+            animationsEnabled = animationsEnabled
+        )
+        return
+    }
     val colors = LocalMetroColors.current
     val rows = remember(artists, showAlphabetHeaders) {
         buildGroupedRows(artists, showAlphabetHeaders) { it.artist }
@@ -1043,8 +1140,19 @@ private fun TracksPane(
     animationsEnabled: Boolean,
     onOpenJumpList: () -> Unit,
     trackContextActions: (TrackEntity) -> List<MetroMenuOption>,
-    onPlay: (Int) -> Unit
+    onPlay: (Int) -> Unit,
+    onPickSafFolder: () -> Unit = {},
+    onRescan: () -> Unit = {}
 ) {
+    if (tracks.isEmpty()) {
+        EmptyLibraryFolderPrompt(
+            message = "no music files found yet",
+            onPickSafFolder = onPickSafFolder,
+            onRescan = onRescan,
+            animationsEnabled = animationsEnabled
+        )
+        return
+    }
     val colors = LocalMetroColors.current
     val rows = remember(tracks, showAlphabetHeaders) {
         buildGroupedRows(tracks, showAlphabetHeaders) { it.title }
@@ -1123,8 +1231,19 @@ private fun GenresPane(
     genres: List<GenreSummary>,
     animationsEnabled: Boolean,
     genreContextActions: (GenreSummary) -> List<MetroMenuOption>,
+    onPickSafFolder: () -> Unit = {},
+    onRescan: () -> Unit = {},
     onSelect: (GenreSummary) -> Unit
 ) {
+    if (genres.isEmpty()) {
+        EmptyLibraryFolderPrompt(
+            message = "no genres found yet",
+            onPickSafFolder = onPickSafFolder,
+            onRescan = onRescan,
+            animationsEnabled = animationsEnabled
+        )
+        return
+    }
     val colors = LocalMetroColors.current
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         itemsIndexed(
@@ -1501,7 +1620,9 @@ private fun FoldersPane(
     tracks: List<TrackEntity>,
     animationsEnabled: Boolean,
     folderContextActions: (FolderRowModel) -> List<MetroMenuOption>,
-    onOpenFolder: (FolderRowModel) -> Unit
+    onOpenFolder: (FolderRowModel) -> Unit,
+    onPickSafFolder: () -> Unit = {},
+    onRescan: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
     val folders by produceState(
@@ -1536,23 +1657,12 @@ private fun FoldersPane(
     }
 
     if (folders.isEmpty()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-        ) {
-            Text(
-                text = "no folders found",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.onBackgroundMuted
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "tap + below to add a folder",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onBackgroundMuted.copy(alpha = 0.75f)
-            )
-        }
+        EmptyLibraryFolderPrompt(
+            message = "no folders found",
+            onPickSafFolder = onPickSafFolder,
+            onRescan = onRescan,
+            animationsEnabled = animationsEnabled
+        )
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),

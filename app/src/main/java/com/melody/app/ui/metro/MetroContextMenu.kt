@@ -24,8 +24,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -313,7 +316,41 @@ fun MetroOverlayHost(
                     fontWeight = FontWeight.Light
                 )
                 val bottomInsetPx = WindowInsets.navigationBars.getBottom(density)
+                val isCompactLandscape = rememberIsCompactLandscape()
 
+                if (isCompactLandscape) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp, vertical = 16.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(min = 280.dp, max = 340.dp)
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                    scaleY = panelUnfold.value
+                                    alpha = panelAlpha.value
+                                }
+                                .border(1.5.dp, colors.onBackground, RectangleShape)
+                                .background(panelBackground, RectangleShape)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            ContextMenuPanelContent(
+                                actions = req.actions,
+                                panelBackground = panelBackground,
+                                panelTextColor = panelTextColor,
+                                itemStyle = itemStyle,
+                                animationsEnabled = animationsEnabled,
+                                onActionTap = { action ->
+                                    action.onClick()
+                                    launchDismiss()
+                                }
+                            )
+                        }
+                    }
+                } else {
                 SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
                     val anchorTopPx = (req.anchorBounds.top - hostBounds.top).roundToInt()
                     val anchorBottomPx = (req.anchorBounds.bottom - hostBounds.top).roundToInt()
@@ -436,6 +473,7 @@ fun MetroOverlayHost(
                         }
                         menuPlaceables.forEach { it.placeRelative(0, menuY) }
                     }
+                }
                 }
             }
 

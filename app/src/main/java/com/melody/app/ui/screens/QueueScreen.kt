@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import com.melody.app.ui.metro.rememberIsCompactLandscape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -695,12 +698,24 @@ fun MetroQueueBottomSheet(
                 ) { dismissAnimated() }
         )
 
-        // 75%-height sharp 0dp WP8 Metro sheet
+        // Sharp 0dp WP8 Metro sheet (75% full-width in portrait, centered compact in landscape)
+        val isCompactLandscape = rememberIsCompactLandscape()
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .fillMaxHeight(0.75f)
+                .then(
+                    if (isCompactLandscape) {
+                        Modifier
+                            .fillMaxWidth(0.68f)
+                            .widthIn(max = 520.dp)
+                            .fillMaxHeight(0.85f)
+                            .border(1.dp, colors.border, RectangleShape)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.75f)
+                    }
+                )
                 .onSizeChanged { sheetHeightPx[0] = it.height }
                 .graphicsLayer {
                     val h = size.height.coerceAtLeast(1f)

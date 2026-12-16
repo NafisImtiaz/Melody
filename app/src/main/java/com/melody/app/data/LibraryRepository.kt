@@ -47,10 +47,16 @@ class LibraryRepository @Inject constructor(
     suspend fun rescanLibrary(albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST) {
         val folders = dao.observeSafFolders().first().map { it.treeUri }
         val excluded = dao.observeExcludedFolders().first().map { it.path }
-        val scanned = scanner.scanAll(folders, excluded, albumArtPriority)
-        if (scanned.isNotEmpty()) {
-            dao.upsertTracksPreservingState(scanned)
-        }
+        scanner.scanAll(
+            safTreeUris = folders,
+            excludedFolders = excluded,
+            albumArtPriority = albumArtPriority,
+            onBatch = { batch ->
+                if (batch.isNotEmpty()) {
+                    dao.upsertTracksPreservingState(batch)
+                }
+            }
+        )
     }
 
     suspend fun addExcludedFolder(path: String) {

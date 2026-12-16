@@ -56,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
@@ -204,6 +205,7 @@ fun HomePanoramaScreen(
     onCycleRepeat: () -> Unit = {},
     onToggleFavourite: (TrackEntity) -> Unit = {},
     onRescan: () -> Unit,
+    onPickSafFolder: () -> Unit = {},
     onSetSleepTimer: (Int) -> Unit = {},
     initialPage: Int = 0,
     onPageChanged: (Int) -> Unit = {},
@@ -420,7 +422,7 @@ fun HomePanoramaScreen(
             )
         }
     }
-    val secondaryActions = remember(currentLogicalPage, onOpenQueue, onRescan, onOpenSettings) {
+    val secondaryActions = remember(currentLogicalPage, onOpenQueue, onPickSafFolder, onRescan, onOpenSettings) {
         buildList {
             add(MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue))
             if (currentLogicalPage != 0) {
@@ -432,6 +434,7 @@ fun HomePanoramaScreen(
                     )
                 )
             }
+            add(MetroAppBarAction(Icons.Default.CreateNewFolder, "add music folder", onPickSafFolder))
             if (currentLogicalPage != 1) {
                 add(MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescan))
             }
@@ -509,7 +512,8 @@ fun HomePanoramaScreen(
                     onSeek = onSeek,
                     onToggleShuffle = onToggleShuffle,
                     onCycleRepeat = onCycleRepeat,
-                    onToggleFavourite = onToggleFavourite
+                    onToggleFavourite = onToggleFavourite,
+                    onPickSafFolder = onPickSafFolder
                 )
                 // Pane 1: Collection List Hub (WP8.1 Music style)
                 1 -> PanoramaCollectionPane(
@@ -629,7 +633,8 @@ private fun PanoramaNowPlayingPane(
     onSeek: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
-    onToggleFavourite: (TrackEntity) -> Unit
+    onToggleFavourite: (TrackEntity) -> Unit,
+    onPickSafFolder: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -1146,11 +1151,34 @@ private fun PanoramaNowPlayingPane(
                         .padding(18.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
-                    Text(
-                        text = if (allTracks.isEmpty()) "no tracks scanned yet\ntap rescan in ... menu" else "tap to start playback\n${allTracks.size} tracks ready",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onBackgroundMuted
-                    )
+                    if (allTracks.isEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "no tracks scanned yet\npick a music folder or tap rescan",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackgroundMuted
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .background(colors.accent, androidx.compose.ui.graphics.RectangleShape)
+                                    .metroTilt(onClick = onPickSafFolder)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = "pick music folder",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.onAccent
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "tap to start playback\n${allTracks.size} tracks ready",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
                 }
             }
         }
@@ -1651,11 +1679,34 @@ private fun PanoramaNowPlayingPane(
                     .padding(18.dp),
                 contentAlignment = Alignment.BottomStart
             ) {
-                Text(
-                    text = if (allTracks.isEmpty()) "no tracks scanned yet\ntap rescan in ... menu" else "tap to start playback\n${allTracks.size} tracks ready",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onBackgroundMuted
-                )
+                if (allTracks.isEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "no tracks scanned yet\npick a music folder or tap rescan",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .background(colors.accent, androidx.compose.ui.graphics.RectangleShape)
+                                .metroTilt(onClick = onPickSafFolder)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "pick music folder",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onAccent
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "tap to start playback\n${allTracks.size} tracks ready",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onBackgroundMuted
+                    )
+                }
             }
         }
     }

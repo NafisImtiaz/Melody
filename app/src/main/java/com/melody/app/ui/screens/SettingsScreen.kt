@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -91,6 +92,7 @@ import com.melody.app.ui.metro.MetroThemeMode
 import com.melody.app.ui.metro.MetroToggleSwitch
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.metroListEntrance
 import androidx.compose.foundation.layout.heightIn
 import com.melody.app.ui.metro.metroScreenBackground
@@ -239,6 +241,7 @@ fun SettingsCategoryScreen(
     animationsEnabled: Boolean,
     startupTab: MetroStartupTab = MetroStartupTab.NOW_PLAYING,
     nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
+    wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
     showAudioQualityBadge: Boolean = true,
     keepScreenOn: Boolean = false,
     outputDevice: ActiveOutputDevice,
@@ -285,6 +288,7 @@ fun SettingsCategoryScreen(
     onSetParallaxStrength: (MetroParallaxStrength) -> Unit = {},
     onSetStartupTab: (MetroStartupTab) -> Unit = {},
     onSetNowPlayingControlStyle: (NowPlayingControlStyle) -> Unit = {},
+    onSetWp10ButtonPlacement: (Wp10ButtonPlacement) -> Unit = {},
     onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
     onSetKeepScreenOn: (Boolean) -> Unit = {},
     onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
@@ -491,6 +495,64 @@ fun SettingsCategoryScreen(
                                 selectedOption = nowPlayingControlStyle,
                                 onSelect = onSetNowPlayingControlStyle
                             )
+
+                            if (nowPlayingControlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "button placement",
+                                        style = metroSettingTitleStyle(),
+                                        color = colors.onBackground
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(46.dp)
+                                            .border(2.dp, colors.onBackground, RectangleShape)
+                                    ) {
+                                        val isOriginal = wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL
+                                        val isMiddle = wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .background(if (isOriginal) colors.accent else colors.background)
+                                                .metroTilt(onClick = { onSetWp10ButtonPlacement(Wp10ButtonPlacement.ORIGINAL) })
+                                        ) {
+                                            Text(
+                                                text = Wp10ButtonPlacement.ORIGINAL.label,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = if (isOriginal) colors.onAccent else colors.onBackground,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(2.dp)
+                                                .fillMaxHeight()
+                                                .background(colors.onBackground)
+                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .background(if (isMiddle) colors.accent else colors.background)
+                                                .metroTilt(onClick = { onSetWp10ButtonPlacement(Wp10ButtonPlacement.MIDDLE) })
+                                        ) {
+                                            Text(
+                                                text = Wp10ButtonPlacement.MIDDLE.label,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = if (isMiddle) colors.onAccent else colors.onBackground,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
                             MetroToggleSettingRow(
                                 title = "show audio quality badge",

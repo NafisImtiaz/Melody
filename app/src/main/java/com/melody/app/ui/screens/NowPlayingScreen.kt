@@ -97,6 +97,7 @@ import com.melody.app.ui.metro.MetroIcons
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.viewmodel.PlaybackUiState
 import kotlinx.coroutines.CoroutineStart
@@ -114,6 +115,7 @@ fun NowPlayingScreen(
     dspConfig: DspConfig,
     showAudioQualityBadge: Boolean = true,
     controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
+    wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -452,6 +454,20 @@ fun NowPlayingScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
+                                    if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
+                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                            Icon(
+                                                imageVector = Icons.Default.Shuffle,
+                                                contentDescription = "Shuffle",
+                                                tint = if (playback.shuffleEnabled) {
+                                                    colors.accent
+                                                } else {
+                                                    colors.onBackground.copy(alpha = 0.78f)
+                                                },
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
                                     IconButton(onClick = onPrevious, modifier = Modifier.size(38.dp)) {
                                         Icon(
                                             imageVector = MetroIcons.Wp10Previous,
@@ -492,17 +508,19 @@ fun NowPlayingScreen(
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
-                                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
-                                        Icon(
-                                            imageVector = Icons.Default.Shuffle,
-                                            contentDescription = "Shuffle",
-                                            tint = if (playback.shuffleEnabled) {
-                                                colors.accent
-                                            } else {
-                                                colors.onBackground.copy(alpha = 0.78f)
-                                            },
-                                            modifier = Modifier.size(22.dp)
-                                        )
+                                    if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
+                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                            Icon(
+                                                imageVector = Icons.Default.Shuffle,
+                                                contentDescription = "Shuffle",
+                                                tint = if (playback.shuffleEnabled) {
+                                                    colors.accent
+                                                } else {
+                                                    colors.onBackground.copy(alpha = 0.78f)
+                                                },
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     }
                                 }
                             } else {
@@ -748,6 +766,20 @@ fun NowPlayingScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
+                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shuffle,
+                                        contentDescription = "Shuffle",
+                                        tint = if (playback.shuffleEnabled) {
+                                            colors.accent
+                                        } else {
+                                            colors.onBackground.copy(alpha = 0.78f)
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
                             IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
                                 Icon(
                                     imageVector = MetroIcons.Wp10Previous,
@@ -788,17 +820,19 @@ fun NowPlayingScreen(
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
-                            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
-                                Icon(
-                                    imageVector = Icons.Default.Shuffle,
-                                    contentDescription = "Shuffle",
-                                    tint = if (playback.shuffleEnabled) {
-                                        colors.accent
-                                    } else {
-                                        colors.onBackground.copy(alpha = 0.78f)
-                                    },
-                                    modifier = Modifier.size(24.dp)
-                                )
+                            if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
+                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shuffle,
+                                        contentDescription = "Shuffle",
+                                        tint = if (playback.shuffleEnabled) {
+                                            colors.accent
+                                        } else {
+                                            colors.onBackground.copy(alpha = 0.78f)
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
                     } else {

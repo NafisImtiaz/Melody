@@ -67,8 +67,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -120,6 +118,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
@@ -672,6 +672,7 @@ private fun MetroLandscapeTopHeader(
 
         if (tabs.isNotEmpty()) {
             Spacer(Modifier.width(12.dp))
+            val popupOffsetYPx = with(LocalDensity.current) { 34.dp.roundToPx() }
             Box(contentAlignment = Alignment.BottomEnd) {
                 AnimatedContent(
                     targetState = activeLabel,
@@ -688,7 +689,7 @@ private fun MetroLandscapeTopHeader(
                     label = "landscapeTopRightTab",
                     modifier = Modifier
                         .clipToBounds()
-                        .clickable { tabMenuOpen = true }
+                        .clickable { tabMenuOpen = !tabMenuOpen }
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 ) { tabText ->
                     Text(
@@ -699,35 +700,48 @@ private fun MetroLandscapeTopHeader(
                             fontWeight = FontWeight.ExtraLight,
                             letterSpacing = 0.sp
                         ),
-                        color = colors.onBackgroundMuted,
+                        color = if (tabMenuOpen) colors.accent else colors.onBackground,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
 
-                DropdownMenu(
-                    expanded = tabMenuOpen,
-                    onDismissRequest = { tabMenuOpen = false },
-                    shape = RectangleShape,
-                    containerColor = colors.surfaceElevated,
-                    modifier = Modifier.border(1.dp, colors.border, RectangleShape)
-                ) {
-                    tabs.forEachIndexed { idx, tab ->
-                        val isSelected = idx == safeIndex
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = tab.lowercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (isSelected) colors.accent else colors.onBackground,
-                                    maxLines = 1
-                                )
-                            },
-                            onClick = {
-                                tabMenuOpen = false
-                                onSelectTab(idx)
+                if (tabMenuOpen) {
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(0, popupOffsetYPx),
+                        onDismissRequest = { tabMenuOpen = false },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(196.dp)
+                                .border(2.dp, colors.accent, RectangleShape)
+                                .background(colors.background)
+                        ) {
+                            tabs.forEachIndexed { idx, tab ->
+                                val isSelected = idx == safeIndex
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isSelected) colors.accent else Color.Transparent)
+                                        .clickable {
+                                            tabMenuOpen = false
+                                            onSelectTab(idx)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                                ) {
+                                    Text(
+                                        text = tab.lowercase(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isSelected) colors.onAccent else colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -1213,8 +1227,9 @@ fun MetroAppBar(
     val visiblePrimary = primaryActions.take(4)
 
     if (vertical) {
+        val expandedBarWidth = if (showOverflow) 268.dp else 80.dp
         val barWidth by animateDpAsState(
-            targetValue = if (expanded) 224.dp else 56.dp,
+            targetValue = if (expanded) expandedBarWidth else 56.dp,
             animationSpec = if (!animationsActive || (drawerExpandMs <= 0 && drawerShrinkMs <= 0)) {
                 snap()
             } else {
@@ -1224,6 +1239,18 @@ fun MetroAppBar(
                 )
             },
             label = "verticalMetroAppBarWidth"
+        )
+        val railWidth by animateDpAsState(
+            targetValue = if (expanded) 76.dp else 56.dp,
+            animationSpec = if (!animationsActive || (drawerExpandMs <= 0 && drawerShrinkMs <= 0)) {
+                snap()
+            } else {
+                tween(
+                    durationMillis = if (expanded) drawerExpandMs else drawerShrinkMs,
+                    easing = if (expanded) MetroEaseOut else MetroEaseIn
+                )
+            },
+            label = "verticalMetroAppBarRailWidth"
         )
         var dragDeltaX by remember { mutableFloatStateOf(0f) }
 
@@ -1253,184 +1280,205 @@ fun MetroAppBar(
                 .navigationBarsPadding()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .width(barWidth)
                     .fillMaxHeight()
             ) {
-                if (showOverflow) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .padding(top = 8.dp, end = 8.dp, bottom = 4.dp)
-                            .size(width = 40.dp, height = 28.dp)
-                            .graphicsLayer {
-                                alpha = iconAlpha()
-                                translationX = iconTranslationYDp().dp.toPx()
-                            }
-                            .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
-                    ) {
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .size(4.dp)
-                                    .background(colors.onBackground, CircleShape)
-                            )
-                        }
-                    }
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                }
-
+                // Left rail: "..." button at top + vertically centered primary icons (with small labels underneath when expanded)
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 4.dp)
-                        .graphicsLayer {
-                            alpha = iconAlpha()
-                            translationX = iconTranslationYDp().dp.toPx()
-                        }
+                        .width(railWidth)
+                        .fillMaxHeight()
                 ) {
-                    visiblePrimary.forEachIndexed { idx, action ->
-                        Box(
+                    if (showOverflow) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 8.dp, bottom = 4.dp)
+                                .size(width = 40.dp, height = 28.dp)
+                                .graphicsLayer {
+                                    alpha = iconAlpha()
+                                    translationX = iconTranslationYDp().dp.toPx()
+                                }
+                                .metroTilt(enabled = animationsActive, onClick = { expanded = !expanded })
+                        ) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(4.dp)
+                                        .background(colors.onBackground, CircleShape)
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(if (expanded) 10.dp else 14.dp, Alignment.CenterVertically),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clipToBounds()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 4.dp)
+                                .graphicsLayer {
+                                    alpha = iconAlpha()
+                                    translationX = iconTranslationYDp().dp.toPx()
+                                }
                         ) {
-                            AnimatedContent(
-                                targetState = action,
-                                contentKey = { it.label },
-                                transitionSpec = {
-                                    if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
-                                        EnterTransition.None togetherWith ExitTransition.None
-                                    } else {
-                                        (slideInVertically(
-                                            animationSpec = tween(
-                                                durationMillis = iconInMs,
-                                                delayMillis = iconInDelayMs.toInt(),
-                                                easing = iconBounceEasing
-                                            ),
-                                            initialOffsetY = { (it * 1.15f).roundToInt() }
-                                        ) + fadeIn(
-                                            animationSpec = tween(
-                                                durationMillis = iconFadeInMs,
-                                                delayMillis = iconInDelayMs.toInt(),
-                                                easing = MetroEaseOut
-                                            )
-                                        )) togetherWith (slideOutVertically(
-                                            animationSpec = tween(
-                                                durationMillis = iconOutMs,
-                                                easing = MetroEaseIn
-                                            ),
-                                            targetOffsetY = { -(it * 0.85f).roundToInt() }
-                                        ) + fadeOut(
-                                            animationSpec = tween(
-                                                durationMillis = iconOutMs,
-                                                easing = MetroEaseIn
-                                            )
-                                        )) using SizeTransform(clip = false)
-                                    }
-                                },
-                                label = "verticalAppBarSlot_$idx"
-                            ) { item ->
-                                val tint = if (item.active) colors.accent else colors.onBackground
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.End,
+                            visiblePrimary.forEachIndexed { idx, action ->
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .clickable {
-                                            expanded = false
-                                            item.onClick()
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        .clipToBounds()
                                 ) {
-                                    AnimatedVisibility(
-                                        visible = expanded,
-                                        enter = if (!animationsActive || labelExpandMs <= 0) {
-                                            EnterTransition.None
-                                        } else {
-                                            expandHorizontally(
-                                                animationSpec = tween(labelExpandMs, easing = MetroEaseOut),
-                                                expandFrom = Alignment.End
-                                            ) + fadeIn(tween(labelFadeInMs, easing = MetroEaseOut))
+                                    AnimatedContent(
+                                        targetState = action,
+                                        contentKey = { it.label },
+                                        transitionSpec = {
+                                            if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
+                                                EnterTransition.None togetherWith ExitTransition.None
+                                            } else {
+                                                (slideInVertically(
+                                                    animationSpec = tween(
+                                                        durationMillis = iconInMs,
+                                                        delayMillis = iconInDelayMs.toInt(),
+                                                        easing = iconBounceEasing
+                                                    ),
+                                                    initialOffsetY = { (it * 1.15f).roundToInt() }
+                                                ) + fadeIn(
+                                                    animationSpec = tween(
+                                                        durationMillis = iconFadeInMs,
+                                                        delayMillis = iconInDelayMs.toInt(),
+                                                        easing = MetroEaseOut
+                                                    )
+                                                )) togetherWith (slideOutVertically(
+                                                    animationSpec = tween(
+                                                        durationMillis = iconOutMs,
+                                                        easing = MetroEaseIn
+                                                    ),
+                                                    targetOffsetY = { -(it * 0.85f).roundToInt() }
+                                                ) + fadeOut(
+                                                    animationSpec = tween(
+                                                        durationMillis = iconOutMs,
+                                                        easing = MetroEaseIn
+                                                    )
+                                                )) using SizeTransform(clip = false)
+                                            }
                                         },
-                                        exit = if (!animationsActive || labelShrinkMs <= 0) {
-                                            ExitTransition.None
-                                        } else {
-                                            shrinkHorizontally(
-                                                animationSpec = tween(labelShrinkMs, easing = MetroEaseIn),
-                                                shrinkTowards = Alignment.End
-                                            ) + fadeOut(tween(labelFadeOutMs, easing = MetroEaseIn))
-                                        },
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    ) {
-                                        Text(
-                                            text = item.label.lowercase(),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = tint,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(end = 12.dp)
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .border(1.5.dp, tint, CircleShape)
-                                    ) {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = item.label,
-                                            tint = tint,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        label = "verticalAppBarSlot_$idx"
+                                    ) { item ->
+                                        val tint = if (item.active) colors.accent else colors.onBackground
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    expanded = false
+                                                    item.onClick()
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .border(1.5.dp, tint, CircleShape)
+                                            ) {
+                                                Icon(
+                                                    imageVector = item.icon,
+                                                    contentDescription = item.label,
+                                                    tint = tint,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            AnimatedVisibility(
+                                                visible = expanded,
+                                                enter = if (!animationsActive || labelExpandMs <= 0) {
+                                                    EnterTransition.None
+                                                } else {
+                                                    expandVertically(
+                                                        animationSpec = tween(labelExpandMs, easing = MetroEaseOut),
+                                                        expandFrom = Alignment.Top
+                                                    ) + fadeIn(tween(labelFadeInMs, easing = MetroEaseOut))
+                                                },
+                                                exit = if (!animationsActive || labelShrinkMs <= 0) {
+                                                    ExitTransition.None
+                                                } else {
+                                                    shrinkVertically(
+                                                        animationSpec = tween(labelShrinkMs, easing = MetroEaseIn),
+                                                        shrinkTowards = Alignment.Top
+                                                    ) + fadeOut(tween(labelFadeOutMs, easing = MetroEaseIn))
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = item.label.lowercase(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    color = tint.copy(alpha = 0.85f),
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 3.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    AnimatedVisibility(
-                        visible = expanded && showOverflow,
-                        enter = if (!animationsActive || drawerExpandMs <= 0) {
-                            EnterTransition.None
-                        } else {
-                            expandVertically(
-                                animationSpec = tween(drawerExpandMs, easing = MetroEaseOut),
-                                expandFrom = Alignment.Top
-                            ) + fadeIn(tween(drawerFadeInMs, easing = MetroEaseOut))
-                        },
-                        exit = if (!animationsActive || drawerShrinkMs <= 0) {
-                            ExitTransition.None
-                        } else {
-                            shrinkVertically(
-                                animationSpec = tween(drawerShrinkMs, easing = MetroEaseIn),
-                                shrinkTowards = Alignment.Top
-                            ) + fadeOut(tween(drawerFadeOutMs, easing = MetroEaseIn))
-                        }
-                    ) {
-                        Column(
+                // Right column: hidden secondary actions revealed to the right of the primary icons
+                AnimatedVisibility(
+                    visible = expanded && showOverflow,
+                    enter = if (!animationsActive || drawerExpandMs <= 0) {
+                        EnterTransition.None
+                    } else {
+                        expandHorizontally(
+                            animationSpec = tween(drawerExpandMs, easing = MetroEaseOut),
+                            expandFrom = Alignment.Start
+                        ) + fadeIn(tween(drawerFadeInMs, easing = MetroEaseOut))
+                    },
+                    exit = if (!animationsActive || drawerShrinkMs <= 0) {
+                        ExitTransition.None
+                    } else {
+                        shrinkHorizontally(
+                            animationSpec = tween(drawerShrinkMs, easing = MetroEaseIn),
+                            shrinkTowards = Alignment.Start
+                        ) + fadeOut(tween(drawerFadeOutMs, easing = MetroEaseIn))
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 8.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 12.dp)
+                                .width(1.dp)
+                                .background(colors.border)
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            if (visiblePrimary.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                                        .height(1.dp)
-                                        .background(colors.border)
-                                )
-                            }
                             secondaryActions.forEach { item ->
                                 Text(
                                     text = item.label.lowercase(),
@@ -1444,7 +1492,7 @@ fun MetroAppBar(
                                             expanded = false
                                             item.onClick()
                                         }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(vertical = 9.dp)
                                 )
                             }
                         }

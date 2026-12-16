@@ -353,6 +353,7 @@ class MainActivity : ComponentActivity() {
             }
             val startupTab by vm.startupTab.collectAsState()
             val nowPlayingControlStyle by vm.nowPlayingControlStyle.collectAsState()
+            val wp10ButtonPlacement by vm.wp10ButtonPlacement.collectAsState()
             val showAudioQualityBadge by vm.showAudioQualityBadge.collectAsState()
             val keepScreenOn by vm.keepScreenOn.collectAsState()
             val gaplessPlayback by vm.gaplessPlayback.collectAsState()
@@ -413,7 +414,9 @@ class MainActivity : ComponentActivity() {
             val permLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
             ) { results ->
-                if (results[audioPerm] == true) {
+                val hasAudioPerm = results[audioPerm] == true ||
+                    ContextCompat.checkSelfPermission(this@MainActivity, audioPerm) == PackageManager.PERMISSION_GRANTED
+                if (hasAudioPerm) {
                     vm.rescanLibrary()
                 }
             }
@@ -817,6 +820,7 @@ class MainActivity : ComponentActivity() {
                                             onCycleRepeat = vm::cycleRepeatMode,
                                             onToggleFavourite = vm::toggleFavourite,
                                             onRescan = vm::rescanLibrary,
+                                            onPickSafFolder = onPickSafFolder,
                                             onSetSleepTimer = vm::setSleepTimer,
                                             initialPage = homePage,
                                             onPageChanged = {
@@ -836,8 +840,9 @@ class MainActivity : ComponentActivity() {
                                                 vm.onHomeEntranceComplete()
                                                 if (!startupScanTriggered) {
                                                     startupScanTriggered = true
+                                                    val hasAudioPerm = ContextCompat.checkSelfPermission(this@MainActivity, audioPerm) == PackageManager.PERMISSION_GRANTED
                                                     val needed = mutableListOf<String>()
-                                                    if (ContextCompat.checkSelfPermission(this@MainActivity, audioPerm) != PackageManager.PERMISSION_GRANTED) {
+                                                    if (!hasAudioPerm) {
                                                         needed.add(audioPerm)
                                                     }
                                                     if (Build.VERSION.SDK_INT >= 33 &&
@@ -845,10 +850,11 @@ class MainActivity : ComponentActivity() {
                                                     ) {
                                                         needed.add(Manifest.permission.POST_NOTIFICATIONS)
                                                     }
+                                                    if (hasAudioPerm) {
+                                                        vm.autoScanIfEnabled()
+                                                    }
                                                     if (needed.isNotEmpty()) {
                                                         permLauncher.launch(needed.toTypedArray())
-                                                    } else {
-                                                        vm.autoScanIfEnabled()
                                                     }
                                                 }
                                             }
@@ -1171,6 +1177,7 @@ class MainActivity : ComponentActivity() {
                                             dspConfig = dspConfig,
                                             showAudioQualityBadge = showAudioQualityBadge,
                                             controlStyle = nowPlayingControlStyle,
+                                            wp10ButtonPlacement = wp10ButtonPlacement,
                                             onBack = ::navigateBack,
                                             onTogglePlayPause = vm::togglePlayPause,
                                             onNext = vm::skipNext,
@@ -1328,6 +1335,7 @@ class MainActivity : ComponentActivity() {
                                             parallaxStrength = parallaxStrength,
                                             startupTab = startupTab,
                                             nowPlayingControlStyle = nowPlayingControlStyle,
+                                            wp10ButtonPlacement = wp10ButtonPlacement,
                                             showAudioQualityBadge = showAudioQualityBadge,
                                             keepScreenOn = keepScreenOn,
                                             outputDevice = outputDevice,
@@ -1372,6 +1380,7 @@ class MainActivity : ComponentActivity() {
                                             onSetParallaxStrength = vm::setParallaxStrength,
                                             onSetStartupTab = vm::setStartupTab,
                                             onSetNowPlayingControlStyle = vm::setNowPlayingControlStyle,
+                                            onSetWp10ButtonPlacement = vm::setWp10ButtonPlacement,
                                             onSetShowAudioQualityBadge = vm::setShowAudioQualityBadge,
                                             onSetKeepScreenOn = vm::setKeepScreenOn,
                                             onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
