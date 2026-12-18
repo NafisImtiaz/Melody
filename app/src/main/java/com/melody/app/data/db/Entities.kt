@@ -1,17 +1,26 @@
 package com.melody.app.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+@Immutable
 @Entity(
     tableName = "tracks",
     indices = [
         Index("album"),
         Index("artist"),
         Index("genre"),
-        Index("uri", unique = true)
+        Index("uri", unique = true),
+        Index(value = ["album", "albumArtist"]),
+        Index(value = ["isFavourite"]),
+        Index(value = ["dateAddedSec"]),
+        Index(value = ["playCount"]),
+        Index(value = ["lastPlayedAtMs"]),
+        Index(value = ["title"]),
+        Index(value = ["folderPath"])
     ]
 )
 data class TrackEntity(
@@ -46,6 +55,7 @@ data class TrackEntity(
         get() = bitDepth >= 24 || sampleRateHz > 48000
 }
 
+@Immutable
 @Entity(tableName = "playlists")
 data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -54,6 +64,7 @@ data class PlaylistEntity(
     val coverArtUri: String? = null
 )
 
+@Immutable
 @Entity(
     tableName = "playlist_tracks",
     primaryKeys = ["playlistId", "position"],
@@ -79,6 +90,7 @@ data class PlaylistTrackCrossRef(
     val position: Int
 )
 
+@Immutable
 @Entity(tableName = "eq_presets")
 data class EqPresetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -90,6 +102,7 @@ data class EqPresetEntity(
     val isBuiltIn: Boolean = false
 )
 
+@Immutable
 @Entity(tableName = "saf_folders")
 data class SafFolderEntity(
     @PrimaryKey val treeUri: String,
@@ -97,12 +110,14 @@ data class SafFolderEntity(
     val addedAtMs: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "excluded_folders")
 data class ExcludedFolderEntity(
     @PrimaryKey val path: String,
     val addedAtMs: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class AlbumSummary(
     val album: String,
     val albumArtist: String,
@@ -111,6 +126,7 @@ data class AlbumSummary(
     val albumArtUri: String?
 )
 
+@Immutable
 data class ArtistSummary(
     val artist: String,
     val albumCount: Int,
@@ -118,6 +134,7 @@ data class ArtistSummary(
     val albumArtUri: String?
 )
 
+@Immutable
 data class GenreSummary(
     val genre: String,
     val trackCount: Int

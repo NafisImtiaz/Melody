@@ -2,6 +2,7 @@ package com.melody.app.ui.viewmodel
 
 import android.content.ComponentName
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.hardware.usb.UsbConstants
@@ -9,6 +10,10 @@ import android.hardware.usb.UsbManager
 import android.media.AudioFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -30,6 +35,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import com.google.common.util.concurrent.ListenableFuture
 import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
@@ -39,6 +45,7 @@ import com.melody.app.audio.AudioInspectionState
 import com.melody.app.audio.AudioStreamTelemetry
 import com.melody.app.audio.AudiophileDspProcessor
 import com.melody.app.audio.BitPerfectOutputMode
+import com.melody.app.audio.DefaultSleepTimerOption
 import com.melody.app.audio.DirectUsbVolumeController
 import com.melody.app.audio.DirectUsbVolumeMath
 import com.melody.app.audio.DirectUsbVolumeMode
@@ -49,9 +56,12 @@ import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
 import com.melody.app.audio.EqFilterType
+import com.melody.app.audio.HeadsetButtonBehavior
 import com.melody.app.audio.MelodyPlaybackService
+import com.melody.app.audio.NotificationActionStyle
 import com.melody.app.audio.PlaybackSettingsManager
 import com.melody.app.audio.ReplayGainMode
+import com.melody.app.audio.TrackTapBehavior
 import com.melody.app.audio.UsbDacManager
 import com.melody.app.audio.UsbInspectionTelemetry
 import com.melody.app.data.AppUpdateManager
@@ -61,6 +71,7 @@ import com.melody.app.data.GitHubRateLimitException
 import com.melody.app.data.LibraryRepository
 import com.melody.app.data.ReleaseInfo
 import com.melody.app.data.parser.EqTextSerializer
+import com.melody.app.data.parser.M3uSerializer
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.screens.AlbumSortOption
 import com.melody.app.ui.screens.ArtistSortOption
@@ -116,6 +127,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -141,7 +153,6 @@ private val KEY_NOW_PLAYING_CONTROL_STYLE = stringPreferencesKey("now_playing_co
 private val KEY_WP10_BUTTON_PLACEMENT = stringPreferencesKey("wp10_button_placement")
 private val KEY_SHOW_AUDIO_BADGE = booleanPreferencesKey("show_audio_quality_badge")
 private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
-private val KEY_LOCK_SCREEN_ART = booleanPreferencesKey("lock_screen_album_art")
 private val KEY_BIT_PERFECT_MODE = booleanPreferencesKey("bit_perfect_mode")
 private val KEY_DIRECT_USB_DRIVER = booleanPreferencesKey("direct_usb_driver_enabled")
 private val KEY_DIRECT_USB_VOLUME_PERCENT = intPreferencesKey("direct_usb_volume_percent")
@@ -168,7 +179,23 @@ private val KEY_RESUME_ON_LAUNCH = booleanPreferencesKey("resume_on_launch")
 private val KEY_PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
 private val KEY_AUTO_PLAY_ON_CONNECT = booleanPreferencesKey("auto_play_on_connect")
 private val KEY_SWIPE_MINI_PLAYER = booleanPreferencesKey("swipe_mini_player_to_skip")
-private val KEY_VOLUME_BUTTON_SKIP = booleanPreferencesKey("volume_button_skip")
+private val KEY_NOW_PLAYING_ARTWORK_GESTURES = booleanPreferencesKey("now_playing_artwork_gestures")
+private val KEY_HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
+private val KEY_HEADSET_BUTTON_BEHAVIOR = stringPreferencesKey("headset_button_behavior")
+private val KEY_NOTIFICATION_ACTION_STYLE = stringPreferencesKey("notification_action_style")
+private val KEY_DEFAULT_SLEEP_TIMER = stringPreferencesKey("default_sleep_timer")
+private val KEY_FADE_OUT_ON_SLEEP_TIMER = booleanPreferencesKey("fade_out_on_sleep_timer")
+private val KEY_SLEEP_TIMER_FINISH_CURRENT_SONG = booleanPreferencesKey("sleep_timer_finish_current_song")
+private val KEY_INCLUDE_SETTINGS_IN_BACKUP = booleanPreferencesKey("include_settings_in_backup")
+private val KEY_FADE_ON_PAUSE_RESUME = booleanPreferencesKey("fade_on_pause_resume")
+private val KEY_TRACK_TAP_BEHAVIOR = stringPreferencesKey("track_tap_behavior")
+private val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+private val KEY_RESET_SPEED_ON_NEXT_TRACK = booleanPreferencesKey("reset_speed_on_next_track")
+private val KEY_IGNORE_LEADING_ARTICLES = booleanPreferencesKey("ignore_leading_articles")
+private val KEY_HIDE_CUE_BACKING_FILES = booleanPreferencesKey("hide_cue_backing_files")
+private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
+private val KEY_SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time")
+private val KEY_SHOW_UP_NEXT_PREVIEW = booleanPreferencesKey("show_up_next_preview")
 private val KEY_AUTO_SCAN_ON_STARTUP = booleanPreferencesKey("auto_scan_on_startup")
 private val KEY_ALBUM_ART_PRIORITY = stringPreferencesKey("album_art_priority")
 private val KEY_SPLIT_MULTI_ARTIST = booleanPreferencesKey("split_multi_artist")
@@ -179,6 +206,11 @@ private val KEY_ARTIST_SORT = stringPreferencesKey("artist_sort_option")
 private val KEY_TRACK_SORT = stringPreferencesKey("track_sort_option")
 private val KEY_GENRE_SORT = stringPreferencesKey("genre_sort_option")
 private val KEY_PLAYLIST_SORT = stringPreferencesKey("playlist_sort_option")
+private val KEY_ALBUM_SORT_ASC = booleanPreferencesKey("album_sort_asc")
+private val KEY_ARTIST_SORT_ASC = booleanPreferencesKey("artist_sort_asc")
+private val KEY_TRACK_SORT_ASC = booleanPreferencesKey("track_sort_asc")
+private val KEY_GENRE_SORT_ASC = booleanPreferencesKey("genre_sort_asc")
+private val KEY_PLAYLIST_SORT_ASC = booleanPreferencesKey("playlist_sort_asc")
 private val KEY_AUTO_SWITCH_DSP = booleanPreferencesKey("auto_switch_dsp_by_device")
 private val KEY_DEVICE_DSP_PROFILES = stringPreferencesKey("device_dsp_profiles_json")
 private val KEY_UPDATE_SNOOZE_UNTIL_MS = longPreferencesKey("update_snooze_until_ms")
@@ -199,10 +231,12 @@ private val KEY_CACHED_RELEASE_APK_URL = stringPreferencesKey("cached_release_ap
 private val KEY_CACHED_RELEASE_APK_NAME = stringPreferencesKey("cached_release_apk_name")
 private val KEY_CACHED_RELEASE_APK_SIZE = longPreferencesKey("cached_release_apk_size")
 
+@Immutable
 data class AppUpdateUiState(
     val isChecking: Boolean = false,
     val release: ReleaseInfo? = null,
     val showOverlay: Boolean = false,
+    val showHeaderUpdateIcon: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
     val downloadedBytes: Long = 0L,
@@ -213,6 +247,7 @@ data class AppUpdateUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class DeviceDspProfile(
     val deviceKey: String,
     val label: String,
@@ -224,6 +259,14 @@ data class DeviceDspProfile(
     val balance: Float
 )
 
+@Immutable
+data class ScanProgress(
+    val isScanning: Boolean = false,
+    val scanned: Int = 0,
+    val total: Int = 0
+)
+
+@Immutable
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val currentTrack: TrackEntity? = null,
@@ -275,7 +318,7 @@ class MelodyViewModel @Inject constructor(
     private val _animationsEnabled = MutableStateFlow(true)
     val animationsEnabled: StateFlow<Boolean> = _animationsEnabled.asStateFlow()
 
-    private val _animationType = MutableStateFlow(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
+    private val _animationType = MutableStateFlow(MetroAnimationType.TURNSTILE)
     val animationType: StateFlow<MetroAnimationType> = _animationType.asStateFlow()
 
     private val _parallaxStrength = MutableStateFlow(MetroParallaxStrength.STRONGER)
@@ -295,9 +338,6 @@ class MelodyViewModel @Inject constructor(
 
     private val _keepScreenOn = MutableStateFlow(false)
     val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
-
-    private val _lockScreenAlbumArt = MutableStateFlow(true)
-    val lockScreenAlbumArt: StateFlow<Boolean> = _lockScreenAlbumArt.asStateFlow()
 
     // Audio & Playback Settings
     private val _gaplessPlayback = MutableStateFlow(true)
@@ -342,8 +382,59 @@ class MelodyViewModel @Inject constructor(
     private val _swipeMiniPlayerToSkip = MutableStateFlow(true)
     val swipeMiniPlayerToSkip: StateFlow<Boolean> = _swipeMiniPlayerToSkip.asStateFlow()
 
-    private val _volumeButtonSkip = MutableStateFlow(false)
-    val volumeButtonSkip: StateFlow<Boolean> = _volumeButtonSkip.asStateFlow()
+    // Controls & Gestures Settings
+    private val _nowPlayingArtworkGestures = MutableStateFlow(true)
+    val nowPlayingArtworkGestures: StateFlow<Boolean> = _nowPlayingArtworkGestures.asStateFlow()
+
+    private val _hapticFeedback = MutableStateFlow(true)
+    val hapticFeedback: StateFlow<Boolean> = _hapticFeedback.asStateFlow()
+
+    private val _headsetButtonBehavior = MutableStateFlow(HeadsetButtonBehavior.STANDARD)
+    val headsetButtonBehavior: StateFlow<HeadsetButtonBehavior> = _headsetButtonBehavior.asStateFlow()
+
+    private val _notificationActionStyle = MutableStateFlow(NotificationActionStyle.STANDARD)
+    val notificationActionStyle: StateFlow<NotificationActionStyle> = _notificationActionStyle.asStateFlow()
+
+    private val _defaultSleepTimer = MutableStateFlow(DefaultSleepTimerOption.MIN_30)
+    val defaultSleepTimer: StateFlow<DefaultSleepTimerOption> = _defaultSleepTimer.asStateFlow()
+
+    private val _fadeOutOnSleepTimer = MutableStateFlow(true)
+    val fadeOutOnSleepTimer: StateFlow<Boolean> = _fadeOutOnSleepTimer.asStateFlow()
+
+    private val _sleepTimerFinishCurrentSong = MutableStateFlow(false)
+    val sleepTimerFinishCurrentSong: StateFlow<Boolean> = _sleepTimerFinishCurrentSong.asStateFlow()
+
+    // Backup & Data Settings
+    private val _includeSettingsInBackup = MutableStateFlow(true)
+    val includeSettingsInBackup: StateFlow<Boolean> = _includeSettingsInBackup.asStateFlow()
+
+    // Additional Playback & Library & Appearance Settings
+    private val _fadeOnPauseResume = MutableStateFlow(false)
+    val fadeOnPauseResume: StateFlow<Boolean> = _fadeOnPauseResume.asStateFlow()
+
+    private val _trackTapBehavior = MutableStateFlow(TrackTapBehavior.PLAY_ALL_FROM_HERE)
+    val trackTapBehavior: StateFlow<TrackTapBehavior> = _trackTapBehavior.asStateFlow()
+
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
+
+    private val _resetSpeedOnNextTrack = MutableStateFlow(true)
+    val resetSpeedOnNextTrack: StateFlow<Boolean> = _resetSpeedOnNextTrack.asStateFlow()
+
+    private val _ignoreLeadingArticles = MutableStateFlow(true)
+    val ignoreLeadingArticles: StateFlow<Boolean> = _ignoreLeadingArticles.asStateFlow()
+
+    private val _hideCueBackingFiles = MutableStateFlow(true)
+    val hideCueBackingFiles: StateFlow<Boolean> = _hideCueBackingFiles.asStateFlow()
+
+    private val _albumGridColumns = MutableStateFlow(2)
+    val albumGridColumns: StateFlow<Int> = _albumGridColumns.asStateFlow()
+
+    private val _showRemainingTime = MutableStateFlow(false)
+    val showRemainingTime: StateFlow<Boolean> = _showRemainingTime.asStateFlow()
+
+    private val _showUpNextPreview = MutableStateFlow(true)
+    val showUpNextPreview: StateFlow<Boolean> = _showUpNextPreview.asStateFlow()
 
     // Library & Diagnostics Settings
     private val _autoScanOnStartup = MutableStateFlow(true)
@@ -383,6 +474,21 @@ class MelodyViewModel @Inject constructor(
     private val _playlistSort = MutableStateFlow(PlaylistSortOption.NAME_ASC)
     val playlistSort: StateFlow<PlaylistSortOption> = _playlistSort.asStateFlow()
 
+    private val _albumSortAsc = MutableStateFlow(true)
+    val albumSortAsc: StateFlow<Boolean> = _albumSortAsc.asStateFlow()
+
+    private val _artistSortAsc = MutableStateFlow(true)
+    val artistSortAsc: StateFlow<Boolean> = _artistSortAsc.asStateFlow()
+
+    private val _trackSortAsc = MutableStateFlow(true)
+    val trackSortAsc: StateFlow<Boolean> = _trackSortAsc.asStateFlow()
+
+    private val _genreSortAsc = MutableStateFlow(true)
+    val genreSortAsc: StateFlow<Boolean> = _genreSortAsc.asStateFlow()
+
+    private val _playlistSortAsc = MutableStateFlow(true)
+    val playlistSortAsc: StateFlow<Boolean> = _playlistSortAsc.asStateFlow()
+
     // Auto-switching DSP Profiles per Output Device
     private val _autoSwitchDsp = MutableStateFlow(true)
     val autoSwitchDsp: StateFlow<Boolean> = _autoSwitchDsp.asStateFlow()
@@ -412,6 +518,10 @@ class MelodyViewModel @Inject constructor(
     private val _updateState = MutableStateFlow(AppUpdateUiState())
     val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
     private var startupScanJob: Job? = null
+    private var activeScanJob: Job? = null
+    private var mediaStoreObserver: ContentObserver? = null
+    private var mediaStoreDebounceJob: Job? = null
+    private var missingFileNoticeUntilMs: Long = 0L
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var sessionDismissedTag: String? = null
@@ -432,6 +542,14 @@ class MelodyViewModel @Inject constructor(
         viewModelScope.launch {
             preloadInitialUiState()
             _uiReady.value = true
+        }
+        viewModelScope.launch {
+            playbackSettingsManager.settings.collect { engineSettings ->
+                val speed = engineSettings.playbackSpeed.coerceIn(0.5f, 2.0f)
+                if (_playbackSpeed.value != speed) {
+                    _playbackSpeed.value = speed
+                }
+            }
         }
     }
 
@@ -516,7 +634,6 @@ class MelodyViewModel @Inject constructor(
         }
         _showAudioQualityBadge.value = prefs[KEY_SHOW_AUDIO_BADGE] ?: true
         _keepScreenOn.value = prefs[KEY_KEEP_SCREEN_ON] ?: false
-        _lockScreenAlbumArt.value = true
 
         val bitPerfect = prefs[KEY_BIT_PERFECT_MODE] ?: false
         val directUsbDriver = prefs[KEY_DIRECT_USB_DRIVER] ?: false
@@ -555,7 +672,6 @@ class MelodyViewModel @Inject constructor(
         val pauseDisconnect = prefs[KEY_PAUSE_ON_DISCONNECT] ?: true
         val autoPlayConnect = prefs[KEY_AUTO_PLAY_ON_CONNECT] ?: false
         val swipeMini = prefs[KEY_SWIPE_MINI_PLAYER] ?: true
-        val volSkip = false
 
         _gaplessPlayback.value = gapless
         _crossfadeSec.value = crossfade
@@ -571,7 +687,42 @@ class MelodyViewModel @Inject constructor(
         _pauseOnDisconnect.value = pauseDisconnect
         _autoPlayOnConnect.value = autoPlayConnect
         _swipeMiniPlayerToSkip.value = swipeMini
-        _volumeButtonSkip.value = volSkip
+
+        val artworkGestures = prefs[KEY_NOW_PLAYING_ARTWORK_GESTURES] ?: true
+        val haptics = prefs[KEY_HAPTIC_FEEDBACK] ?: true
+        val headsetBehavior = HeadsetButtonBehavior.fromKey(prefs[KEY_HEADSET_BUTTON_BEHAVIOR])
+        val notifStyle = NotificationActionStyle.fromKey(prefs[KEY_NOTIFICATION_ACTION_STYLE])
+        val defaultSleep = DefaultSleepTimerOption.fromKey(prefs[KEY_DEFAULT_SLEEP_TIMER])
+        val fadeSleep = prefs[KEY_FADE_OUT_ON_SLEEP_TIMER] ?: true
+        val finishCurrentSong = prefs[KEY_SLEEP_TIMER_FINISH_CURRENT_SONG] ?: false
+        val includeSettingsBackup = prefs[KEY_INCLUDE_SETTINGS_IN_BACKUP] ?: true
+        val fadePauseResume = prefs[KEY_FADE_ON_PAUSE_RESUME] ?: false
+        val tapBehavior = TrackTapBehavior.fromKey(prefs[KEY_TRACK_TAP_BEHAVIOR])
+        val speed = (prefs[KEY_PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f)
+        val resetSpeedNext = prefs[KEY_RESET_SPEED_ON_NEXT_TRACK] ?: true
+        val ignoreArticles = prefs[KEY_IGNORE_LEADING_ARTICLES] ?: true
+        val hideCue = prefs[KEY_HIDE_CUE_BACKING_FILES] ?: true
+        val albumCols = (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 2).coerceIn(2, 3)
+        val remainingTime = prefs[KEY_SHOW_REMAINING_TIME] ?: false
+        val upNextPreview = prefs[KEY_SHOW_UP_NEXT_PREVIEW] ?: true
+
+        _nowPlayingArtworkGestures.value = artworkGestures
+        _hapticFeedback.value = haptics
+        _headsetButtonBehavior.value = headsetBehavior
+        _notificationActionStyle.value = notifStyle
+        _defaultSleepTimer.value = defaultSleep
+        _fadeOutOnSleepTimer.value = fadeSleep
+        _sleepTimerFinishCurrentSong.value = finishCurrentSong
+        _includeSettingsInBackup.value = includeSettingsBackup
+        _fadeOnPauseResume.value = fadePauseResume
+        _trackTapBehavior.value = tapBehavior
+        _playbackSpeed.value = speed
+        _resetSpeedOnNextTrack.value = resetSpeedNext
+        _ignoreLeadingArticles.value = ignoreArticles
+        _hideCueBackingFiles.value = hideCue
+        _albumGridColumns.value = albumCols
+        _showRemainingTime.value = remainingTime
+        _showUpNextPreview.value = upNextPreview
 
         _autoScanOnStartup.value = prefs[KEY_AUTO_SCAN_ON_STARTUP] ?: true
         prefs[KEY_ALBUM_ART_PRIORITY]?.let { raw ->
@@ -595,6 +746,16 @@ class MelodyViewModel @Inject constructor(
         prefs[KEY_PLAYLIST_SORT]?.let { raw ->
             runCatching { PlaylistSortOption.valueOf(raw) }.getOrNull()?.let { _playlistSort.value = it }
         }
+        _albumSortAsc.value = prefs[KEY_ALBUM_SORT_ASC]
+            ?: (_albumSort.value == AlbumSortOption.NAME_ASC || _albumSort.value == AlbumSortOption.ARTIST)
+        _artistSortAsc.value = prefs[KEY_ARTIST_SORT_ASC]
+            ?: (_artistSort.value == ArtistSortOption.NAME_ASC)
+        _trackSortAsc.value = prefs[KEY_TRACK_SORT_ASC]
+            ?: (_trackSort.value == TrackSortOption.TITLE_ASC || _trackSort.value == TrackSortOption.ARTIST || _trackSort.value == TrackSortOption.ALBUM)
+        _genreSortAsc.value = prefs[KEY_GENRE_SORT_ASC]
+            ?: (_genreSort.value == GenreSortOption.NAME_ASC)
+        _playlistSortAsc.value = prefs[KEY_PLAYLIST_SORT_ASC]
+            ?: (_playlistSort.value == PlaylistSortOption.NAME_ASC)
         val loadedProfiles = parseDeviceProfilesJson(prefs[KEY_DEVICE_DSP_PROFILES].orEmpty())
         _deviceProfiles.value = loadedProfiles
         _autoSwitchDsp.value = prefs[KEY_AUTO_SWITCH_DSP] ?: true
@@ -649,18 +810,40 @@ class MelodyViewModel @Inject constructor(
                 audioFocusMode = focusMode,
                 pauseOnDisconnect = pauseDisconnect,
                 autoPlayOnConnect = autoPlayConnect,
-                volumeButtonSkip = volSkip,
                 dsdConversionQuality = dsdQuality,
                 dsdTargetPcmRate = dsdTargetRate,
                 dsdOutputMode = dsdOutMode,
-                renegotiateOnDacConnect = renegotiateDac
+                renegotiateOnDacConnect = renegotiateDac,
+                headsetButtonBehavior = headsetBehavior,
+                notificationActionStyle = notifStyle,
+                fadeOnPauseResume = fadePauseResume,
+                playbackSpeed = speed,
+                resetSpeedOnNextTrack = resetSpeedNext
             )
         }
     }
 
     private fun Flow<List<TrackEntity>>.filterByMinDuration(): Flow<List<TrackEntity>> =
-        combine(this, _minTrackDurationSec) { tracks, minSec ->
-            if (minSec <= 0) tracks else tracks.filter { it.durationMs >= minSec * 1000L }
+        combine(this, _minTrackDurationSec, _hideCueBackingFiles) { tracks, minSec, hideCue ->
+            val cueBackedUris = if (hideCue) {
+                tracks.asSequence()
+                    .filter { it.cueStartMs > 0L || it.cueEndMs > 0L }
+                    .map { it.uri }
+                    .toHashSet()
+            } else {
+                emptySet()
+            }
+            if (minSec <= 0 && cueBackedUris.isEmpty()) {
+                tracks
+            } else {
+                tracks.filter { track ->
+                    val durationOk = minSec <= 0 || track.durationMs >= minSec * 1000L
+                    val cueOk = cueBackedUris.isEmpty() ||
+                        track.cueStartMs > 0L || track.cueEndMs > 0L ||
+                        track.uri !in cueBackedUris
+                    durationOk && cueOk
+                }
+            }
         }
 
     // Library State (kept warm eagerly so destination screens swing in pre-populated on frame 1)
@@ -759,6 +942,9 @@ class MelodyViewModel @Inject constructor(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val _scanProgress = MutableStateFlow(ScanProgress())
+    val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
+
     // DSP & Output Device
     private val _dspConfig = MutableStateFlow(dspProcessor.getConfig())
     val dspConfig: StateFlow<DspConfig> = _dspConfig.asStateFlow()
@@ -809,6 +995,7 @@ class MelodyViewModel @Inject constructor(
         observeOutputDeviceProfileSwitch()
         observeDirectUsbVolumePersistence()
         observeDirectUsbReleaseNotices()
+        registerMediaStoreObserver()
         viewModelScope.launch {
             delay(1500L)
             onHomeEntranceComplete()
@@ -991,12 +1178,20 @@ class MelodyViewModel @Inject constructor(
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    _playback.value = _playback.value.copy(playbackError = null)
+                    val keepMissingNotice = _playback.value.playbackError == MISSING_FILE_ERROR_MESSAGE &&
+                        System.currentTimeMillis() < missingFileNoticeUntilMs
+                    _playback.value = _playback.value.copy(
+                        playbackError = if (keepMissingNotice) MISSING_FILE_ERROR_MESSAGE else null
+                    )
                     syncCurrentTrackFromPlayer()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     android.util.Log.e("MelodyPlayback", "Player error", error)
+                    if (isFileNotFoundPlaybackError(error)) {
+                        handleMissingTrackPlaybackError(controller)
+                        return
+                    }
                     val chain = generateSequence<Throwable>(error) { it.cause }
                         .joinToString(" -> ") { "${it.javaClass.simpleName}: ${it.message}" }
                     _lastPlaybackError.value = chain
@@ -1015,6 +1210,104 @@ class MelodyViewModel @Inject constructor(
                 }
             })
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun isFileNotFoundPlaybackError(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) return true
+        return generateSequence<Throwable>(error) { it.cause }.any { cause ->
+            cause is FileNotFoundException ||
+                cause.message?.contains("ENOENT", ignoreCase = true) == true
+        }
+    }
+
+    private fun handleMissingTrackPlaybackError(controller: MediaController) {
+        val failedIndex = controller.currentMediaItemIndex
+        val updatedQueue = _playback.value.queue.toMutableList()
+        val failedTrack = updatedQueue.getOrNull(failedIndex) ?: _playback.value.currentTrack
+        val trackIdToDelete = failedTrack?.id ?: controller.currentMediaItem?.mediaId?.toLongOrNull()
+
+        if (trackIdToDelete != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { repository.deleteTrackById(trackIdToDelete) }
+            }
+        }
+
+        if (failedIndex in updatedQueue.indices) {
+            updatedQueue.removeAt(failedIndex)
+        } else if (failedTrack != null) {
+            updatedQueue.removeAll { it.id == failedTrack.id }
+        }
+
+        if (failedIndex in 0 until controller.mediaItemCount) {
+            controller.removeMediaItem(failedIndex)
+        }
+
+        _lastPlaybackError.value = MISSING_FILE_ERROR_MESSAGE
+        missingFileNoticeUntilMs = System.currentTimeMillis() + 3500L
+
+        if (controller.mediaItemCount > 0 && updatedQueue.isNotEmpty()) {
+            val nextIndex = failedIndex.coerceIn(0, controller.mediaItemCount - 1)
+            val nextTrack = updatedQueue.getOrNull(nextIndex)
+            _playback.value = _playback.value.copy(
+                queue = updatedQueue,
+                currentIndex = nextIndex,
+                currentTrack = nextTrack,
+                durationMs = nextTrack?.durationMs ?: 0L,
+                playbackError = MISSING_FILE_ERROR_MESSAGE
+            )
+            controller.seekTo(nextIndex, 0L)
+            controller.prepare()
+            controller.play()
+            viewModelScope.launch {
+                delay(3500L)
+                if (_playback.value.playbackError == MISSING_FILE_ERROR_MESSAGE &&
+                    _playback.value.currentTrack != null
+                ) {
+                    _playback.value = _playback.value.copy(playbackError = null)
+                }
+            }
+        } else {
+            controller.stop()
+            controller.clearMediaItems()
+            _positionMs.value = 0L
+            _playback.value = _playback.value.copy(
+                isPlaying = false,
+                queue = emptyList(),
+                currentIndex = -1,
+                currentTrack = null,
+                durationMs = 0L,
+                lrcLines = emptyList(),
+                staticLyrics = emptyList(),
+                playbackError = MISSING_FILE_ERROR_MESSAGE
+            )
+        }
+    }
+
+    private fun registerMediaStoreObserver() {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                scheduleMediaStoreRescan()
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            mediaStoreObserver = observer
+        }
+    }
+
+    private fun scheduleMediaStoreRescan() {
+        mediaStoreDebounceJob?.cancel()
+        mediaStoreDebounceJob = viewModelScope.launch {
+            delay(MEDIASTORE_OBSERVER_DEBOUNCE_MS)
+            if (activeScanJob?.isActive == true) {
+                activeScanJob?.join()
+            }
+            rescanLibrary()
+        }
     }
 
     private fun observePlaybackRestore() {
@@ -1180,8 +1473,8 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    private fun TrackEntity.toMediaItem(includeArtwork: Boolean = _lockScreenAlbumArt.value): MediaItem {
-        val mediaArtUri = if (includeArtwork && !albumArtUri.isNullOrBlank()) {
+    private fun TrackEntity.toMediaItem(): MediaItem {
+        val mediaArtUri = if (!albumArtUri.isNullOrBlank()) {
             com.melody.app.data.scanner.TrackArtworkFetcher.registerTrackArtUri(id, albumArtUri)
             com.melody.app.data.scanner.TrackArtworkFetcher.buildContentUri(context.packageName, id)
         } else {
@@ -1275,6 +1568,22 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun handleTrackTap(tracks: List<TrackEntity>, startIndex: Int = 0) {
+        if (tracks.isEmpty()) return
+        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        when (_trackTapBehavior.value) {
+            TrackTapBehavior.PLAY_ALL_FROM_HERE -> playTracks(tracks, safeIdx)
+            TrackTapBehavior.PLAY_SINGLE_TRACK -> playTracks(listOf(tracks[safeIdx]), 0)
+            TrackTapBehavior.PLAY_NEXT -> {
+                if (_playback.value.currentTrack == null) {
+                    playTracks(listOf(tracks[safeIdx]), 0)
+                } else {
+                    playNext(listOf(tracks[safeIdx]))
+                }
+            }
+        }
+    }
+
     fun playTracks(tracks: List<TrackEntity>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
@@ -1358,7 +1667,7 @@ class MelodyViewModel @Inject constructor(
         val q = _playback.value.queue.toMutableList()
         val safeIdx = index.coerceIn(0, q.size)
         q.add(safeIdx, track)
-        ctrl.addMediaItem(safeIdx, track.toMediaItem(includeArtwork = _lockScreenAlbumArt.value))
+        ctrl.addMediaItem(safeIdx, track.toMediaItem())
         if (ctrl.playbackState == Player.STATE_IDLE) {
             ctrl.prepare()
         }
@@ -1403,8 +1712,7 @@ class MelodyViewModel @Inject constructor(
                 return@withController
             }
             val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, q.size)
-            val includeArt = _lockScreenAlbumArt.value
-            val items = tracks.map { it.toMediaItem(includeArtwork = includeArt) }
+            val items = tracks.map { it.toMediaItem() }
             q.addAll(insertIdx, tracks)
             ctrl.addMediaItems(insertIdx, items)
             _playback.value = _playback.value.copy(queue = q)
@@ -1419,8 +1727,7 @@ class MelodyViewModel @Inject constructor(
                 playTracks(tracks, 0)
                 return@withController
             }
-            val includeArt = _lockScreenAlbumArt.value
-            val items = tracks.map { it.toMediaItem(includeArtwork = includeArt) }
+            val items = tracks.map { it.toMediaItem() }
             q.addAll(tracks)
             ctrl.addMediaItems(items)
             _playback.value = _playback.value.copy(queue = q)
@@ -1512,21 +1819,108 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    fun setSleepTimer(minutes: Int) {
+    fun setSleepTimer(
+        minutes: Int,
+        finishCurrentSong: Boolean = _sleepTimerFinishCurrentSong.value
+    ) {
         sleepTimerJob?.cancel()
-        if (minutes <= 0) {
+        if (minutes == 0 && !finishCurrentSong) {
             _sleepTimerRemainingSec.value = 0
+            playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
+            playbackSettingsManager.setSleepTimerVolumeGain(1f)
             return
         }
-        sleepTimerJob = viewModelScope.launch {
-            var remaining = minutes * 60
-            while (remaining > 0) {
-                _sleepTimerRemainingSec.value = remaining
-                delay(1000L)
-                remaining--
+        val fadeDurationMs = 10_000L
+
+        suspend fun awaitPauseBeforeRestore() {
+            if (playbackSettingsManager.sleepTimerVolumeGain.value >= 0.99f) return
+            repeat(6) {
+                delay(50L)
+                if (mediaController?.isPlaying != true) return
             }
-            mediaController?.pause()
-            _sleepTimerRemainingSec.value = 0
+        }
+
+        suspend fun runFinishCurrentTrackLoop() {
+            playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = true) }
+            val activeTrackId = _playback.value.currentTrack?.id
+            while (true) {
+                val ctrl = mediaController
+                val curTrackId = _playback.value.currentTrack?.id
+                if (activeTrackId == null || (curTrackId != null && curTrackId != activeTrackId)) {
+                    ctrl?.pause()
+                    _sleepTimerRemainingSec.value = 0
+                    awaitPauseBeforeRestore()
+                    return
+                }
+                if (ctrl != null && (!ctrl.playWhenReady || ctrl.playbackState == Player.STATE_ENDED)) {
+                    _sleepTimerRemainingSec.value = 0
+                    awaitPauseBeforeRestore()
+                    return
+                }
+                val dur = (ctrl?.duration?.takeIf { it > 0L } ?: _playback.value.durationMs).coerceAtLeast(0L)
+                val pos = (ctrl?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
+                val remMs = (dur - pos).coerceAtLeast(0L)
+                _sleepTimerRemainingSec.value = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(0)
+
+                val canFade = _fadeOutOnSleepTimer.value && !isDirectUsbActive()
+                if (canFade && dur > 0L && remMs <= fadeDurationMs) {
+                    val effectiveWindow = minOf(fadeDurationMs, dur).coerceAtLeast(1L)
+                    val t = (remMs.toFloat() / effectiveWindow.toFloat()).coerceIn(0f, 1f)
+                    playbackSettingsManager.setSleepTimerVolumeGain(t * t)
+                } else {
+                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                }
+                delay(50L)
+            }
+        }
+
+        if (minutes <= 0) {
+            // Immediate end-of-current-track mode
+            sleepTimerJob = viewModelScope.launch {
+                try {
+                    runFinishCurrentTrackLoop()
+                } finally {
+                    playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
+                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                }
+            }
+            return
+        }
+
+        sleepTimerJob = viewModelScope.launch {
+            try {
+                var remainingMs = minutes * 60_000L
+                while (remainingMs > 0L) {
+                    _sleepTimerRemainingSec.value = ((remainingMs + 999L) / 1000L).toInt()
+                    val canFade = !finishCurrentSong &&
+                        _fadeOutOnSleepTimer.value &&
+                        !isDirectUsbActive()
+                    if (canFade && remainingMs <= fadeDurationMs) {
+                        val t = (remainingMs.toFloat() / fadeDurationMs.toFloat()).coerceIn(0f, 1f)
+                        playbackSettingsManager.setSleepTimerVolumeGain(t * t)
+                    } else {
+                        playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                    }
+                    val step = if (!finishCurrentSong && remainingMs <= fadeDurationMs) 50L else 500L
+                    delay(step)
+                    remainingMs = (remainingMs - step).coerceAtLeast(0L)
+                }
+
+                if (finishCurrentSong) {
+                    runFinishCurrentTrackLoop()
+                } else {
+                    if (_fadeOutOnSleepTimer.value && !isDirectUsbActive()) {
+                        playbackSettingsManager.setSleepTimerVolumeGain(0f)
+                        delay(60L)
+                    }
+                    mediaController?.pause()
+                    _sleepTimerRemainingSec.value = 0
+                    awaitPauseBeforeRestore()
+                }
+            } finally {
+                playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
+                playbackSettingsManager.setSleepTimerVolumeGain(1f)
+            }
         }
     }
 
@@ -1547,29 +1941,44 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun autoScanIfEnabled() {
-        if (startupScanJob?.isActive == true) return
+        if (startupScanJob?.isActive == true || activeScanJob?.isActive == true) return
         startupScanJob = viewModelScope.launch {
             delay(450L)
             val enabled = withContext(Dispatchers.IO) {
                 context.playbackDataStore.data.first()[KEY_AUTO_SCAN_ON_STARTUP] ?: true
             }
-            if (enabled) {
-                performRescanLibrary()
+            if (enabled && activeScanJob?.isActive != true) {
+                val job = viewModelScope.launch {
+                    performRescanLibrary()
+                }
+                activeScanJob = job
+                job.join()
             }
         }
     }
 
     fun rescanLibrary() {
-        viewModelScope.launch {
+        if (activeScanJob?.isActive == true) return
+        activeScanJob = viewModelScope.launch {
             performRescanLibrary()
         }
     }
 
     private suspend fun performRescanLibrary() {
         _isScanning.value = true
+        _scanProgress.value = ScanProgress(isScanning = true, scanned = 0, total = 0)
         try {
             withContext(Dispatchers.IO) {
-                repository.rescanLibrary(_albumArtPriority.value)
+                repository.rescanLibrary(
+                    albumArtPriority = _albumArtPriority.value,
+                    onProgress = { scanned, total ->
+                        _scanProgress.value = ScanProgress(
+                            isScanning = true,
+                            scanned = scanned,
+                            total = total
+                        )
+                    }
+                )
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1577,17 +1986,42 @@ class MelodyViewModel @Inject constructor(
             android.util.Log.e("MelodyViewModel", "Library rescan failed", t)
         } finally {
             _isScanning.value = false
+            _scanProgress.value = ScanProgress()
         }
     }
 
     fun addSafFolder(uri: Uri, displayName: String) {
         viewModelScope.launch {
-            _isScanning.value = true
-            try {
-                repository.addSafFolder(uri.toString(), displayName)
-            } finally {
-                _isScanning.value = false
+            activeScanJob?.join()
+            val job = viewModelScope.launch {
+                _isScanning.value = true
+                _scanProgress.value = ScanProgress(isScanning = true, scanned = 0, total = 0)
+                try {
+                    withContext(Dispatchers.IO) {
+                        repository.addSafFolder(
+                            treeUri = uri.toString(),
+                            displayName = displayName,
+                            albumArtPriority = _albumArtPriority.value,
+                            onProgress = { scanned, total ->
+                                _scanProgress.value = ScanProgress(
+                                    isScanning = true,
+                                    scanned = scanned,
+                                    total = total
+                                )
+                            }
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    android.util.Log.e("MelodyViewModel", "SAF folder scan failed", t)
+                } finally {
+                    _isScanning.value = false
+                    _scanProgress.value = ScanProgress()
+                }
             }
+            activeScanJob = job
+            job.join()
         }
     }
 
@@ -1949,7 +2383,7 @@ class MelodyViewModel @Inject constructor(
             )
         }
 
-    private fun persistDeviceProfiles(profiles: Map<String, DeviceDspProfile>) {
+    private fun serializeDeviceProfilesJson(profiles: Map<String, DeviceDspProfile>): String {
         val arr = JSONArray()
         profiles.values.forEach { p ->
             arr.put(
@@ -1965,7 +2399,11 @@ class MelodyViewModel @Inject constructor(
                 }
             )
         }
-        val json = arr.toString()
+        return arr.toString()
+    }
+
+    private fun persistDeviceProfiles(profiles: Map<String, DeviceDspProfile>) {
+        val json = serializeDeviceProfilesJson(profiles)
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_DEVICE_DSP_PROFILES] = json }
         }
@@ -2297,11 +2735,132 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    fun setVolumeButtonSkip(enabled: Boolean) {
-        _volumeButtonSkip.value = enabled
-        playbackSettingsManager.update { it.copy(volumeButtonSkip = enabled) }
+    fun setNowPlayingArtworkGestures(enabled: Boolean) {
+        _nowPlayingArtworkGestures.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_VOLUME_BUTTON_SKIP] = enabled }
+            context.playbackDataStore.edit { it[KEY_NOW_PLAYING_ARTWORK_GESTURES] = enabled }
+        }
+    }
+
+    fun setHapticFeedback(enabled: Boolean) {
+        _hapticFeedback.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_HAPTIC_FEEDBACK] = enabled }
+        }
+    }
+
+    fun setHeadsetButtonBehavior(behavior: HeadsetButtonBehavior) {
+        _headsetButtonBehavior.value = behavior
+        playbackSettingsManager.update { it.copy(headsetButtonBehavior = behavior) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_HEADSET_BUTTON_BEHAVIOR] = behavior.key }
+        }
+    }
+
+    fun setNotificationActionStyle(style: NotificationActionStyle) {
+        _notificationActionStyle.value = style
+        playbackSettingsManager.update { it.copy(notificationActionStyle = style) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_NOTIFICATION_ACTION_STYLE] = style.key }
+        }
+    }
+
+    fun setDefaultSleepTimer(option: DefaultSleepTimerOption) {
+        _defaultSleepTimer.value = option
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_DEFAULT_SLEEP_TIMER] = option.key }
+        }
+    }
+
+    fun setFadeOutOnSleepTimer(enabled: Boolean) {
+        _fadeOutOnSleepTimer.value = enabled
+        if (!enabled) {
+            playbackSettingsManager.setSleepTimerVolumeGain(1f)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_FADE_OUT_ON_SLEEP_TIMER] = enabled }
+        }
+    }
+
+    fun setSleepTimerFinishCurrentSong(enabled: Boolean) {
+        _sleepTimerFinishCurrentSong.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_SLEEP_TIMER_FINISH_CURRENT_SONG] = enabled }
+        }
+    }
+
+    fun setIncludeSettingsInBackup(enabled: Boolean) {
+        _includeSettingsInBackup.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_INCLUDE_SETTINGS_IN_BACKUP] = enabled }
+        }
+    }
+
+    fun setFadeOnPauseResume(enabled: Boolean) {
+        _fadeOnPauseResume.value = enabled
+        playbackSettingsManager.update { it.copy(fadeOnPauseResume = enabled) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_FADE_ON_PAUSE_RESUME] = enabled }
+        }
+    }
+
+    fun setTrackTapBehavior(behavior: TrackTapBehavior) {
+        _trackTapBehavior.value = behavior
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_TRACK_TAP_BEHAVIOR] = behavior.key }
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val snapped = ((speed * 20f).toInt() / 20f).coerceIn(0.5f, 2.0f)
+        _playbackSpeed.value = snapped
+        playbackSettingsManager.update { it.copy(playbackSpeed = snapped) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_PLAYBACK_SPEED] = snapped }
+        }
+    }
+
+    fun setResetSpeedOnNextTrack(enabled: Boolean) {
+        _resetSpeedOnNextTrack.value = enabled
+        playbackSettingsManager.update { it.copy(resetSpeedOnNextTrack = enabled) }
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_RESET_SPEED_ON_NEXT_TRACK] = enabled }
+        }
+    }
+
+    fun setIgnoreLeadingArticles(enabled: Boolean) {
+        _ignoreLeadingArticles.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_IGNORE_LEADING_ARTICLES] = enabled }
+        }
+    }
+
+    fun setHideCueBackingFiles(enabled: Boolean) {
+        _hideCueBackingFiles.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_HIDE_CUE_BACKING_FILES] = enabled }
+        }
+    }
+
+    fun setAlbumGridColumns(columns: Int) {
+        val clamped = columns.coerceIn(2, 3)
+        _albumGridColumns.value = clamped
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_ALBUM_GRID_COLUMNS] = clamped }
+        }
+    }
+
+    fun setShowRemainingTime(enabled: Boolean) {
+        _showRemainingTime.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_SHOW_REMAINING_TIME] = enabled }
+        }
+    }
+
+    fun setShowUpNextPreview(enabled: Boolean) {
+        _showUpNextPreview.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_SHOW_UP_NEXT_PREVIEW] = enabled }
         }
     }
 
@@ -2645,38 +3204,83 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    fun setAlbumSort(option: AlbumSortOption) {
-        _albumSort.value = option
+    fun setAlbumSort(option: AlbumSortOption, ascending: Boolean = _albumSortAsc.value) {
+        val normalized = when (option) {
+            AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC ->
+                if (ascending) AlbumSortOption.NAME_ASC else AlbumSortOption.NAME_DESC
+            else -> option
+        }
+        _albumSort.value = normalized
+        _albumSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ALBUM_SORT] = option.name }
+            context.playbackDataStore.edit {
+                it[KEY_ALBUM_SORT] = normalized.name
+                it[KEY_ALBUM_SORT_ASC] = ascending
+            }
         }
     }
 
-    fun setArtistSort(option: ArtistSortOption) {
-        _artistSort.value = option
+    fun setArtistSort(option: ArtistSortOption, ascending: Boolean = _artistSortAsc.value) {
+        val normalized = when (option) {
+            ArtistSortOption.NAME_ASC, ArtistSortOption.NAME_DESC ->
+                if (ascending) ArtistSortOption.NAME_ASC else ArtistSortOption.NAME_DESC
+            else -> option
+        }
+        _artistSort.value = normalized
+        _artistSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ARTIST_SORT] = option.name }
+            context.playbackDataStore.edit {
+                it[KEY_ARTIST_SORT] = normalized.name
+                it[KEY_ARTIST_SORT_ASC] = ascending
+            }
         }
     }
 
-    fun setTrackSort(option: TrackSortOption) {
-        _trackSort.value = option
+    fun setTrackSort(option: TrackSortOption, ascending: Boolean = _trackSortAsc.value) {
+        val normalized = when (option) {
+            TrackSortOption.TITLE_ASC, TrackSortOption.TITLE_DESC ->
+                if (ascending) TrackSortOption.TITLE_ASC else TrackSortOption.TITLE_DESC
+            else -> option
+        }
+        _trackSort.value = normalized
+        _trackSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_TRACK_SORT] = option.name }
+            context.playbackDataStore.edit {
+                it[KEY_TRACK_SORT] = normalized.name
+                it[KEY_TRACK_SORT_ASC] = ascending
+            }
         }
     }
 
-    fun setGenreSort(option: GenreSortOption) {
-        _genreSort.value = option
+    fun setGenreSort(option: GenreSortOption, ascending: Boolean = _genreSortAsc.value) {
+        val normalized = when (option) {
+            GenreSortOption.NAME_ASC, GenreSortOption.NAME_DESC ->
+                if (ascending) GenreSortOption.NAME_ASC else GenreSortOption.NAME_DESC
+            else -> option
+        }
+        _genreSort.value = normalized
+        _genreSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_GENRE_SORT] = option.name }
+            context.playbackDataStore.edit {
+                it[KEY_GENRE_SORT] = normalized.name
+                it[KEY_GENRE_SORT_ASC] = ascending
+            }
         }
     }
 
-    fun setPlaylistSort(option: PlaylistSortOption) {
-        _playlistSort.value = option
+    fun setPlaylistSort(option: PlaylistSortOption, ascending: Boolean = _playlistSortAsc.value) {
+        val normalized = when (option) {
+            PlaylistSortOption.NAME_ASC, PlaylistSortOption.NAME_DESC ->
+                if (ascending) PlaylistSortOption.NAME_ASC else PlaylistSortOption.NAME_DESC
+            else -> option
+        }
+        _playlistSort.value = normalized
+        _playlistSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_PLAYLIST_SORT] = option.name }
+            context.playbackDataStore.edit {
+                it[KEY_PLAYLIST_SORT] = normalized.name
+                it[KEY_PLAYLIST_SORT_ASC] = ascending
+            }
         }
     }
 
@@ -2701,13 +3305,15 @@ class MelodyViewModel @Inject constructor(
 
     fun exportBackupToUri(uri: Uri, onComplete: (String) -> Unit) {
         viewModelScope.launch {
+            val includeSettings = _includeSettingsInBackup.value
             val msg = withContext(Dispatchers.IO) {
                 runCatching {
-                    val json = repository.exportBackupJson()
+                    val extraSettings = if (includeSettings) buildAppSettingsBackupJson() else null
+                    val json = repository.exportBackupJson(extraAppSettings = extraSettings)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))
                     } ?: error("Unable to open destination file")
-                    "backup exported"
+                    if (includeSettings) "backup exported (with settings & eq)" else "backup exported"
                 }.getOrElse { "export failed: ${it.message ?: "unknown error"}" }
             }
             onComplete(msg)
@@ -2721,10 +3327,198 @@ class MelodyViewModel @Inject constructor(
                     val json = context.contentResolver.openInputStream(uri)?.use { input ->
                         input.bufferedReader(Charsets.UTF_8).readText()
                     } ?: error("Unable to open backup file")
-                    repository.importBackupJson(json)
+                    repository.importBackupJson(json) { settingsObj ->
+                        restoreAppSettingsFromBackupJson(settingsObj)
+                    }
                 }.getOrElse { "import failed: ${it.message ?: "invalid backup"}" }
             }
             onComplete(msg)
+        }
+    }
+
+    private fun buildAppSettingsBackupJson(): org.json.JSONObject = org.json.JSONObject().apply {
+        put("themeMode", _themeMode.value.name)
+        put("accent", _accent.value.name)
+        _customAccentHex.value?.let { put("customAccentHex", it) }
+        put("savedCustomAccents", org.json.JSONArray(_savedCustomAccents.value))
+        put("amoledPureBlack", _amoledPureBlack.value)
+        put("albumGradientEnabled", _albumGradientEnabled.value)
+        put("artistWatermarkEnabled", _artistWatermarkEnabled.value)
+        put("animationType", _animationType.value.name)
+        put("parallaxStrength", _parallaxStrength.value.name)
+        put("startupTab", _startupTab.value.name)
+        put("nowPlayingControlStyle", _nowPlayingControlStyle.value.name)
+        put("wp10ButtonPlacement", _wp10ButtonPlacement.value.name)
+        put("showAudioQualityBadge", _showAudioQualityBadge.value)
+        put("keepScreenOn", _keepScreenOn.value)
+        put("albumGridColumns", _albumGridColumns.value)
+        put("showRemainingTime", _showRemainingTime.value)
+        put("showUpNextPreview", _showUpNextPreview.value)
+        val dsp = _dspConfig.value
+        put("eqEnabled", dsp.eqEnabled)
+        put("eqBands", serializeBands(dsp.bands))
+        put("eqPreAmpDb", dsp.preAmpDb.toDouble())
+        put("eqAutoPreAmp", dsp.autoPreAmpEnabled)
+        _activePresetName.value?.let { put("activePresetName", it) }
+        put("crossfeedEnabled", dsp.crossfeedEnabled)
+        put("crossfeedLevel", dsp.crossfeedLevel.toDouble())
+        put("stereoBalance", dsp.balance.toDouble())
+        put("monoDownmix", dsp.monoDownmixEnabled)
+        put("softLimiter", dsp.softLimiterEnabled)
+        put("deviceProfilesJson", serializeDeviceProfilesJson(_deviceProfiles.value))
+    }
+
+    private suspend fun restoreAppSettingsFromBackupJson(obj: org.json.JSONObject) {
+        obj.optString("themeMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { MetroThemeMode.valueOf(raw) }.getOrNull()?.let { setThemeMode(it) }
+        }
+        obj.optString("accent").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { MetroAccent.valueOf(raw) }.getOrNull()?.let { selectPresetAccent(it) }
+        }
+        obj.optJSONArray("savedCustomAccents")?.let { arr ->
+            val list = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                normalizeHexColor(arr.optString(i))?.let { if (it !in list) list.add(it) }
+            }
+            if (list.isNotEmpty()) {
+                _savedCustomAccents.value = list
+                context.playbackDataStore.edit { it[KEY_SAVED_CUSTOM_ACCENTS] = list.joinToString("\n") }
+            }
+        }
+        obj.optString("customAccentHex").takeIf { it.isNotBlank() }?.let { hex ->
+            normalizeHexColor(hex)?.let { selectCustomAccent(it) }
+        }
+        if (obj.has("amoledPureBlack")) setAmoledPureBlack(obj.optBoolean("amoledPureBlack", true))
+        if (obj.has("albumGradientEnabled")) setAlbumGradientEnabled(obj.optBoolean("albumGradientEnabled", true))
+        if (obj.has("artistWatermarkEnabled")) setArtistWatermarkEnabled(obj.optBoolean("artistWatermarkEnabled", true))
+        obj.optString("animationType").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { MetroAnimationType.valueOf(raw) }.getOrNull()?.let { setAnimationType(it) }
+        }
+        obj.optString("parallaxStrength").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { MetroParallaxStrength.valueOf(raw) }.getOrNull()?.let { setParallaxStrength(it) }
+        }
+        obj.optString("startupTab").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { MetroStartupTab.valueOf(raw) }.getOrNull()?.let { setStartupTab(it) }
+        }
+        obj.optString("nowPlayingControlStyle").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { NowPlayingControlStyle.valueOf(raw) }.getOrNull()?.let { setNowPlayingControlStyle(it) }
+        }
+        obj.optString("wp10ButtonPlacement").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { Wp10ButtonPlacement.valueOf(raw) }.getOrNull()?.let { setWp10ButtonPlacement(it) }
+        }
+        if (obj.has("showAudioQualityBadge")) setShowAudioQualityBadge(obj.optBoolean("showAudioQualityBadge", true))
+        if (obj.has("keepScreenOn")) setKeepScreenOn(obj.optBoolean("keepScreenOn", false))
+        if (obj.has("albumGridColumns")) setAlbumGridColumns(obj.optInt("albumGridColumns", 2))
+        if (obj.has("showRemainingTime")) setShowRemainingTime(obj.optBoolean("showRemainingTime", false))
+        if (obj.has("showUpNextPreview")) setShowUpNextPreview(obj.optBoolean("showUpNextPreview", true))
+
+        val cur = _dspConfig.value
+        val restoredBands = obj.optString("eqBands").takeIf { it.isNotBlank() }
+            ?.let { deserializeBands(it) }
+            ?.takeIf { it.size == 10 }
+            ?: cur.bands
+        updateDspConfig(
+            cur.copy(
+                eqEnabled = obj.optBoolean("eqEnabled", cur.eqEnabled),
+                bands = restoredBands,
+                preAmpDb = obj.optDouble("eqPreAmpDb", cur.preAmpDb.toDouble()).toFloat().coerceIn(-12f, 12f),
+                autoPreAmpEnabled = obj.optBoolean("eqAutoPreAmp", cur.autoPreAmpEnabled),
+                crossfeedEnabled = obj.optBoolean("crossfeedEnabled", cur.crossfeedEnabled),
+                crossfeedLevel = obj.optDouble("crossfeedLevel", cur.crossfeedLevel.toDouble()).toFloat().coerceIn(0f, 0.75f),
+                balance = obj.optDouble("stereoBalance", cur.balance.toDouble()).toFloat().coerceIn(-1f, 1f),
+                monoDownmixEnabled = obj.optBoolean("monoDownmix", cur.monoDownmixEnabled),
+                softLimiterEnabled = obj.optBoolean("softLimiter", cur.softLimiterEnabled)
+            )
+        )
+        obj.optString("deviceProfilesJson").takeIf { it.isNotBlank() }?.let { raw ->
+            val parsed = parseDeviceProfilesJson(raw)
+            if (parsed.isNotEmpty()) {
+                _deviceProfiles.value = parsed
+                context.playbackDataStore.edit { it[KEY_DEVICE_DSP_PROFILES] = raw }
+            }
+        }
+    }
+
+    fun exportAllPlaylistsToTreeUri(treeUri: Uri, onComplete: (String) -> Unit) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = DocumentFile.fromTreeUri(context, treeUri)
+                        ?: error("Unable to open selected folder")
+                    val playlists = repository.getAllPlaylistsWithTracks()
+                    if (playlists.isEmpty()) return@runCatching "no playlists to export"
+                    var exported = 0
+                    playlists.forEach { (playlist, tracks) ->
+                        val safeName = playlist.name
+                            .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                            .trim()
+                            .ifBlank { "playlist_${playlist.id}" }
+                        val fileName = "$safeName.m3u8"
+                        dir.findFile(fileName)?.delete()
+                        val file = dir.createFile("audio/x-mpegurl", fileName)
+                            ?: return@forEach
+                        val content = M3uSerializer.export(tracks)
+                        context.contentResolver.openOutputStream(file.uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        }
+                        exported++
+                    }
+                    "exported $exported playlists (.m3u8)"
+                }.getOrElse { "playlist export failed: ${it.message ?: "unknown error"}" }
+            }
+            onComplete(msg)
+        }
+    }
+
+    fun importPlaylistsFromUris(uris: List<Uri>, onComplete: (String) -> Unit) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    var importedPlaylists = 0
+                    var importedTracks = 0
+                    uris.forEach { uri ->
+                        val rawName = DocumentFile.fromSingleUri(context, uri)?.name
+                            ?: uri.lastPathSegment?.substringAfterLast('/')
+                            ?: "Imported Playlist"
+                        val playlistName = rawName
+                            .substringBeforeLast('.')
+                            .ifBlank { rawName }
+                        val content = context.contentResolver.openInputStream(uri)?.use { input ->
+                            input.bufferedReader(Charsets.UTF_8).readText()
+                        } ?: return@forEach
+                        val count = repository.importM3uPlaylist(playlistName, content)
+                        if (count > 0) {
+                            importedPlaylists++
+                            importedTracks += count
+                        }
+                    }
+                    if (importedPlaylists > 0) {
+                        "imported $importedPlaylists playlists ($importedTracks tracks)"
+                    } else {
+                        "no matching library tracks found in selected .m3u8 files"
+                    }
+                }.getOrElse { "playlist import failed: ${it.message ?: "unknown error"}" }
+            }
+            onComplete(msg)
+        }
+    }
+
+    fun clearRecentlyPlayed(onComplete: (String) -> Unit) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.clearRecentlyPlayed()
+            }
+            onComplete("recently played cleared")
+        }
+    }
+
+    fun resetPlayCounts(onComplete: (String) -> Unit) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.resetPlayCounts()
+            }
+            onComplete("play counts reset")
         }
     }
 
@@ -2808,7 +3602,17 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    private fun showUpdateOverlay(release: ReleaseInfo) {
+    private fun shouldShowHeaderUpdateIcon(
+        release: ReleaseInfo?,
+        skippedTag: String,
+        skippedCode: Int
+    ): Boolean {
+        if (release == null) return false
+        return AppUpdatePolicy.isRemoteNewer(release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            !AppUpdatePolicy.isVersionSkipped(release, skippedTag, skippedCode)
+    }
+
+    private fun showUpdateOverlay(release: ReleaseInfo, showHeaderIcon: Boolean) {
         val prev = _updateState.value
         val preservedPath = prev.downloadedApkPath?.takeIf {
             prev.release?.tagName == release.tagName && File(it).exists()
@@ -2817,12 +3621,22 @@ class MelodyViewModel @Inject constructor(
             isChecking = false,
             release = release,
             showOverlay = true,
+            showHeaderUpdateIcon = showHeaderIcon,
             isDownloading = false,
             downloadProgress = if (preservedPath != null) 1f else 0f,
             downloadedBytes = 0L,
             totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
             downloadedApkPath = preservedPath,
             aboutStatusMessage = null,
+            errorMessage = null
+        )
+    }
+
+    fun openUpdateOverlay() {
+        val current = _updateState.value
+        if (current.release == null) return
+        _updateState.value = current.copy(
+            showOverlay = true,
             errorMessage = null
         )
     }
@@ -2883,16 +3697,26 @@ class MelodyViewModel @Inject constructor(
                 writeCachedRelease(null)
                 cache = cache.copy(release = null)
             }
-            fun promptIfNeeded(r: ReleaseInfo?) {
-                if (r != null && !_updateState.value.showOverlay && AppUpdatePolicy.shouldPrompt(
+            fun applyPendingRelease(r: ReleaseInfo?, skippedTag: String, skippedCode: Int) {
+                val showIcon = shouldShowHeaderUpdateIcon(r, skippedTag, skippedCode)
+                if (r != null && showIcon) {
+                    val shouldPromptNow = !_updateState.value.showOverlay && AppUpdatePolicy.shouldPrompt(
                         r, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
-                        cache.skippedTag, cache.skippedCode, sessionDismissedTag
+                        skippedTag, skippedCode, sessionDismissedTag
                     )
-                ) {
-                    _updateState.value = _updateState.value.copy(release = r, showOverlay = true, errorMessage = null)
+                    _updateState.value = _updateState.value.copy(
+                        release = r,
+                        showHeaderUpdateIcon = true,
+                        showOverlay = if (shouldPromptNow) true else _updateState.value.showOverlay,
+                        errorMessage = if (shouldPromptNow) null else _updateState.value.errorMessage
+                    )
+                } else {
+                    _updateState.value = _updateState.value.copy(
+                        showHeaderUpdateIcon = false
+                    )
                 }
             }
-            promptIfNeeded(cache.release)
+            applyPendingRelease(cache.release, cache.skippedTag, cache.skippedCode)
 
             delay(600L)
             startupScanJob?.join()
@@ -2903,13 +3727,16 @@ class MelodyViewModel @Inject constructor(
             delay(800L)
 
             if (_updateState.value.isChecking) return@launch
+            val freshCache = readUpdateCache()
             val result = appUpdateManager.fetchLatestReleaseWithCache(
-                cachedETag = cache.etag,
-                cachedLastModified = cache.lastModified,
-                rateLimitedUntilEpochMs = cache.rateLimitedUntilMs,
+                cachedETag = freshCache.etag,
+                cachedLastModified = freshCache.lastModified,
+                rateLimitedUntilEpochMs = freshCache.rateLimitedUntilMs,
                 skipApiIfRateLimited = true
             )
-            promptIfNeeded(applyFetchResult(result, cache))
+            val pending = applyFetchResult(result, freshCache)
+            val postFetchCache = readUpdateCache()
+            applyPendingRelease(pending, postFetchCache.skippedTag, postFetchCache.skippedCode)
         }
     }
 
@@ -2933,7 +3760,8 @@ class MelodyViewModel @Inject constructor(
             )
             val pending = applyFetchResult(result, cache)
             if (pending != null) {
-                showUpdateOverlay(pending)
+                val showIcon = shouldShowHeaderUpdateIcon(pending, cache.skippedTag, cache.skippedCode)
+                showUpdateOverlay(pending, showHeaderIcon = showIcon)
             } else if (result is FetchReleaseResult.Failure) {
                 val err = result.error
                 val msg = if (err is GitHubRateLimitException || result.rateLimitedUntilEpochMs > 0L) {
@@ -2945,6 +3773,7 @@ class MelodyViewModel @Inject constructor(
             } else {
                 _updateState.value = _updateState.value.copy(
                     isChecking = false,
+                    showHeaderUpdateIcon = false,
                     aboutStatusMessage = "you're up to date (v${BuildConfig.VERSION_NAME})",
                     errorMessage = null
                 )
@@ -2975,6 +3804,7 @@ class MelodyViewModel @Inject constructor(
         sessionDismissedTag = release?.tagName
         _updateState.value = _updateState.value.copy(
             showOverlay = false,
+            showHeaderUpdateIcon = false,
             isDownloading = false,
             downloadProgress = 0f,
             downloadedBytes = 0L,
@@ -3050,6 +3880,13 @@ class MelodyViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        sleepTimerJob?.cancel()
+        playbackSettingsManager.setSleepTimerVolumeGain(1f)
+        mediaStoreDebounceJob?.cancel()
+        mediaStoreObserver?.let { observer ->
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            mediaStoreObserver = null
+        }
         updateCheckJob?.cancel()
         updateDownloadJob?.cancel()
         mediaController?.let { persistPlaybackState(it.currentPosition.coerceAtLeast(0L)) }
@@ -3059,5 +3896,7 @@ class MelodyViewModel @Inject constructor(
 
     companion object {
         private val hasAutoCheckedThisProcess = AtomicBoolean(false)
+        private const val MEDIASTORE_OBSERVER_DEBOUNCE_MS = 2000L
+        private const val MISSING_FILE_ERROR_MESSAGE = "file not found on device — removed from library"
     }
 }

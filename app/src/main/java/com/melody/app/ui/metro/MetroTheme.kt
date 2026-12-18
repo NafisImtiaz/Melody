@@ -66,17 +66,17 @@ enum class MetroAccent(val label: String, val color: Color) {
     STEEL("steel", Color(0xFF647687)),
     MAUVE("mauve", Color(0xFF76608A)),
     TAUPE("taupe", Color(0xFF87794E)),
-    VIVA_MAGENTA("Viva Magenta", Color(0xFFBB2649)),
-    LIVING_CORAL("Living Coral", Color(0xFFFF6F61)),
-    PEACH_FUZZ("Peach Fuzz", Color(0xFFFFBE98)),
-    TERRACOTTA("Terracotta", Color(0xFFD4623F)),
-    MOCHA_MOUSSE("Mocha Mousse", Color(0xFFA47864)),
-    CYBER_MINT("Cyber Mint", Color(0xFF00D2A0)),
-    SAGE("Sage", Color(0xFF6B9080)),
-    CLASSIC_BLUE("Classic Blue", Color(0xFF0F4C81)),
-    VERY_PERI("Very Peri", Color(0xFF6667AB)),
-    DIGITAL_LAVENDER("Digital Lavender", Color(0xFFA899E6)),
-    RADIANT_ORCHID("Radiant Orchid", Color(0xFFB565A7))
+    VIVA_MAGENTA("viva magenta", Color(0xFFBB2649)),
+    LIVING_CORAL("living coral", Color(0xFFFF6F61)),
+    PEACH_FUZZ("peach fuzz", Color(0xFFFFBE98)),
+    TERRACOTTA("terracotta", Color(0xFFD4623F)),
+    MOCHA_MOUSSE("mocha mousse", Color(0xFFA47864)),
+    CYBER_MINT("cyber mint", Color(0xFF00D2A0)),
+    SAGE("sage", Color(0xFF6B9080)),
+    CLASSIC_BLUE("classic blue", Color(0xFF0F4C81)),
+    VERY_PERI("very peri", Color(0xFF6667AB)),
+    DIGITAL_LAVENDER("digital lavender", Color(0xFFA899E6)),
+    RADIANT_ORCHID("radiant orchid", Color(0xFFB565A7))
 }
 
 fun normalizeHexColor(raw: String): String? {
@@ -98,9 +98,9 @@ fun contrastOnColor(color: Color): Color =
     if (color.luminance() > 0.52f) Color.Black else Color.White
 
 enum class MetroThemeMode(val label: String) {
-    LIGHT("Light"),
-    DARK("Dark"),
-    SYSTEM("Follow System")
+    LIGHT("light"),
+    DARK("dark"),
+    SYSTEM("follow system")
 }
 
 enum class MetroStartupTab(val pageIndex: Int, val label: String) {
@@ -126,6 +126,7 @@ data class MetroColors(
     val surfaceElevated: Color,
     val onBackground: Color,
     val onBackgroundMuted: Color,
+    val onBackgroundDisabled: Color,
     val onAccent: Color,
     val onScrim: Color,
     val accent: Color,
@@ -148,6 +149,7 @@ val LocalMetroColors = compositionLocalOf {
         surfaceElevated = Color(0xFF1C1C1C),
         onBackground = Color.White,
         onBackgroundMuted = Color(0xA6FFFFFF),
+        onBackgroundDisabled = Color(0x66FFFFFF),
         onAccent = Color.White,
         onScrim = Color.White,
         accent = MetroAccent.CYAN.color,
@@ -165,6 +167,7 @@ val LocalMetroColors = compositionLocalOf {
 }
 
 val LocalMetroAnimationsEnabled = staticCompositionLocalOf { true }
+val LocalMetroHapticsEnabled = staticCompositionLocalOf { true }
 val LocalMetroBackdropHosted = staticCompositionLocalOf { false }
 
 @Composable
@@ -184,9 +187,11 @@ val MetroShapes = Shapes(
     extraLarge = RoundedCornerShape(0.dp)
 )
 
+val MetroSemiLight = FontWeight(350)
+
 val MetroFontFamily = FontFamily(
     Font(R.font.selawik_light, FontWeight.Light),
-    Font(R.font.selawik_semilight, FontWeight(350)),
+    Font(R.font.selawik_semilight, MetroSemiLight),
     Font(R.font.selawik_regular, FontWeight.Normal),
     Font(R.font.selawik_regular, FontWeight.Medium),
     Font(R.font.selawik_semibold, FontWeight.SemiBold),
@@ -202,13 +207,13 @@ val MetroTypography = Typography(
         fontWeight = FontWeight.Light,
         fontSize = 78.sp,
         lineHeight = 82.sp,
-        letterSpacing = (-1.2).sp,
+        letterSpacing = (-2.0).sp,
         platformStyle = MetroPlatformStyle
     ),
     // Panorama Section Headers (now playing, collection, recently added, playlists)
     displayMedium = TextStyle(
         fontFamily = MetroFontFamily,
-        fontWeight = FontWeight.Light,
+        fontWeight = MetroSemiLight,
         fontSize = 38.sp,
         lineHeight = 42.sp,
         letterSpacing = (-0.6).sp,
@@ -217,7 +222,7 @@ val MetroTypography = Typography(
     // Sub-screen Page Titles (e.g., playlist name, settings, favourites, now playing)
     headlineLarge = TextStyle(
         fontFamily = MetroFontFamily,
-        fontWeight = FontWeight.Light,
+        fontWeight = MetroSemiLight,
         fontSize = 32.sp,
         lineHeight = 36.sp,
         letterSpacing = (-0.5).sp,
@@ -226,7 +231,7 @@ val MetroTypography = Typography(
     // Primary Navigation List Items (albums, artists, tracks, genres, playlists, folders)
     headlineMedium = TextStyle(
         fontFamily = MetroFontFamily,
-        fontWeight = FontWeight.Light,
+        fontWeight = MetroSemiLight,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.2).sp,
@@ -235,7 +240,7 @@ val MetroTypography = Typography(
     // Now Playing Track Title
     headlineSmall = TextStyle(
         fontFamily = MetroFontFamily,
-        fontWeight = FontWeight.Light,
+        fontWeight = MetroSemiLight,
         fontSize = 22.sp,
         lineHeight = 28.sp,
         platformStyle = MetroPlatformStyle
@@ -276,8 +281,8 @@ val MetroTypography = Typography(
     bodyMedium = TextStyle(
         fontFamily = MetroFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
         platformStyle = MetroPlatformStyle
     ),
     bodySmall = TextStyle(
@@ -319,10 +324,46 @@ val MetroTypography = Typography(
 // WP8.1 Pivot Tab Headers (albums, artists, tracks, settings tabs)
 val MetroPivotTabStyle = TextStyle(
     fontFamily = MetroFontFamily,
-    fontWeight = FontWeight.Light,
+    fontWeight = MetroSemiLight,
     fontSize = 56.sp,
     lineHeight = 60.sp,
     letterSpacing = (-1.0).sp,
+    platformStyle = MetroPlatformStyle
+)
+
+// Unified ALL CAPS Section & Screen Eyebrow (SemiBold, 1.2.sp tracking)
+val MetroEyebrowStyle = TextStyle(
+    fontFamily = MetroFontFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 11.sp,
+    lineHeight = 14.sp,
+    letterSpacing = 1.2.sp,
+    platformStyle = MetroPlatformStyle
+)
+
+// Shared Lyrics Typography (used across LyricsScreen and NowPlayingScreen)
+val MetroLyricsSyncedStyle = TextStyle(
+    fontFamily = MetroFontFamily,
+    fontWeight = FontWeight.Light,
+    fontSize = 24.sp,
+    lineHeight = 32.sp,
+    platformStyle = MetroPlatformStyle
+)
+
+val MetroLyricsStaticStyle = TextStyle(
+    fontFamily = MetroFontFamily,
+    fontWeight = FontWeight.Light,
+    fontSize = 22.sp,
+    lineHeight = 30.sp,
+    platformStyle = MetroPlatformStyle
+)
+
+// Settings Row Primary Title
+val MetroSettingTitleStyle = TextStyle(
+    fontFamily = MetroFontFamily,
+    fontWeight = FontWeight.Normal,
+    fontSize = 18.sp,
+    lineHeight = 24.sp,
     platformStyle = MetroPlatformStyle
 )
 
@@ -336,6 +377,7 @@ fun MetroTheme(
     albumDominantColor: Color? = null,
     albumGradientEnabled: Boolean = true,
     animationsEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
     motionConfig: MetroMotionConfig = MetroMotionConfig(enabled = animationsEnabled),
     content: @Composable () -> Unit
 ) {
@@ -402,6 +444,7 @@ fun MetroTheme(
             surfaceElevated = if (isDark) Color(0xFF1A1A1A) else Color(0xFFE6E6E6),
             onBackground = if (isDark) Color.White else Color(0xFF111111),
             onBackgroundMuted = if (isDark) Color(0xA6FFFFFF) else Color(0xA6111111),
+            onBackgroundDisabled = if (isDark) Color(0x66FFFFFF) else Color(0x4D111111),
             onAccent = onAccent,
             onScrim = Color.White,
             accent = animatedAccent,
@@ -449,6 +492,7 @@ fun MetroTheme(
     CompositionLocalProvider(
         LocalMetroColors provides metroColors,
         LocalMetroAnimationsEnabled provides (motionConfig.enabled && animationsEnabled),
+        LocalMetroHapticsEnabled provides hapticsEnabled,
         LocalMetroMotionConfig provides effectiveMotionConfig,
         LocalTextStyle provides MetroTypography.bodyLarge,
         LocalOverscrollConfiguration provides null

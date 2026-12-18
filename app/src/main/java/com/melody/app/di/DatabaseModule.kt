@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.melody.app.BuildConfig
 import com.melody.app.data.db.MelodyDao
 import com.melody.app.data.db.MelodyDatabase
 import dagger.Module
@@ -17,9 +18,15 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
-    private val MIGRATION_1_2 = object : Migration(1, 2) {
+    private val MIGRATION_4_5 = object : Migration(4, 5) {
         override fun migrate(db: SupportSQLiteDatabase) {
-            db.execSQL("ALTER TABLE playlists ADD COLUMN coverArtUri TEXT")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_album_albumArtist` ON `tracks` (`album`, `albumArtist`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isFavourite` ON `tracks` (`isFavourite`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_dateAddedSec` ON `tracks` (`dateAddedSec`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_playCount` ON `tracks` (`playCount`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_lastPlayedAtMs` ON `tracks` (`lastPlayedAtMs`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_title` ON `tracks` (`title`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_folderPath` ON `tracks` (`folderPath`)")
         }
     }
 
@@ -30,8 +37,13 @@ object DatabaseModule {
             context,
             MelodyDatabase::class.java,
             "melody_library.db"
-        ).addMigrations(MIGRATION_1_2)
-            .fallbackToDestructiveMigration()
+        ).addMigrations(MIGRATION_4_5)
+            .fallbackToDestructiveMigrationFrom(1, 2, 3)
+            .apply {
+                if (BuildConfig.DEBUG) {
+                    fallbackToDestructiveMigration()
+                }
+            }
             .build()
     }
 

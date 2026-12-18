@@ -57,7 +57,7 @@ fun BitPerfectOutputSelector(
     ) {
         Text(
             text = "TrueSource output",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
+            style = MaterialTheme.typography.titleMedium,
             color = colors.onBackground
         )
 

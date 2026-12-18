@@ -75,6 +75,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     var visualizerActive: Boolean = false
 
     private val filters = Array(10) { BiquadFilter() }
+    private val activeFilterScratch = arrayOfNulls<BiquadFilter>(10)
 
     // Pre-computed 96 log-spaced probe frequencies (20 Hz .. 20 kHz) for zero-allocation headroom detection
     private val headroomProbeFreqs = FloatArray(96) { i ->
@@ -334,6 +335,23 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val rightGain = if (cfg.balance < 0f) (1f + cfg.balance).toDouble() else 1.0
         val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
 
+        var activeFilterCount = 0
+        if (cfg.eqEnabled) {
+            val bands = cfg.bands
+            for (b in filters.indices) {
+                val band = bands.getOrNull(b)
+                if (band != null && band.enabled && (
+                        band.gainDb != 0f ||
+                            band.type == EqFilterType.LOW_CUT ||
+                            band.type == EqFilterType.HIGH_CUT ||
+                            band.type == EqFilterType.NOTCH
+                        )
+                ) {
+                    activeFilterScratch[activeFilterCount++] = filters[b]
+                }
+            }
+        }
+
         for (frame in 0 until frameCount) {
             var l = readSample()
             var r = if (channels >= 2) readSample() else l
@@ -352,20 +370,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             l *= currentMasterGain
             r *= currentMasterGain
 
-            if (cfg.eqEnabled) {
-                for (b in filters.indices) {
-                    val band = cfg.bands.getOrNull(b)
-                    if (band != null && band.enabled && (
-                            band.gainDb != 0f ||
-                                band.type == EqFilterType.LOW_CUT ||
-                                band.type == EqFilterType.HIGH_CUT ||
-                                band.type == EqFilterType.NOTCH
-                            )
-                    ) {
-                        l = filters[b].processSample(0, l)
-                        if (channels >= 2) {
-                            r = filters[b].processSample(1, r)
-                        }
+            if (activeFilterCount > 0) {
+                for (i in 0 until activeFilterCount) {
+                    val filter = activeFilterScratch[i]!!
+                    l = filter.processSample(0, l)
+                    if (channels >= 2) {
+                        r = filter.processSample(1, r)
                     }
                 }
             }

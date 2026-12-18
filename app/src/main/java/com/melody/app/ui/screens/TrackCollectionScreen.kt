@@ -79,6 +79,7 @@ import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroMenuOption
 import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.metroListEntrance
@@ -172,10 +173,7 @@ fun TrackCollectionScreen(
                     if (!landscapeEyebrow.isNullOrBlank()) {
                         Text(
                             text = landscapeEyebrow.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp
-                            ),
+                            style = MetroEyebrowStyle,
                             color = colors.onBackgroundMuted,
                             maxLines = 1
                         )
@@ -801,10 +799,7 @@ fun PlaylistDetailScreen(
                 ) {
                     Text(
                         text = "PLAYLISTS",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp
-                        ),
+                        style = MetroEyebrowStyle,
                         color = colors.onBackgroundMuted,
                         maxLines = 1
                     )
@@ -987,10 +982,7 @@ fun PlaylistDetailScreen(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "PLAYLISTS",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp
-                            ),
+                            style = MetroEyebrowStyle,
                             color = colors.onBackgroundMuted
                         )
                         Text(
@@ -1202,10 +1194,7 @@ private fun AddSongsToPlaylistView(
         ) {
             Text(
                 text = "PLAYLISTS",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp
-                ),
+                style = MetroEyebrowStyle,
                 color = colors.onBackgroundMuted
             )
             Text(
@@ -1623,10 +1612,7 @@ fun FolderDetailScreen(
         ) {
             Text(
                 text = "FOLDERS",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp
-                ),
+                style = MetroEyebrowStyle,
                 color = colors.onBackgroundMuted
             )
             Text(

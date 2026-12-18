@@ -13,6 +13,52 @@ enum class AudioFocusMode(val label: String) {
     IGNORE("ignore")
 }
 
+enum class HeadsetButtonBehavior(val key: String, val label: String) {
+    STANDARD("standard", "standard"),
+    MULTI_TAP("multi_tap", "double-tap next / triple prev"),
+    DISABLED("disabled", "disabled");
+
+    companion object {
+        fun fromKey(raw: String?): HeadsetButtonBehavior =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class NotificationActionStyle(val key: String, val label: String) {
+    STANDARD("standard", "standard"),
+    INCLUDE_FAVOURITE("favourite", "include favourite"),
+    INCLUDE_SHUFFLE_REPEAT("shuffle_repeat", "include shuffle & repeat");
+
+    companion object {
+        fun fromKey(raw: String?): NotificationActionStyle =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class DefaultSleepTimerOption(val key: String, val label: String, val minutes: Int) {
+    MIN_15("15", "15 min", 15),
+    MIN_30("30", "30 min", 30),
+    MIN_45("45", "45 min", 45),
+    MIN_60("60", "60 min", 60),
+    END_OF_TRACK("end_of_track", "end of track", -1);
+
+    companion object {
+        fun fromKey(raw: String?): DefaultSleepTimerOption =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) } ?: MIN_30
+    }
+}
+
+enum class TrackTapBehavior(val key: String, val label: String) {
+    PLAY_ALL_FROM_HERE("play_all", "play all from here"),
+    PLAY_SINGLE_TRACK("play_single", "play single track"),
+    PLAY_NEXT("play_next", "play next");
+
+    companion object {
+        fun fromKey(raw: String?): TrackTapBehavior =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) } ?: PLAY_ALL_FROM_HERE
+    }
+}
+
 enum class DsdOutputMode(
     val key: String,
     val label: String,
@@ -78,11 +124,16 @@ data class PlaybackEngineSettings(
     val audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
     val pauseOnDisconnect: Boolean = true,
     val autoPlayOnConnect: Boolean = false,
-    val volumeButtonSkip: Boolean = false,
     val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
     val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
-    val renegotiateOnDacConnect: Boolean = true
+    val renegotiateOnDacConnect: Boolean = true,
+    val headsetButtonBehavior: HeadsetButtonBehavior = HeadsetButtonBehavior.STANDARD,
+    val notificationActionStyle: NotificationActionStyle = NotificationActionStyle.STANDARD,
+    val fadeOnPauseResume: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val resetSpeedOnNextTrack: Boolean = true,
+    val pauseAtEndOfCurrentTrack: Boolean = false
 ) {
     val bitPerfectOutputMode: BitPerfectOutputMode
         get() = BitPerfectOutputMode.fromFlags(bitPerfectMode, directUsbDriverEnabled)
@@ -121,6 +172,9 @@ class PlaybackSettingsManager @Inject constructor() {
     private val _directUsbReleaseNotice = MutableStateFlow<String?>(null)
     val directUsbReleaseNotice: StateFlow<String?> = _directUsbReleaseNotice.asStateFlow()
 
+    private val _sleepTimerVolumeGain = MutableStateFlow(1.0f)
+    val sleepTimerVolumeGain: StateFlow<Float> = _sleepTimerVolumeGain.asStateFlow()
+
     fun update(transform: (PlaybackEngineSettings) -> PlaybackEngineSettings) {
         _settings.value = transform(_settings.value)
     }
@@ -135,5 +189,9 @@ class PlaybackSettingsManager @Inject constructor() {
 
     fun postDirectUsbReleaseNotice(message: String?) {
         _directUsbReleaseNotice.value = message
+    }
+
+    fun setSleepTimerVolumeGain(gain: Float) {
+        _sleepTimerVolumeGain.value = gain.coerceIn(0f, 1f)
     }
 }

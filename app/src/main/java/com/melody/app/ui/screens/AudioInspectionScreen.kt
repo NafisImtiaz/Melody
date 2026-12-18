@@ -88,6 +88,7 @@ import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroToggleSwitch
 import com.melody.app.ui.metro.metroScreenBackground
@@ -227,9 +228,7 @@ fun AudioInspectionScreen(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "AUDIO & PLAYBACK",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp,
+                    style = MetroEyebrowStyle,
                     color = colors.onBackgroundMuted
                 )
                 Text(
@@ -334,7 +333,7 @@ fun AudioInspectionScreen(
                 } else {
                     Text(
                         text = buildAnnotatedString {
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("[AVAILABLE] ") }
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("[AVAILABLE] ") }
                             append("sample rates")
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -824,8 +823,7 @@ private fun VerticalSignalFlowRail(
                         Text(
                             text = stage.value,
                             style = MaterialTheme.typography.bodyLarge,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             color = valueColor,
                             maxLines = 1,
                             softWrap = false,
@@ -850,9 +848,7 @@ private fun InspectionSection(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp,
+            style = MetroEyebrowStyle,
             color = colors.accent
         )
         content()
@@ -869,7 +865,7 @@ private fun TaggedLine(tag: String, text: String) {
     val colors = LocalMetroColors.current
     Text(
         text = buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                 append(tag)
                 append(' ')
             }

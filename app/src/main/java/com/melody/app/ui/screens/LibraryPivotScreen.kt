@@ -54,8 +54,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -86,6 +88,7 @@ import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.SafFolderEntity
 import com.melody.app.data.db.TrackEntity
 import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.viewmodel.ScanProgress
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAddToPlaylistDialog
 import com.melody.app.ui.metro.MetroAlbumLiveTile
@@ -137,6 +140,13 @@ fun LibraryPivotScreen(
     trackSort: TrackSortOption = TrackSortOption.TITLE_ASC,
     genreSort: GenreSortOption = GenreSortOption.NAME_ASC,
     playlistSort: PlaylistSortOption = PlaylistSortOption.NAME_ASC,
+    albumSortAsc: Boolean = true,
+    artistSortAsc: Boolean = true,
+    trackSortAsc: Boolean = true,
+    genreSortAsc: Boolean = true,
+    playlistSortAsc: Boolean = true,
+    isSortSheetOpen: Boolean = false,
+    onOpenSortSheet: (Int) -> Unit = {},
     onToggleAlbumsGrid: (Boolean) -> Unit = {},
     onSetAlbumSort: (AlbumSortOption) -> Unit = {},
     onSetArtistSort: (ArtistSortOption) -> Unit = {},
@@ -147,6 +157,7 @@ fun LibraryPivotScreen(
     onOpenSearch: () -> Unit = {},
     onBack: () -> Unit,
     onPlayTracks: (List<TrackEntity>, Int) -> Unit,
+    onTapTrack: (List<TrackEntity>, Int) -> Unit = onPlayTracks,
     onPlayNext: (List<TrackEntity>) -> Unit = {},
     onAddToQueue: (List<TrackEntity>) -> Unit = {},
     onOpenAlbum: (AlbumSummary) -> Unit = {},
@@ -167,7 +178,10 @@ fun LibraryPivotScreen(
     playlistTracksFlow: (Long) -> Flow<List<TrackEntity>> = { flowOf(emptyList()) },
     onAddTracksToPlaylist: (Long, List<Long>) -> Unit = { _, _ -> },
     miniPlayer: (@Composable () -> Unit)? = null,
-    onTabChanged: (Int) -> Unit = {}
+    onTabChanged: (Int) -> Unit = {},
+    scanProgress: ScanProgress = ScanProgress(),
+    ignoreLeadingArticles: Boolean = true,
+    albumGridColumns: Int = 2
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -221,7 +235,6 @@ fun LibraryPivotScreen(
     var jumpZoomOrigin by remember { mutableStateOf(TransformOrigin.Center) }
     var jumpZoomJob by remember { mutableStateOf<Job?>(null) }
     val jumpZoomProgress = remember { Animatable(0f) }
-    var showSortDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var playlistPendingRename by remember { mutableStateOf<PlaylistEntity?>(null) }
     var tracksPendingPlaylist by remember { mutableStateOf<List<TrackEntity>?>(null) }
@@ -237,63 +250,85 @@ fun LibraryPivotScreen(
     val artistListState = rememberLazyListState()
     val trackListState = rememberLazyListState()
 
-    val sortedAlbums = remember(albums, albumSort, searchQuery) {
+    fun sortKey(raw: String): String {
+        val lower = raw.trim().lowercase()
+        if (!ignoreLeadingArticles) return lower
+        return when {
+            lower.startsWith("the ") && lower.length > 4 -> lower.removePrefix("the ").trimStart()
+            lower.startsWith("a ") && lower.length > 2 -> lower.removePrefix("a ").trimStart()
+            else -> lower
+        }
+    }
+
+    val sortedAlbums = remember(albums, albumSort, albumSortAsc, searchQuery, ignoreLeadingArticles) {
         val base = if (searchQuery.isBlank()) albums else albums.filter {
             it.album.contains(searchQuery, ignoreCase = true) ||
                 it.albumArtist.contains(searchQuery, ignoreCase = true)
         }
         when (albumSort) {
-            AlbumSortOption.NAME_ASC -> base.sortedBy { it.album.lowercase() }
-            AlbumSortOption.NAME_DESC -> base.sortedByDescending { it.album.lowercase() }
-            AlbumSortOption.ARTIST -> base.sortedBy { it.albumArtist.lowercase() }
-            AlbumSortOption.YEAR -> base.sortedByDescending { it.year }
-            AlbumSortOption.TRACK_COUNT -> base.sortedByDescending { it.trackCount }
+            AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC ->
+                if (albumSortAsc) base.sortedBy { sortKey(it.album) } else base.sortedByDescending { sortKey(it.album) }
+            AlbumSortOption.ARTIST ->
+                if (albumSortAsc) base.sortedBy { sortKey(it.albumArtist) } else base.sortedByDescending { sortKey(it.albumArtist) }
+            AlbumSortOption.YEAR ->
+                if (albumSortAsc) base.sortedBy { it.year } else base.sortedByDescending { it.year }
+            AlbumSortOption.TRACK_COUNT ->
+                if (albumSortAsc) base.sortedBy { it.trackCount } else base.sortedByDescending { it.trackCount }
         }
     }
 
-    val sortedArtists = remember(artists, artistSort, searchQuery) {
+    val sortedArtists = remember(artists, artistSort, artistSortAsc, searchQuery, ignoreLeadingArticles) {
         val base = if (searchQuery.isBlank()) artists else artists.filter {
             it.artist.contains(searchQuery, ignoreCase = true)
         }
         when (artistSort) {
-            ArtistSortOption.NAME_ASC -> base.sortedBy { it.artist.lowercase() }
-            ArtistSortOption.NAME_DESC -> base.sortedByDescending { it.artist.lowercase() }
-            ArtistSortOption.ALBUM_COUNT -> base.sortedByDescending { it.albumCount }
-            ArtistSortOption.TRACK_COUNT -> base.sortedByDescending { it.trackCount }
+            ArtistSortOption.NAME_ASC, ArtistSortOption.NAME_DESC ->
+                if (artistSortAsc) base.sortedBy { sortKey(it.artist) } else base.sortedByDescending { sortKey(it.artist) }
+            ArtistSortOption.ALBUM_COUNT ->
+                if (artistSortAsc) base.sortedBy { it.albumCount } else base.sortedByDescending { it.albumCount }
+            ArtistSortOption.TRACK_COUNT ->
+                if (artistSortAsc) base.sortedBy { it.trackCount } else base.sortedByDescending { it.trackCount }
         }
     }
 
-    val sortedTracks = remember(tracks, trackSort) {
+    val sortedTracks = remember(tracks, trackSort, trackSortAsc) {
         when (trackSort) {
-            TrackSortOption.TITLE_ASC -> tracks.sortedBy { it.title.lowercase() }
-            TrackSortOption.TITLE_DESC -> tracks.sortedByDescending { it.title.lowercase() }
-            TrackSortOption.ARTIST -> tracks.sortedBy { it.artist.lowercase() }
-            TrackSortOption.ALBUM -> tracks.sortedBy { it.album.lowercase() }
-            TrackSortOption.DATE_ADDED -> tracks.sortedByDescending { it.dateAddedSec }
-            TrackSortOption.DURATION -> tracks.sortedByDescending { it.durationMs }
+            TrackSortOption.TITLE_ASC, TrackSortOption.TITLE_DESC ->
+                if (trackSortAsc) tracks.sortedBy { it.title.lowercase() } else tracks.sortedByDescending { it.title.lowercase() }
+            TrackSortOption.ARTIST ->
+                if (trackSortAsc) tracks.sortedBy { it.artist.lowercase() } else tracks.sortedByDescending { it.artist.lowercase() }
+            TrackSortOption.ALBUM ->
+                if (trackSortAsc) tracks.sortedBy { it.album.lowercase() } else tracks.sortedByDescending { it.album.lowercase() }
+            TrackSortOption.DATE_ADDED ->
+                if (trackSortAsc) tracks.sortedBy { it.dateAddedSec } else tracks.sortedByDescending { it.dateAddedSec }
+            TrackSortOption.DURATION ->
+                if (trackSortAsc) tracks.sortedBy { it.durationMs } else tracks.sortedByDescending { it.durationMs }
         }
     }
 
-    val sortedGenres = remember(genres, genreSort, searchQuery) {
+    val sortedGenres = remember(genres, genreSort, genreSortAsc, searchQuery) {
         val base = if (searchQuery.isBlank()) genres else genres.filter {
             it.genre.contains(searchQuery, ignoreCase = true)
         }
         when (genreSort) {
-            GenreSortOption.NAME_ASC -> base.sortedBy { it.genre.lowercase() }
-            GenreSortOption.NAME_DESC -> base.sortedByDescending { it.genre.lowercase() }
-            GenreSortOption.TRACK_COUNT -> base.sortedByDescending { it.trackCount }
+            GenreSortOption.NAME_ASC, GenreSortOption.NAME_DESC ->
+                if (genreSortAsc) base.sortedBy { it.genre.lowercase() } else base.sortedByDescending { it.genre.lowercase() }
+            GenreSortOption.TRACK_COUNT ->
+                if (genreSortAsc) base.sortedBy { it.trackCount } else base.sortedByDescending { it.trackCount }
         }
     }
 
-    val sortedPlaylists = remember(playlists, playlistSort, searchQuery) {
+    val sortedPlaylists = remember(playlists, playlistSort, playlistSortAsc, searchQuery) {
         val base = if (searchQuery.isBlank()) playlists else playlists.filter {
             it.name.contains(searchQuery, ignoreCase = true)
         }
         when (playlistSort) {
-            PlaylistSortOption.NAME_ASC -> base.sortedBy { it.name.lowercase() }
-            PlaylistSortOption.NAME_DESC -> base.sortedByDescending { it.name.lowercase() }
-            PlaylistSortOption.DATE_CREATED -> base.sortedByDescending { it.createdAtMs }
-            PlaylistSortOption.TRACK_COUNT -> base.sortedByDescending { it.id }
+            PlaylistSortOption.NAME_ASC, PlaylistSortOption.NAME_DESC ->
+                if (playlistSortAsc) base.sortedBy { it.name.lowercase() } else base.sortedByDescending { it.name.lowercase() }
+            PlaylistSortOption.DATE_CREATED ->
+                if (playlistSortAsc) base.sortedBy { it.createdAtMs } else base.sortedByDescending { it.createdAtMs }
+            PlaylistSortOption.TRACK_COUNT ->
+                if (playlistSortAsc) base.sortedBy { it.id } else base.sortedByDescending { it.id }
         }
     }
 
@@ -469,6 +504,23 @@ fun LibraryPivotScreen(
                 modifier = Modifier.padding(top = if (isCompactLandscape) 2.dp else 6.dp)
             )
 
+            var lastPivotPage by remember { mutableIntStateOf(pagerState.currentPage) }
+            val pivotBodyLagDp = remember { Animatable(0f) }
+            LaunchedEffect(pagerState.currentPage, effectiveAnimationsEnabled) {
+                val delta = pagerState.currentPage - lastPivotPage
+                lastPivotPage = pagerState.currentPage
+                if (effectiveAnimationsEnabled && delta != 0) {
+                    val dir = if (delta > 0) 1f else -1f
+                    pivotBodyLagDp.snapTo(dir * 44f)
+                    pivotBodyLagDp.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 260, easing = MetroPivotEaseOut)
+                    )
+                } else {
+                    pivotBodyLagDp.snapTo(0f)
+                }
+            }
+
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
@@ -476,10 +528,21 @@ fun LibraryPivotScreen(
                 flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
                 modifier = Modifier.weight(1f)
             ) { page ->
+                val lagModifier = if (page == pagerState.currentPage && kotlin.math.abs(pivotBodyLagDp.value) > 0.05f) {
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = pivotBodyLagDp.value * density
+                        }
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                Box(modifier = lagModifier) {
                 when (wrapPanoramaPageIndex(page, tabs.size)) {
                     0 -> AlbumsPane(
                         albums = sortedAlbums,
                         isGrid = albumsIsGrid,
+                        gridColumns = albumGridColumns,
                         listState = albumListState,
                         showAlphabetHeaders = albumsAlphabetical,
                         animationsEnabled = effectiveAnimationsEnabled,
@@ -567,7 +630,7 @@ fun LibraryPivotScreen(
                                 }
                             )
                         },
-                        onPlay = { idx -> onPlayTracks(sortedTracks, idx) },
+                        onPlay = { idx -> onTapTrack(sortedTracks, idx) },
                         onPickSafFolder = onPickSafFolder,
                         onRescan = onRescanLibrary
                     )
@@ -665,12 +728,15 @@ fun LibraryPivotScreen(
                         onRescan = onRescanLibrary
                     )
                 }
+                }
             }
 
             val appBarActions = remember(
                 currentLogicalTab,
                 albumsIsGrid,
                 sortedTracks,
+                isSortSheetOpen,
+                onOpenSortSheet,
                 onOpenSearch,
                 onPickSafFolder,
                 onRescanLibrary
@@ -683,7 +749,8 @@ fun LibraryPivotScreen(
                 val sortAction = MetroAppBarAction(
                     icon = Icons.AutoMirrored.Filled.Sort,
                     label = "sort",
-                    onClick = { showSortDialog = true }
+                    active = isSortSheetOpen,
+                    onClick = { onOpenSortSheet(currentLogicalTab) }
                 )
                 val shuffleAction = MetroAppBarAction(
                     icon = Icons.Default.Shuffle,
@@ -789,23 +856,6 @@ fun LibraryPivotScreen(
                 isClosing = isJumpListClosing,
                 pivotOrigin = jumpZoomOrigin,
                 onSelectLetterWithOrigin = ::selectJumpLetter
-            )
-        }
-
-        if (showSortDialog && currentLogicalTab in 0..4) {
-            MetroSortDialog(
-                page = currentLogicalTab,
-                albumSort = albumSort,
-                artistSort = artistSort,
-                trackSort = trackSort,
-                genreSort = genreSort,
-                playlistSort = playlistSort,
-                onSelectAlbumSort = { onSetAlbumSort(it); showSortDialog = false },
-                onSelectArtistSort = { onSetArtistSort(it); showSortDialog = false },
-                onSelectTrackSort = { onSetTrackSort(it); showSortDialog = false },
-                onSelectGenreSort = { onSetGenreSort(it); showSortDialog = false },
-                onSelectPlaylistSort = { onSetPlaylistSort(it); showSortDialog = false },
-                onDismiss = { showSortDialog = false }
             )
         }
 
@@ -915,6 +965,7 @@ private fun EmptyLibraryFolderPrompt(
 private fun AlbumsPane(
     albums: List<AlbumSummary>,
     isGrid: Boolean,
+    gridColumns: Int = 2,
     listState: androidx.compose.foundation.lazy.LazyListState,
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
@@ -939,7 +990,7 @@ private fun AlbumsPane(
     val context = LocalContext.current
     if (isGrid) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(if (isCompactLandscape) 4 else 2),
+            columns = GridCells.Fixed(if (isCompactLandscape) 4 else gridColumns.coerceIn(2, 3)),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 8.dp,
@@ -1756,118 +1807,7 @@ private fun FoldersPane(
     }
 }
 
-@Composable
-private fun MetroSortDialog(
-    page: Int,
-    albumSort: AlbumSortOption,
-    artistSort: ArtistSortOption,
-    trackSort: TrackSortOption,
-    genreSort: GenreSortOption,
-    playlistSort: PlaylistSortOption,
-    onSelectAlbumSort: (AlbumSortOption) -> Unit,
-    onSelectArtistSort: (ArtistSortOption) -> Unit,
-    onSelectTrackSort: (TrackSortOption) -> Unit,
-    onSelectGenreSort: (GenreSortOption) -> Unit,
-    onSelectPlaylistSort: (PlaylistSortOption) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = LocalMetroColors.current
-    val title = when (page) {
-        0 -> "sort albums"
-        1 -> "sort artists"
-        2 -> "sort tracks"
-        3 -> "sort genres"
-        else -> "sort playlists"
-    }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .border(2.dp, colors.accent)
-                .background(colors.background)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = colors.onBackground
-            )
-
-            when (page) {
-                0 -> AlbumSortOption.entries.forEach { opt ->
-                    MetroSortOptionRow(
-                        label = opt.label,
-                        selected = opt == albumSort,
-                        onClick = { onSelectAlbumSort(opt) }
-                    )
-                }
-                1 -> ArtistSortOption.entries.forEach { opt ->
-                    MetroSortOptionRow(
-                        label = opt.label,
-                        selected = opt == artistSort,
-                        onClick = { onSelectArtistSort(opt) }
-                    )
-                }
-                2 -> TrackSortOption.entries.forEach { opt ->
-                    MetroSortOptionRow(
-                        label = opt.label,
-                        selected = opt == trackSort,
-                        onClick = { onSelectTrackSort(opt) }
-                    )
-                }
-                3 -> GenreSortOption.entries.forEach { opt ->
-                    MetroSortOptionRow(
-                        label = opt.label,
-                        selected = opt == genreSort,
-                        onClick = { onSelectGenreSort(opt) }
-                    )
-                }
-                4 -> PlaylistSortOption.entries.forEach { opt ->
-                    MetroSortOptionRow(
-                        label = opt.label,
-                        selected = opt == playlistSort,
-                        onClick = { onSelectPlaylistSort(opt) }
-                    )
-                }
-            }
-
-            MetroButton(
-                text = "close",
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
-}
-
-@Composable
-private fun MetroSortOptionRow(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = LocalMetroColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(if (selected) colors.accent else colors.surfaceElevated)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = if (selected) colors.onAccent else colors.onBackground
-        )
-    }
-}
 
 private fun formatTrackDurationMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)

@@ -146,11 +146,7 @@ fun MetroAccentsPickerOverlay(
         Column(modifier = Modifier.fillMaxSize()) {
             Text(
                 text = "ACCENTS",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp
-                ),
+                style = MetroEyebrowStyle,
                 color = colors.onBackground,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
             )
@@ -408,11 +404,7 @@ fun MetroCustomColorPickerOverlay(
     ) {
         Text(
             text = "COLOR",
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.2.sp
-            ),
+            style = MetroEyebrowStyle,
             color = colors.onBackground,
             modifier = Modifier.padding(top = 14.dp, bottom = 18.dp)
         )
@@ -426,7 +418,7 @@ fun MetroCustomColorPickerOverlay(
             Spacer(Modifier.width(16.dp))
             Text(
                 text = selectedColor.toHexString(),
-                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
+                style = MaterialTheme.typography.titleLarge,
                 color = colors.onBackground
             )
         }

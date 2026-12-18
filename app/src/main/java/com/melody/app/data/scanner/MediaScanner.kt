@@ -1,13 +1,16 @@
 package com.melody.app.data.scanner
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.kyant.taglib.TagLib
 import com.melody.app.data.db.TrackEntity
@@ -43,11 +46,31 @@ class MediaScanner @Inject constructor(
         "artwork.jpg", "artwork.jpeg", "artwork.png", "artwork.webp"
     )
 
+    fun hasStoragePermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun mediaFileExists(dataPath: String, contentUri: Uri): Boolean {
+        if (dataPath.isNotBlank()) {
+            val file = File(dataPath)
+            if (file.exists() && file.isFile) return true
+        }
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { true } ?: false
+        }.getOrDefault(false)
+    }
+
     suspend fun scanAll(
         safTreeUris: List<String>,
         excludedFolders: List<String> = emptyList(),
         albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
-        onBatch: (suspend (List<TrackEntity>) -> Unit)? = null
+        onBatch: (suspend (List<TrackEntity>) -> Unit)? = null,
+        onProgress: ((scanned: Int, total: Int) -> Unit)? = null
     ): List<TrackEntity> = withContext(Dispatchers.IO) {
         val normalizedExcludes = excludedFolders.map { it.trimEnd('/').lowercase() }.filter { it.isNotBlank() }
         fun isExcluded(folderPath: String): Boolean {
@@ -74,15 +97,46 @@ class MediaScanner @Inject constructor(
             }
         }
 
-        scanMediaStore(albumArtPriority) { track, fileName ->
-            acceptTrack(track, fileName)
+        val mediaRows = if (hasStoragePermission()) {
+            snapshotMediaStoreRows()
+        } else if (safTreeUris.isEmpty()) {
+            throw SecurityException("Audio storage permission not granted")
+        } else {
+            emptyList()
         }
+        val genreById = if (mediaRows.isNotEmpty()) queryGenreMap() else emptyMap()
+        val safCandidates = ArrayList<SafCandidate>()
         safTreeUris.forEach { treeUri ->
             runCatching { Uri.parse(treeUri) }.getOrNull()?.let { parsed ->
-                scanSafTree(parsed, albumArtPriority) { track, fileName ->
-                    acceptTrack(track, fileName)
-                }
+                collectSafCandidates(parsed, safCandidates)
             }
+        }
+
+        val totalCount = mediaRows.size + safCandidates.size
+        var scannedCount = 0
+        if (totalCount > 0) {
+            onProgress?.invoke(0, totalCount)
+        }
+        fun reportProgress() {
+            scannedCount++
+            if (scannedCount == 1 || scannedCount % 10 == 0 || scannedCount == totalCount) {
+                onProgress?.invoke(scannedCount, totalCount)
+            }
+        }
+
+        for (row in mediaRows) {
+            val scanned = processMediaRow(row, genreById, albumArtPriority)
+            if (scanned != null) {
+                acceptTrack(scanned.first, scanned.second)
+            }
+            reportProgress()
+        }
+        for (candidate in safCandidates) {
+            val scanned = processSafCandidate(candidate, albumArtPriority)
+            if (scanned != null) {
+                acceptTrack(scanned.first, scanned.second)
+            }
+            reportProgress()
         }
         if (onBatch != null && pendingBatch.isNotEmpty()) {
             onBatch(pendingBatch.toList())
@@ -206,11 +260,35 @@ class MediaScanner @Inject constructor(
         return match?.let { Uri.fromFile(it).toString() }
     }
 
-    private suspend fun scanMediaStore(
-        albumArtPriority: AlbumArtPriority,
-        onTrack: suspend (TrackEntity, String?) -> Unit
-    ) {
-        val genreById = queryGenreMap()
+    private data class RawMediaRow(
+        val id: Long,
+        val title: String?,
+        val artist: String?,
+        val albumArtist: String?,
+        val album: String?,
+        val genre: String?,
+        val albumId: Long,
+        val rawTrack: Int,
+        val year: Int,
+        val durationMs: Long,
+        val path: String,
+        val displayName: String,
+        val fileName: String,
+        val extLower: String,
+        val dateAddedSec: Long,
+        val isMusic: Boolean
+    )
+
+    private data class SafCandidate(
+        val file: DocumentFile,
+        val name: String,
+        val extLower: String,
+        val folderPath: String,
+        val albumFallback: String,
+        val folderArtUri: String?
+    )
+
+    private fun snapshotMediaStoreRows(): List<RawMediaRow> {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
@@ -233,13 +311,13 @@ class MediaScanner @Inject constructor(
         val projection = projectionList.toTypedArray()
         val selection = "${MediaStore.Audio.Media.IS_ALARM} == 0 AND ${MediaStore.Audio.Media.IS_NOTIFICATION} == 0 AND ${MediaStore.Audio.Media.IS_RINGTONE} == 0"
 
-        val cursor = runCatching {
-            context.contentResolver.query(collection, projection, selection, null, null)
-        }.getOrNull() ?: return
+        val cursor = context.contentResolver.query(collection, projection, selection, null, null)
+            ?: throw IllegalStateException("MediaStore audio query returned null")
 
+        val rows = ArrayList<RawMediaRow>()
         cursor.use { c ->
             val idCol = c.getColumnIndex(MediaStore.Audio.Media._ID)
-            if (idCol < 0) return
+            if (idCol < 0) return emptyList()
             val titleCol = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
             val artistCol = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
             val albumCol = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
@@ -259,140 +337,159 @@ class MediaScanner @Inject constructor(
             } else -1
 
             while (c.moveToNext()) {
-                val scanned = runCatching {
+                runCatching {
                     val id = c.getLong(idCol)
                     val path = if (dataCol >= 0) c.getString(dataCol) ?: "" else ""
                     val displayName = if (displayNameCol >= 0) c.getString(displayNameCol) ?: "" else ""
                     val fileName = path.substringAfterLast('/').ifBlank { displayName }
                     val extLower = fileName.substringAfterLast('.', "").lowercase()
-                    if (extLower !in audioExtensions) return@runCatching null
+                    if (extLower !in audioExtensions) return@runCatching
 
                     val isMusic = if (isMusicCol >= 0) c.getInt(isMusicCol) != 0 else true
                     val isDsd = extLower == "dsf" || extLower == "dff"
                     val cursorDurMs = if (durCol >= 0) c.getLong(durCol) else 0L
-                    if (!isMusic && !isDsd && cursorDurMs in 1L..999L) return@runCatching null
+                    if (!isMusic && !isDsd && cursorDurMs in 1L..999L) return@runCatching
 
-                    val directGenre = if (genreCol >= 0) c.getString(genreCol)?.trim().orEmpty() else ""
-                    val resolvedGenre = directGenre.ifBlank { genreById[id].orEmpty() }.ifBlank { "Unknown Genre" }
-                    val uri = ContentUris.withAppendedId(collection, id)
-                    val ext = extLower.uppercase().ifBlank { "AUDIO" }
-                    val rawTrack = if (trackCol >= 0) c.getInt(trackCol) else 0
-                    val disc = if (rawTrack >= 1000) rawTrack / 1000 else 1
-                    val trackNum = if (rawTrack >= 1000) rawTrack % 1000 else rawTrack
-                    val albumId = if (albumIdCol >= 0) c.getLong(albumIdCol) else 0L
-                    val mediaStoreArtUri = ContentUris.withAppendedId(
-                        Uri.parse("content://media/external/audio/albumart"),
-                        albumId
-                    ).toString()
-                    val folderPath = File(path).parent ?: "/"
-                    val folderArtUri = if (path.isNotBlank()) findFolderArtUri(folderPath) else null
-                    val artUri = TrackArtworkFetcher.buildUri(
-                        trackUri = uri,
-                        folderArtUri = folderArtUri,
-                        mediaStoreArtUri = mediaStoreArtUri,
-                        priority = albumArtPriority
-                    )
-
-                    val lrcCandidate = if (path.isNotBlank()) {
-                        val lrcFile = File(path.substringBeforeLast('.') + ".lrc")
-                        if (lrcFile.exists()) lrcFile.absolutePath else null
-                    } else null
-
-                    val tagMeta = readTagLibMetadata(uri)
-                    val dsfMeta = when (ext) {
-                        "DSF" -> probeDsfMetadata(uri)
-                        "DFF" -> probeDffMetadata(uri)
-                        else -> null
-                    }
-                    val audioProps = if (dsfMeta != null) {
-                        ProbedAudio(
-                            sampleRateHz = dsfMeta.sampleRateHz,
-                            bitDepth = 1,
-                            bitrateKbps = dsfMeta.bitrateKbps,
-                            durationMs = dsfMeta.durationMs
+                    rows.add(
+                        RawMediaRow(
+                            id = id,
+                            title = if (titleCol >= 0) c.getString(titleCol)?.takeIf { it.isNotBlank() } else null,
+                            artist = if (artistCol >= 0) c.getString(artistCol)?.takeIf { it.isNotBlank() } else null,
+                            albumArtist = if (albumArtistCol >= 0) {
+                                c.getString(albumArtistCol)?.takeIf { it.isNotBlank() }
+                            } else null,
+                            album = if (albumCol >= 0) c.getString(albumCol)?.takeIf { it.isNotBlank() } else null,
+                            genre = if (genreCol >= 0) c.getString(genreCol)?.trim()?.takeIf { it.isNotBlank() } else null,
+                            albumId = if (albumIdCol >= 0) c.getLong(albumIdCol) else 0L,
+                            rawTrack = if (trackCol >= 0) c.getInt(trackCol) else 0,
+                            year = if (yearCol >= 0) c.getInt(yearCol) else 0,
+                            durationMs = cursorDurMs,
+                            path = path,
+                            displayName = displayName,
+                            fileName = fileName,
+                            extLower = extLower,
+                            dateAddedSec = if (addedCol >= 0) c.getLong(addedCol) else 0L,
+                            isMusic = isMusic
                         )
-                    } else {
-                        probeAudioFormat(uri)
-                    }
-
-                    val resolvedDurationMs = cursorDurMs.takeIf { it > 0L } ?: audioProps.durationMs
-                    if (!isMusic && !isDsd && resolvedDurationMs < 1000L) return@runCatching null
-
-                    val cursorTitle = if (titleCol >= 0) c.getString(titleCol)?.takeIf { it.isNotBlank() } else null
-                    val cursorArtist = if (artistCol >= 0) c.getString(artistCol)?.takeIf { it.isNotBlank() } else null
-                    val cursorAlbum = if (albumCol >= 0) c.getString(albumCol)?.takeIf { it.isNotBlank() } else null
-                    val cursorYear = if (yearCol >= 0) c.getInt(yearCol) else 0
-                    val cursorAdded = if (addedCol >= 0) c.getLong(addedCol) else 0L
-                    val cursorAlbumArtist = if (albumArtistCol >= 0) {
-                        c.getString(albumArtistCol)?.takeIf { it.isNotBlank() }
-                    } else null
-                    val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
-                        ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
-                        ?: cursorArtist
-                        ?: "Unknown Artist"
-
-                    Pair(
-                        TrackEntity(
-                            uri = uri.toString(),
-                            title = tagMeta?.title?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
-                                ?: cursorTitle
-                                ?: fileName.substringBeforeLast('.').ifBlank { "Unknown Title" },
-                            artist = resolvedArtist,
-                            albumArtist = tagMeta?.albumArtist?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
-                                ?: cursorAlbumArtist
-                                ?: resolvedArtist,
-                            album = tagMeta?.album?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.album?.takeIf { it.isNotBlank() }
-                                ?: cursorAlbum
-                                ?: "Unknown Album",
-                            genre = tagMeta?.genre?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.genre?.takeIf { it.isNotBlank() }
-                                ?: resolvedGenre,
-                            year = tagMeta?.year?.takeIf { it > 0 }
-                                ?: dsfMeta?.year?.takeIf { it > 0 }
-                                ?: cursorYear,
-                            trackNumber = tagMeta?.trackNumber?.takeIf { it > 0 }
-                                ?: dsfMeta?.trackNumber?.takeIf { it > 0 }
-                                ?: trackNum,
-                            discNumber = tagMeta?.discNumber?.takeIf { it > 0 }
-                                ?: dsfMeta?.discNumber?.takeIf { it > 0 }
-                                ?: disc,
-                            durationMs = resolvedDurationMs,
-                            sampleRateHz = audioProps.sampleRateHz,
-                            bitDepth = audioProps.bitDepth,
-                            bitrateKbps = audioProps.bitrateKbps,
-                            format = dsfMeta?.formatLabel ?: ext,
-                            folderPath = folderPath,
-                            albumArtUri = artUri,
-                            lrcPath = lrcCandidate,
-                            dateAddedSec = cursorAdded
-                        ),
-                        fileName
                     )
-                }.getOrNull()
-                if (scanned != null) {
-                    onTrack(scanned.first, scanned.second)
                 }
             }
         }
+        return rows
     }
 
-    private suspend fun scanSafTree(
+    private fun processMediaRow(
+        row: RawMediaRow,
+        genreById: Map<Long, String>,
+        albumArtPriority: AlbumArtPriority
+    ): Pair<TrackEntity, String?>? = runCatching {
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val isDsd = row.extLower == "dsf" || row.extLower == "dff"
+        val resolvedGenre = row.genre.orEmpty().ifBlank { genreById[row.id].orEmpty() }.ifBlank { "Unknown Genre" }
+        val uri = ContentUris.withAppendedId(collection, row.id)
+        if (!mediaFileExists(row.path, uri)) return@runCatching null
+        val ext = row.extLower.uppercase().ifBlank { "AUDIO" }
+        val disc = if (row.rawTrack >= 1000) row.rawTrack / 1000 else 1
+        val trackNum = if (row.rawTrack >= 1000) row.rawTrack % 1000 else row.rawTrack
+        val mediaStoreArtUri = ContentUris.withAppendedId(
+            Uri.parse("content://media/external/audio/albumart"),
+            row.albumId
+        ).toString()
+        val folderPath = File(row.path).parent ?: "/"
+        val folderArtUri = if (row.path.isNotBlank()) findFolderArtUri(folderPath) else null
+        val artUri = TrackArtworkFetcher.buildUri(
+            trackUri = uri,
+            folderArtUri = folderArtUri,
+            mediaStoreArtUri = mediaStoreArtUri,
+            priority = albumArtPriority
+        )
+
+        val lrcCandidate = if (row.path.isNotBlank()) {
+            val lrcFile = File(row.path.substringBeforeLast('.') + ".lrc")
+            if (lrcFile.exists()) lrcFile.absolutePath else null
+        } else null
+
+        val tagMeta = readTagLibMetadata(uri)
+        val dsfMeta = when (ext) {
+            "DSF" -> probeDsfMetadata(uri)
+            "DFF" -> probeDffMetadata(uri)
+            else -> null
+        }
+        val audioProps = if (dsfMeta != null) {
+            ProbedAudio(
+                sampleRateHz = dsfMeta.sampleRateHz,
+                bitDepth = 1,
+                bitrateKbps = dsfMeta.bitrateKbps,
+                durationMs = dsfMeta.durationMs
+            )
+        } else {
+            probeAudioFormat(uri)
+        }
+
+        val resolvedDurationMs = row.durationMs.takeIf { it > 0L } ?: audioProps.durationMs
+        if (!row.isMusic && !isDsd && resolvedDurationMs < 1000L) return@runCatching null
+
+        val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
+            ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
+            ?: row.artist
+            ?: "Unknown Artist"
+
+        Pair(
+            TrackEntity(
+                uri = uri.toString(),
+                title = tagMeta?.title?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
+                    ?: row.title
+                    ?: row.fileName.substringBeforeLast('.').ifBlank { "Unknown Title" },
+                artist = resolvedArtist,
+                albumArtist = tagMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                    ?: row.albumArtist
+                    ?: resolvedArtist,
+                album = tagMeta?.album?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.album?.takeIf { it.isNotBlank() }
+                    ?: row.album
+                    ?: "Unknown Album",
+                genre = tagMeta?.genre?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.genre?.takeIf { it.isNotBlank() }
+                    ?: resolvedGenre,
+                year = tagMeta?.year?.takeIf { it > 0 }
+                    ?: dsfMeta?.year?.takeIf { it > 0 }
+                    ?: row.year,
+                trackNumber = tagMeta?.trackNumber?.takeIf { it > 0 }
+                    ?: dsfMeta?.trackNumber?.takeIf { it > 0 }
+                    ?: trackNum,
+                discNumber = tagMeta?.discNumber?.takeIf { it > 0 }
+                    ?: dsfMeta?.discNumber?.takeIf { it > 0 }
+                    ?: disc,
+                durationMs = resolvedDurationMs,
+                sampleRateHz = audioProps.sampleRateHz,
+                bitDepth = audioProps.bitDepth,
+                bitrateKbps = audioProps.bitrateKbps,
+                format = dsfMeta?.formatLabel ?: ext,
+                folderPath = folderPath,
+                albumArtUri = artUri,
+                lrcPath = lrcCandidate,
+                dateAddedSec = row.dateAddedSec
+            ),
+            row.fileName
+        )
+    }.getOrNull()
+
+    private fun collectSafCandidates(
         treeUri: Uri,
-        albumArtPriority: AlbumArtPriority,
-        onTrack: suspend (TrackEntity, String?) -> Unit
+        out: MutableList<SafCandidate>
     ) {
-        val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull() ?: return
-        walkDocumentTree(root, root.name ?: "Folder", albumArtPriority, onTrack)
+        val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+            ?.takeIf { runCatching { it.exists() }.getOrDefault(false) }
+            ?: return
+        walkDocumentTreeCollect(root, root.name ?: "Folder", out)
     }
 
-    private suspend fun walkDocumentTree(
+    private fun walkDocumentTreeCollect(
         dir: DocumentFile,
         folderPath: String,
-        albumArtPriority: AlbumArtPriority,
-        onTrack: suspend (TrackEntity, String?) -> Unit
+        out: MutableList<SafCandidate>
     ) {
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return
         val folderArt = runCatching {
@@ -401,83 +498,102 @@ class MediaScanner @Inject constructor(
                 n in folderArtNames
             }?.uri?.toString()
         }.getOrNull()
+        val albumFallback = dir.name ?: "Folder"
 
         for (file in children) {
+            if (!runCatching { file.exists() }.getOrDefault(false)) continue
             val isDir = runCatching { file.isDirectory }.getOrDefault(false)
             if (isDir) {
-                walkDocumentTree(file, "$folderPath/${file.name ?: "sub"}", albumArtPriority, onTrack)
+                walkDocumentTreeCollect(file, "$folderPath/${file.name ?: "sub"}", out)
             } else {
-                val scanned = runCatching {
-                    val name = file.name ?: return@runCatching null
+                runCatching {
+                    val name = file.name ?: return@runCatching
                     val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext !in audioExtensions) return@runCatching null
-                    val tagMeta = readTagLibMetadata(file.uri)
-                    val dsfMeta = when (ext) {
-                        "dsf" -> probeDsfMetadata(file.uri)
-                        "dff" -> probeDffMetadata(file.uri)
-                        else -> null
-                    }
-                    val props = if (dsfMeta != null) {
-                        ProbedAudio(
-                            sampleRateHz = dsfMeta.sampleRateHz,
-                            bitDepth = 1,
-                            bitrateKbps = dsfMeta.bitrateKbps,
-                            durationMs = dsfMeta.durationMs
-                        )
-                    } else {
-                        probeAudioFormat(file.uri)
-                    }
-                    val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
-                        ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
-                        ?: "Unknown Artist"
-                    val artUri = TrackArtworkFetcher.buildUri(
-                        trackUri = file.uri,
-                        folderArtUri = folderArt,
-                        mediaStoreArtUri = null,
-                        priority = albumArtPriority
-                    )
-                    Pair(
-                        TrackEntity(
-                            uri = file.uri.toString(),
-                            title = tagMeta?.title?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
-                                ?: name.substringBeforeLast('.'),
-                            artist = resolvedArtist,
-                            albumArtist = tagMeta?.albumArtist?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
-                                ?: resolvedArtist,
-                            album = tagMeta?.album?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.album?.takeIf { it.isNotBlank() }
-                                ?: dir.name ?: "Folder",
-                            genre = tagMeta?.genre?.takeIf { it.isNotBlank() }
-                                ?: dsfMeta?.genre?.takeIf { it.isNotBlank() }
-                                ?: extractGenreRetriever(file.uri).ifBlank { "Unknown Genre" },
-                            year = tagMeta?.year?.takeIf { it > 0 }
-                                ?: dsfMeta?.year?.takeIf { it > 0 }
-                                ?: 0,
-                            trackNumber = tagMeta?.trackNumber?.takeIf { it > 0 }
-                                ?: dsfMeta?.trackNumber?.takeIf { it > 0 }
-                                ?: 0,
-                            discNumber = tagMeta?.discNumber?.takeIf { it > 0 }
-                                ?: dsfMeta?.discNumber?.takeIf { it > 0 }
-                                ?: 1,
-                            durationMs = props.durationMs,
-                            sampleRateHz = props.sampleRateHz,
-                            bitDepth = props.bitDepth,
-                            bitrateKbps = props.bitrateKbps,
-                            format = dsfMeta?.formatLabel ?: ext.uppercase(),
+                    if (ext !in audioExtensions) return@runCatching
+                    out.add(
+                        SafCandidate(
+                            file = file,
+                            name = name,
+                            extLower = ext,
                             folderPath = folderPath,
-                            albumArtUri = artUri
-                        ),
-                        name
+                            albumFallback = albumFallback,
+                            folderArtUri = folderArt
+                        )
                     )
-                }.getOrNull()
-                if (scanned != null) {
-                    onTrack(scanned.first, scanned.second)
                 }
             }
         }
     }
+
+    private fun processSafCandidate(
+        candidate: SafCandidate,
+        albumArtPriority: AlbumArtPriority
+    ): Pair<TrackEntity, String?>? = runCatching {
+        val file = candidate.file
+        if (!runCatching { file.exists() }.getOrDefault(false)) return@runCatching null
+        val name = candidate.name
+        val ext = candidate.extLower
+        val tagMeta = readTagLibMetadata(file.uri)
+        val dsfMeta = when (ext) {
+            "dsf" -> probeDsfMetadata(file.uri)
+            "dff" -> probeDffMetadata(file.uri)
+            else -> null
+        }
+        val props = if (dsfMeta != null) {
+            ProbedAudio(
+                sampleRateHz = dsfMeta.sampleRateHz,
+                bitDepth = 1,
+                bitrateKbps = dsfMeta.bitrateKbps,
+                durationMs = dsfMeta.durationMs
+            )
+        } else {
+            probeAudioFormat(file.uri)
+        }
+        val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
+            ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
+            ?: "Unknown Artist"
+        val artUri = TrackArtworkFetcher.buildUri(
+            trackUri = file.uri,
+            folderArtUri = candidate.folderArtUri,
+            mediaStoreArtUri = null,
+            priority = albumArtPriority
+        )
+        Pair(
+            TrackEntity(
+                uri = file.uri.toString(),
+                title = tagMeta?.title?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
+                    ?: name.substringBeforeLast('.'),
+                artist = resolvedArtist,
+                albumArtist = tagMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.albumArtist?.takeIf { it.isNotBlank() }
+                    ?: resolvedArtist,
+                album = tagMeta?.album?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.album?.takeIf { it.isNotBlank() }
+                    ?: candidate.albumFallback,
+                genre = tagMeta?.genre?.takeIf { it.isNotBlank() }
+                    ?: dsfMeta?.genre?.takeIf { it.isNotBlank() }
+                    ?: extractGenreRetriever(file.uri).ifBlank { "Unknown Genre" },
+                year = tagMeta?.year?.takeIf { it > 0 }
+                    ?: dsfMeta?.year?.takeIf { it > 0 }
+                    ?: 0,
+                trackNumber = tagMeta?.trackNumber?.takeIf { it > 0 }
+                    ?: dsfMeta?.trackNumber?.takeIf { it > 0 }
+                    ?: 0,
+                discNumber = tagMeta?.discNumber?.takeIf { it > 0 }
+                    ?: dsfMeta?.discNumber?.takeIf { it > 0 }
+                    ?: 1,
+                durationMs = props.durationMs,
+                sampleRateHz = props.sampleRateHz,
+                bitDepth = props.bitDepth,
+                bitrateKbps = props.bitrateKbps,
+                format = dsfMeta?.formatLabel ?: ext.uppercase(),
+                folderPath = candidate.folderPath,
+                albumArtUri = artUri
+            ),
+            name
+        )
+    }.getOrNull()
 
     private fun extractGenreRetriever(uri: Uri): String {
         val mmr = MediaMetadataRetriever()

@@ -62,9 +62,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,11 +83,13 @@ import com.melody.app.audio.ReplayGainMode
 import com.melody.app.data.db.EqPresetEntity
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.LocalMetroHapticsEnabled
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
 import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroPivotEaseOut
 import com.melody.app.ui.metro.MetroPivotHeader
 import com.melody.app.ui.metro.MetroSlider
@@ -431,8 +435,7 @@ fun EqualizerDspScreen(
                         ) {
                             Text(
                                 text = "10-BAND GRAPHIC FADERS",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = MetroEyebrowStyle,
                                 color = colors.accent
                             )
                             Text(
@@ -468,9 +471,8 @@ fun EqualizerDspScreen(
                     // 6. Dropdown: presets (5 built-in presets)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "presets",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
+                            text = "PRESETS",
+                            style = MetroEyebrowStyle,
                             color = colors.onBackgroundMuted
                         )
                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -537,9 +539,8 @@ fun EqualizerDspScreen(
                     // 7. Dropdown: load saved preset
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "load saved preset",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
+                            text = "LOAD SAVED PRESET",
+                            style = MetroEyebrowStyle,
                             color = colors.onBackgroundMuted
                         )
                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -663,9 +664,7 @@ fun EqualizerDspScreen(
                     ) {
                         Text(
                             text = "COMING SOON",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp,
+                            style = MetroEyebrowStyle,
                             color = colors.accent
                         )
                     }
@@ -693,17 +692,14 @@ fun EqualizerDspScreen(
                 ) {
                     Text(
                         text = "GAIN & DYNAMICS",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.5.sp,
+                        style = MetroEyebrowStyle,
                         color = colors.accent
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "replaygain",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
+                            text = "REPLAYGAIN",
+                            style = MetroEyebrowStyle,
                             color = colors.onBackgroundMuted
                         )
                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -810,9 +806,7 @@ fun EqualizerDspScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "STEREO & IMAGING",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.5.sp,
+                        style = MetroEyebrowStyle,
                         color = colors.accent
                     )
 
@@ -972,9 +966,7 @@ fun EqualizerDspScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "MANAGE CUSTOM EQ",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp,
+                                style = MetroEyebrowStyle,
                                 color = colors.onBackgroundMuted
                             )
                             Text(
@@ -1255,10 +1247,15 @@ private fun VerticalEqFaderColumn(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMetroColors.current
+    val hapticsEnabled = LocalMetroHapticsEnabled.current
+    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val currentOnGainChange by rememberUpdatedState(onGainChange)
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     var trackHeightPx by remember { mutableIntStateOf(1) }
+    val lastGainRef = remember { floatArrayOf(band.gainDb) }
+    lastGainRef[0] = band.gainDb
 
     val clampedGain = band.gainDb.coerceIn(-12f, 12f)
     // fraction 0f = top (+12 dB), 0.5f = center (0 dB), 1f = bottom (-12 dB)
@@ -1292,12 +1289,21 @@ private fun VerticalEqFaderColumn(
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectTapGestures(
-                        onDoubleTap = { currentOnGainChange(0f) },
+                        onDoubleTap = {
+                            if (currentHapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            currentOnGainChange(0f)
+                        },
                         onTap = { offset ->
                             val h = size.height.toFloat().coerceAtLeast(1f)
                             val frac = (offset.y / h).coerceIn(0f, 1f)
                             val gain = ((12f - frac * 24f) * 2f).roundToInt() / 2f
-                            currentOnGainChange(gain.coerceIn(-12f, 12f))
+                            val clamped = gain.coerceIn(-12f, 12f)
+                            if (currentHapticsEnabled && clamped == 0f && lastGainRef[0] != 0f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            currentOnGainChange(clamped)
                         }
                     )
                 }
@@ -1310,7 +1316,13 @@ private fun VerticalEqFaderColumn(
                         val h = size.height.toFloat().coerceAtLeast(1f)
                         val frac = (change.position.y / h).coerceIn(0f, 1f)
                         val gain = ((12f - frac * 24f) * 2f).roundToInt() / 2f
-                        currentOnGainChange(gain.coerceIn(-12f, 12f))
+                        val clamped = gain.coerceIn(-12f, 12f)
+                        val prev = lastGainRef[0]
+                        if (currentHapticsEnabled && ((clamped == 0f && prev != 0f) || (prev < 0f && clamped > 0f) || (prev > 0f && clamped < 0f))) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        lastGainRef[0] = clamped
+                        currentOnGainChange(clamped)
                     }
                 }
         ) {
@@ -1504,9 +1516,9 @@ private fun EqResponseGraph(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxHeight()
             ) {
-                Text("+12", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
-                Text("0 dB", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
-                Text("-12", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = labelColor)
+                Text("+12", style = MaterialTheme.typography.labelSmall, color = labelColor)
+                Text("0 dB", style = MaterialTheme.typography.labelSmall, color = labelColor)
+                Text("-12", style = MaterialTheme.typography.labelSmall, color = labelColor)
             }
         }
     }

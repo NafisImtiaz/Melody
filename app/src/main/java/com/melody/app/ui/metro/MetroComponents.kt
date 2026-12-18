@@ -156,6 +156,7 @@ fun MetroPanoramaScaffold(
     circular: Boolean = false,
     landscapeTabs: List<String> = emptyList(),
     onSelectLandscapeTab: ((Int) -> Unit)? = null,
+    titleTrailingContent: (@Composable () -> Unit)? = null,
     bottomOverlay: @Composable () -> Unit = {},
     pageContent: @Composable (page: Int) -> Unit
 ) {
@@ -271,7 +272,7 @@ fun MetroPanoramaScaffold(
 
             if (!watermarkText.isNullOrBlank()) {
                 Text(
-                    text = watermarkText.uppercase(),
+                    text = watermarkText.lowercase(),
                     style = MaterialTheme.typography.displayLarge,
                     color = colors.onBackground,
                     maxLines = 1,
@@ -326,6 +327,7 @@ fun MetroPanoramaScaffold(
                         tabs = landscapeTabs,
                         activeTabIndex = activeTabIndex,
                         onSelectTab = { idx -> onSelectLandscapeTab?.invoke(idx) },
+                        titleTrailingContent = titleTrailingContent,
                         modifier = headerModifier
                     )
                 } else {
@@ -337,31 +339,25 @@ fun MetroPanoramaScaffold(
                         letterSpacing = (-1.2).sp
                     )
                 } else {
-                    MaterialTheme.typography.displayLarge.copy(
-                        fontSize = 78.sp,
-                        lineHeight = 82.sp,
-                        fontWeight = FontWeight.Light,
-                        letterSpacing = (-2.0).sp
-                    )
+                    MaterialTheme.typography.displayLarge
                 }
                 val titleTopPad = if (isCompactLandscape) 2.dp else 8.dp
                 val titleBottomPad = if (isCompactLandscape) 0.dp else 4.dp
+                val measuredTitleWidthPx = remember(lowerTitle, isCompactLandscape) { floatArrayOf(0f) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clipToBounds()
                 ) {
-                    Text(
-                        text = lowerTitle,
-                        style = titleStyle,
-                        color = colors.onBackground,
-                        maxLines = 1,
-                        softWrap = false,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = headerModifier
                             .padding(start = 20.dp, top = titleTopPad, bottom = titleBottomPad)
                             .graphicsLayer {
                                 val containerW = viewportWidthPx[0].coerceAtLeast(1f)
                                 val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
+                                val effectiveTitleW = if (measuredTitleWidthPx[0] > 0f) measuredTitleWidthPx[0] else size.width
                                 val glideOffset = (1f - entranceGlide()) * (containerW * WP8_PARALLAX_TITLE_GLIDE_RATIO * parallaxMultiplier)
                                 val swipeOffset = if (circular && effectiveRealPageCount > 1) {
                                     computeCircularPanoramaTitleOffsetsPx(
@@ -370,7 +366,7 @@ fun MetroPanoramaScaffold(
                                         realPageCount = effectiveRealPageCount,
                                         containerWidthPx = containerW,
                                         pageStridePx = pageStride,
-                                        titleWidthPx = size.width,
+                                        titleWidthPx = effectiveTitleW,
                                         startPaddingPx = 20.dp.toPx(),
                                         titleLength = title.length,
                                         parallaxMultiplier = parallaxMultiplier
@@ -381,7 +377,7 @@ fun MetroPanoramaScaffold(
                                         pageOffset = pageOffset,
                                         lastPageIndex = (effectiveRealPageCount - 1).coerceAtLeast(0),
                                         pageStridePx = pageStride,
-                                        titleWidthPx = size.width,
+                                        titleWidthPx = effectiveTitleW,
                                         startPaddingPx = 20.dp.toPx(),
                                         titleLength = title.length,
                                         parallaxMultiplier = parallaxMultiplier
@@ -389,7 +385,17 @@ fun MetroPanoramaScaffold(
                                 }
                                 translationX = glideOffset + swipeOffset
                             }
-                    )
+                    ) {
+                        Text(
+                            text = lowerTitle,
+                            style = titleStyle,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.onSizeChanged { measuredTitleWidthPx[0] = it.width.toFloat() }
+                        )
+                        titleTrailingContent?.invoke()
+                    }
                     if (circular && effectiveRealPageCount > 1) {
                         Text(
                             text = lowerTitle,
@@ -602,7 +608,7 @@ fun rememberMetroPivotFlingBehavior(
 /**
  * Windows Phone 8.1 Pivot header strip:
  * - Optional small uppercase header label (11.sp SemiBold) above the tabs
- * - Classic 48.sp Light lowercase typography
+ * - Classic 56.sp SemiLight lowercase typography
  * - Finger-tracked opacity (100% active -> 40% inactive) in graphicsLayer phase
  * - Smooth horizontal scroll glide synchronized with PagerState
  * - Trailing spacer sized to at least viewport width so even the last tabs align cleanly to the left edge
@@ -614,6 +620,7 @@ private fun MetroLandscapeTopHeader(
     activeTabIndex: Int,
     onSelectTab: (Int) -> Unit,
     onBack: (() -> Unit)? = null,
+    titleTrailingContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMetroColors.current
@@ -668,6 +675,10 @@ private fun MetroLandscapeTopHeader(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (titleTrailingContent != null) {
+                Spacer(Modifier.width(10.dp))
+                titleTrailingContent()
+            }
         }
 
         if (tabs.isNotEmpty()) {
@@ -697,7 +708,7 @@ private fun MetroLandscapeTopHeader(
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontSize = 20.sp,
                             lineHeight = 24.sp,
-                            fontWeight = FontWeight.ExtraLight,
+                            fontWeight = MetroSemiLight,
                             letterSpacing = 0.sp
                         ),
                         color = if (tabMenuOpen) colors.accent else colors.onBackground,
@@ -849,7 +860,7 @@ fun MetroPivotHeader(
                 if (title != null) {
                     Text(
                         text = title.uppercase(),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MetroEyebrowStyle,
                         color = colors.onBackground
                     )
                 }

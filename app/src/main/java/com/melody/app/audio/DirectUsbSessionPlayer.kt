@@ -16,8 +16,33 @@ import java.util.concurrent.CopyOnWriteArraySet
 internal class DirectUsbSessionPlayer(
     wrappedPlayer: Player,
     private val directUsbVolumeController: DirectUsbVolumeController,
-    private val isDirectUsbActiveProvider: () -> Boolean
+    private val isDirectUsbActiveProvider: () -> Boolean,
+    private val onPlayIntercept: (() -> Boolean)? = null,
+    private val onPauseIntercept: (() -> Boolean)? = null
 ) : ForwardingPlayer(wrappedPlayer) {
+
+    override fun play() {
+        if (onPlayIntercept?.invoke() != true) {
+            super.play()
+        }
+    }
+
+    override fun pause() {
+        if (onPauseIntercept?.invoke() != true) {
+            super.pause()
+        }
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        val intercepted = if (playWhenReady) {
+            onPlayIntercept?.invoke() == true
+        } else {
+            onPauseIntercept?.invoke() == true
+        }
+        if (!intercepted) {
+            super.setPlayWhenReady(playWhenReady)
+        }
+    }
 
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
 

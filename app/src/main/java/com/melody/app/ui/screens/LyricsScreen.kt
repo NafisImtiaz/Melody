@@ -41,6 +41,8 @@ import com.melody.app.ui.metro.LocalMetroAnimationsEnabled
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroLyricsStaticStyle
+import com.melody.app.ui.metro.MetroLyricsSyncedStyle
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.viewmodel.PlaybackUiState
 import kotlinx.coroutines.flow.StateFlow
@@ -130,11 +132,7 @@ fun LyricsScreen(
                     }
                 }
 
-                val syncedStyle = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Light,
-                    lineHeight = 34.sp
-                )
+                val syncedStyle = MetroLyricsSyncedStyle
 
                 LazyColumn(
                     state = listState,
@@ -154,7 +152,7 @@ fun LyricsScreen(
                             color = if (isActive) {
                                 colors.accent
                             } else {
-                                colors.onBackground.copy(alpha = 0.35f)
+                                colors.onBackgroundDisabled
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -166,11 +164,7 @@ fun LyricsScreen(
             }
 
             staticLyrics.isNotEmpty() -> {
-                val staticStyle = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Light,
-                    lineHeight = 32.sp
-                )
+                val staticStyle = MetroLyricsStaticStyle
                 LazyColumn(
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),

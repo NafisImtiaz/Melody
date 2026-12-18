@@ -13,6 +13,10 @@
 -keepclassmembers class **$WhenMappings {
     <fields>;
 }
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
@@ -27,6 +31,9 @@
 -keep class com.melody.app.MelodyApplication { *; }
 -keep class com.melody.app.MainActivity { *; }
 -keep class com.melody.app.audio.MelodyPlaybackService { *; }
+-keep class com.melody.app.data.scanner.TrackArtworkContentProvider { *; }
+-keep class com.melody.app.navigation.** { *; }
+-keep class com.melody.app.ui.screens.SettingsCategory { *; }
 
 # ---------------------------------------------------------------------
 # Hilt / Dagger (R8 Full Mode)
@@ -43,6 +50,8 @@
 -keep class * extends androidx.lifecycle.ViewModel {
     <init>(...);
 }
+-keep class com.melody.app.**_HiltComponents* { *; }
+-keep class com.melody.app.**Hilt_* { *; }
 -keep class dagger.hilt.** { *; }
 -keep class javax.inject.** { *; }
 -dontwarn dagger.hilt.**
@@ -53,6 +62,7 @@
 -keep class * extends androidx.room.RoomDatabase {
     public <init>();
 }
+-keep class com.melody.app.data.db.** { *; }
 -keep class com.melody.app.data.db.MelodyDatabase* { *; }
 -keep class com.melody.app.data.db.*_Impl { *; }
 -keep @androidx.room.Database class * { *; }
@@ -93,6 +103,11 @@
 # TagLib JNI Metadata & Artwork Reader
 # ---------------------------------------------------------------------
 -keep class com.kyant.taglib.** { *; }
+
+# ---------------------------------------------------------------------
+# Direct USB Audio (UAC 2.0) Native Driver
+# ---------------------------------------------------------------------
+-keep class com.decent.usbaudio.** { *; }
 
 # ---------------------------------------------------------------------
 # Coil Image Loading

@@ -71,11 +71,15 @@ import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.BitPerfectOutputMode
+import com.melody.app.audio.DefaultSleepTimerOption
 import com.melody.app.audio.DsdConversionQuality
 import com.melody.app.audio.DsdOutputMode
 import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
+import com.melody.app.audio.HeadsetButtonBehavior
+import com.melody.app.audio.NotificationActionStyle
 import com.melody.app.audio.ReplayGainMode
+import com.melody.app.audio.TrackTapBehavior
 import com.melody.app.data.db.ExcludedFolderEntity
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.metro.BitPerfectOutputSelector
@@ -85,7 +89,9 @@ import com.melody.app.ui.metro.MetroAccent
 import com.melody.app.ui.metro.MetroAccentsPickerOverlay
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroParallaxStrength
+import com.melody.app.ui.metro.MetroSettingTitleStyle
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroStartupTab
 import com.melody.app.ui.metro.MetroThemeMode
@@ -106,7 +112,9 @@ enum class SettingsCategory(val title: String) {
     TRUESOURCE("TrueSource"),
     DSD("dsd"),
     AUDIO_PLAYBACK("audio & playback"),
+    CONTROLS_GESTURES("controls & gestures"),
     LIBRARY("library"),
+    BACKUP_DATA("backup & data"),
     ABOUT("about")
 }
 
@@ -125,9 +133,13 @@ fun SettingsHubScreen(
     dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
     gaplessPlayback: Boolean = true,
     crossfadeSec: Int = 0,
+    nowPlayingArtworkGestures: Boolean = true,
+    headsetButtonBehavior: HeadsetButtonBehavior = HeadsetButtonBehavior.STANDARD,
+    defaultSleepTimer: DefaultSleepTimerOption = DefaultSleepTimerOption.MIN_30,
     autoScanOnStartup: Boolean = true,
     excludedFoldersCount: Int = 0,
     localLyrics: Boolean = true,
+    artworkCacheSizeBytes: Long = 0L,
     onOpenCategory: (SettingsCategory) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -167,9 +179,7 @@ fun SettingsHubScreen(
                 ) {
                     Text(
                         text = "MELODY",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.5.sp,
+                        style = MetroEyebrowStyle,
                         color = colors.onBackgroundMuted
                     )
                     Text(
@@ -197,8 +207,12 @@ fun SettingsHubScreen(
                         }
                     SettingsCategory.AUDIO_PLAYBACK ->
                         "${if (gaplessPlayback) "gapless" else "standard"} · replaygain ${dspConfig.replayGainMode.label.lowercase()} · crossfade ${if (crossfadeSec == 0) "off" else "${crossfadeSec}s"}"
+                    SettingsCategory.CONTROLS_GESTURES ->
+                        "${if (nowPlayingArtworkGestures) "gestures on" else "gestures off"} · headset ${headsetButtonBehavior.label} · sleep ${defaultSleepTimer.label}"
                     SettingsCategory.LIBRARY ->
                         "${if (autoScanOnStartup) "auto-scan on" else "manual scan"} · $excludedFoldersCount excluded · ${if (localLyrics) "local lyrics" else "lyrics off"}"
+                    SettingsCategory.BACKUP_DATA ->
+                        String.format("json & .m3u8 playlists · cache %.1f MB", artworkCacheSizeBytes / (1024.0 * 1024.0))
                     SettingsCategory.ABOUT ->
                         "melody v${BuildConfig.VERSION_NAME} · diagnostics & licenses"
                 }
@@ -228,106 +242,281 @@ fun SettingsHubScreen(
     }
 }
 
+data class SettingsCategoryState(
+    val themeMode: MetroThemeMode,
+    val accent: MetroAccent,
+    val customAccentHex: String? = null,
+    val savedCustomAccents: List<String> = emptyList(),
+    val amoledPureBlack: Boolean = true,
+    val albumGradientEnabled: Boolean = true,
+    val artistWatermarkEnabled: Boolean = true,
+    val animationsEnabled: Boolean = true,
+    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
+    val parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.STRONGER,
+    val startupTab: MetroStartupTab = MetroStartupTab.NOW_PLAYING,
+    val nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
+    val wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
+    val showAudioQualityBadge: Boolean = true,
+    val keepScreenOn: Boolean = false,
+    val albumGridColumns: Int = 2,
+    val showRemainingTime: Boolean = false,
+    val showUpNextPreview: Boolean = true,
+    val outputDevice: ActiveOutputDevice,
+    val isBitExact: Boolean = false,
+    val isDirectUsbActive: Boolean = false,
+    val dspConfig: DspConfig,
+    val autoSwitchDsp: Boolean = true,
+    val linkedProfile: DeviceDspProfile? = null,
+    val gaplessPlayback: Boolean = true,
+    val crossfadeSec: Int = 0,
+    val audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
+    val fadeOnPauseResume: Boolean = false,
+    val trackTapBehavior: TrackTapBehavior = TrackTapBehavior.PLAY_ALL_FROM_HERE,
+    val playbackSpeed: Float = 1.0f,
+    val resetSpeedOnNextTrack: Boolean = true,
+    val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
+    val dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
+    val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
+    val bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
+    val renegotiateOnDacConnect: Boolean = true,
+    val resumeOnLaunch: Boolean = true,
+    val pauseOnDisconnect: Boolean = true,
+    val autoPlayOnConnect: Boolean = false,
+    val swipeMiniPlayerToSkip: Boolean = true,
+    val nowPlayingArtworkGestures: Boolean = true,
+    val hapticFeedback: Boolean = true,
+    val headsetButtonBehavior: HeadsetButtonBehavior = HeadsetButtonBehavior.STANDARD,
+    val notificationActionStyle: NotificationActionStyle = NotificationActionStyle.STANDARD,
+    val defaultSleepTimer: DefaultSleepTimerOption = DefaultSleepTimerOption.MIN_30,
+    val fadeOutOnSleepTimer: Boolean = true,
+    val isScanning: Boolean = false,
+    val minTrackDurationSec: Int = 0,
+    val excludedFolders: List<ExcludedFolderEntity> = emptyList(),
+    val autoScanOnStartup: Boolean = true,
+    val albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
+    val splitMultiArtist: Boolean = false,
+    val localLyrics: Boolean = true,
+    val ignoreLeadingArticles: Boolean = true,
+    val hideCueBackingFiles: Boolean = true,
+    val includeSettingsInBackup: Boolean = true,
+    val artworkCacheSizeBytes: Long = 0L,
+    val libraryStatusMessage: String? = null,
+    val isCheckingForUpdate: Boolean = false,
+    val updateAboutStatusMessage: String? = null
+)
+
+class SettingsCategoryCallbacks(
+    val onBack: () -> Unit,
+    val onSetThemeMode: (MetroThemeMode) -> Unit,
+    val onSetAccent: (MetroAccent) -> Unit,
+    val onAddCustomAccent: (String) -> Unit = {},
+    val onSelectCustomAccent: (String) -> Unit = {},
+    val onRemoveCustomAccent: (String) -> Unit = {},
+    val onSetAmoledPureBlack: (Boolean) -> Unit = {},
+    val onSetAlbumGradientEnabled: (Boolean) -> Unit = {},
+    val onSetArtistWatermarkEnabled: (Boolean) -> Unit = {},
+    val onSetAnimationType: (MetroAnimationType) -> Unit = {},
+    val onSetParallaxStrength: (MetroParallaxStrength) -> Unit = {},
+    val onSetStartupTab: (MetroStartupTab) -> Unit = {},
+    val onSetNowPlayingControlStyle: (NowPlayingControlStyle) -> Unit = {},
+    val onSetWp10ButtonPlacement: (Wp10ButtonPlacement) -> Unit = {},
+    val onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
+    val onSetKeepScreenOn: (Boolean) -> Unit = {},
+    val onSetAlbumGridColumns: (Int) -> Unit = {},
+    val onSetShowRemainingTime: (Boolean) -> Unit = {},
+    val onSetShowUpNextPreview: (Boolean) -> Unit = {},
+    val onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
+    val onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
+    val onUpdateDspConfig: (DspConfig) -> Unit = {},
+    val onSetAutoSwitchDsp: (Boolean) -> Unit = {},
+    val onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
+    val onSetGaplessPlayback: (Boolean) -> Unit = {},
+    val onSetReplayGainMode: (ReplayGainMode) -> Unit = {},
+    val onSetReplayGainPreAmpDb: (Float) -> Unit = {},
+    val onSetCrossfadeSec: (Int) -> Unit = {},
+    val onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
+    val onSetFadeOnPauseResume: (Boolean) -> Unit = {},
+    val onSetTrackTapBehavior: (TrackTapBehavior) -> Unit = {},
+    val onSetPlaybackSpeed: (Float) -> Unit = {},
+    val onSetResetSpeedOnNextTrack: (Boolean) -> Unit = {},
+    val onSetDsdConversionQuality: (DsdConversionQuality) -> Unit = {},
+    val onSetDsdTargetPcmRate: (DsdTargetPcmRate) -> Unit = {},
+    val onSetDsdOutputMode: (DsdOutputMode) -> Unit = {},
+    val onSetResumeOnLaunch: (Boolean) -> Unit = {},
+    val onSetPauseOnDisconnect: (Boolean) -> Unit = {},
+    val onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
+    val onSetSwipeMiniPlayerToSkip: (Boolean) -> Unit = {},
+    val onSetNowPlayingArtworkGestures: (Boolean) -> Unit = {},
+    val onSetHapticFeedback: (Boolean) -> Unit = {},
+    val onSetHeadsetButtonBehavior: (HeadsetButtonBehavior) -> Unit = {},
+    val onSetNotificationActionStyle: (NotificationActionStyle) -> Unit = {},
+    val onSetDefaultSleepTimer: (DefaultSleepTimerOption) -> Unit = {},
+    val onSetFadeOutOnSleepTimer: (Boolean) -> Unit = {},
+    val onRescanLibrary: () -> Unit,
+    val onPickSafFolder: () -> Unit,
+    val onSetMinTrackDurationSec: (Int) -> Unit = {},
+    val onPickExcludeFolder: () -> Unit = {},
+    val onRemoveExcludedFolder: (String) -> Unit = {},
+    val onSetAutoScanOnStartup: (Boolean) -> Unit = {},
+    val onSetAlbumArtPriority: (AlbumArtPriority) -> Unit = {},
+    val onSetSplitMultiArtist: (Boolean) -> Unit = {},
+    val onSetLocalLyrics: (Boolean) -> Unit = {},
+    val onSetIgnoreLeadingArticles: (Boolean) -> Unit = {},
+    val onSetHideCueBackingFiles: (Boolean) -> Unit = {},
+    val onSetIncludeSettingsInBackup: (Boolean) -> Unit = {},
+    val onExportBackup: () -> Unit = {},
+    val onImportBackup: () -> Unit = {},
+    val onExportPlaylistsM3u: () -> Unit = {},
+    val onImportPlaylistsM3u: () -> Unit = {},
+    val onClearArtworkCache: () -> Unit = {},
+    val onClearRecentlyPlayed: () -> Unit = {},
+    val onResetPlayCounts: () -> Unit = {},
+    val onExportDebugLog: () -> String = { "" },
+    val onCheckForUpdate: () -> Unit = {},
+    val onOpenAudioInspection: () -> Unit = {}
+)
+
 @Composable
 fun SettingsCategoryScreen(
     category: SettingsCategory,
-    themeMode: MetroThemeMode,
-    accent: MetroAccent,
-    customAccentHex: String? = null,
-    savedCustomAccents: List<String> = emptyList(),
-    amoledPureBlack: Boolean = true,
-    albumGradientEnabled: Boolean = true,
-    artistWatermarkEnabled: Boolean = true,
-    animationsEnabled: Boolean,
-    startupTab: MetroStartupTab = MetroStartupTab.NOW_PLAYING,
-    nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
-    wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
-    showAudioQualityBadge: Boolean = true,
-    keepScreenOn: Boolean = false,
-    outputDevice: ActiveOutputDevice,
-    isBitExact: Boolean = false,
-    isDirectUsbActive: Boolean = false,
-    dspConfig: DspConfig,
-    autoSwitchDsp: Boolean = true,
-    linkedProfile: DeviceDspProfile? = null,
-    gaplessPlayback: Boolean = true,
-    crossfadeSec: Int = 0,
-    audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
-    dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
-    dsdTargetPcmRate: DsdTargetPcmRate = DsdTargetPcmRate.RATE_88200,
-    dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
-    bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
-    renegotiateOnDacConnect: Boolean = true,
-    resumeOnLaunch: Boolean = true,
-    pauseOnDisconnect: Boolean = true,
-    autoPlayOnConnect: Boolean = false,
-    swipeMiniPlayerToSkip: Boolean = true,
-    isScanning: Boolean,
-    minTrackDurationSec: Int = 0,
-    excludedFolders: List<ExcludedFolderEntity> = emptyList(),
-    autoScanOnStartup: Boolean = true,
-    albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
-    splitMultiArtist: Boolean = false,
-    localLyrics: Boolean = true,
-    artworkCacheSizeBytes: Long = 0L,
-    libraryStatusMessage: String? = null,
-    isCheckingForUpdate: Boolean = false,
-    updateAboutStatusMessage: String? = null,
-    onBack: () -> Unit,
-    onSetThemeMode: (MetroThemeMode) -> Unit,
-    onSetAccent: (MetroAccent) -> Unit,
-    onAddCustomAccent: (String) -> Unit = {},
-    onSelectCustomAccent: (String) -> Unit = {},
-    onRemoveCustomAccent: (String) -> Unit = {},
-    onSetAmoledPureBlack: (Boolean) -> Unit = {},
-    onSetAlbumGradientEnabled: (Boolean) -> Unit = {},
-    onSetArtistWatermarkEnabled: (Boolean) -> Unit = {},
-    animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
-    parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.STRONGER,
-    onSetAnimationType: (MetroAnimationType) -> Unit = {},
-    onSetParallaxStrength: (MetroParallaxStrength) -> Unit = {},
-    onSetStartupTab: (MetroStartupTab) -> Unit = {},
-    onSetNowPlayingControlStyle: (NowPlayingControlStyle) -> Unit = {},
-    onSetWp10ButtonPlacement: (Wp10ButtonPlacement) -> Unit = {},
-    onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
-    onSetKeepScreenOn: (Boolean) -> Unit = {},
-    onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
-    onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
-    onUpdateDspConfig: (DspConfig) -> Unit = {},
-    onSetAutoSwitchDsp: (Boolean) -> Unit = {},
-    onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
-    onSetGaplessPlayback: (Boolean) -> Unit = {},
-    onSetReplayGainMode: (ReplayGainMode) -> Unit = {},
-    onSetReplayGainPreAmpDb: (Float) -> Unit = {},
-    onSetCrossfadeSec: (Int) -> Unit = {},
-    onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
-    onSetDsdConversionQuality: (DsdConversionQuality) -> Unit = {},
-    onSetDsdTargetPcmRate: (DsdTargetPcmRate) -> Unit = {},
-    onSetDsdOutputMode: (DsdOutputMode) -> Unit = {},
-    onSetResumeOnLaunch: (Boolean) -> Unit = {},
-    onSetPauseOnDisconnect: (Boolean) -> Unit = {},
-    onSetAutoPlayOnConnect: (Boolean) -> Unit = {},
-    onSetSwipeMiniPlayerToSkip: (Boolean) -> Unit = {},
-    onRescanLibrary: () -> Unit,
-    onPickSafFolder: () -> Unit,
-    onSetMinTrackDurationSec: (Int) -> Unit = {},
-    onPickExcludeFolder: () -> Unit = {},
-    onRemoveExcludedFolder: (String) -> Unit = {},
-    onSetAutoScanOnStartup: (Boolean) -> Unit = {},
-    onSetAlbumArtPriority: (AlbumArtPriority) -> Unit = {},
-    onSetSplitMultiArtist: (Boolean) -> Unit = {},
-    onSetLocalLyrics: (Boolean) -> Unit = {},
-    onExportBackup: () -> Unit = {},
-    onImportBackup: () -> Unit = {},
-    onClearArtworkCache: () -> Unit = {},
-    onExportDebugLog: () -> String = { "" },
-    onCheckForUpdate: () -> Unit = {},
-    onOpenAudioInspection: () -> Unit = {}
+    state: SettingsCategoryState,
+    callbacks: SettingsCategoryCallbacks
 ) {
+    val themeMode = state.themeMode
+    val accent = state.accent
+    val customAccentHex = state.customAccentHex
+    val savedCustomAccents = state.savedCustomAccents
+    val amoledPureBlack = state.amoledPureBlack
+    val albumGradientEnabled = state.albumGradientEnabled
+    val artistWatermarkEnabled = state.artistWatermarkEnabled
+    val animationsEnabled = state.animationsEnabled
+    val animationType = state.animationType
+    val parallaxStrength = state.parallaxStrength
+    val startupTab = state.startupTab
+    val nowPlayingControlStyle = state.nowPlayingControlStyle
+    val wp10ButtonPlacement = state.wp10ButtonPlacement
+    val showAudioQualityBadge = state.showAudioQualityBadge
+    val keepScreenOn = state.keepScreenOn
+    val albumGridColumns = state.albumGridColumns
+    val showRemainingTime = state.showRemainingTime
+    val showUpNextPreview = state.showUpNextPreview
+    val outputDevice = state.outputDevice
+    val isBitExact = state.isBitExact
+    val isDirectUsbActive = state.isDirectUsbActive
+    val dspConfig = state.dspConfig
+    val autoSwitchDsp = state.autoSwitchDsp
+    val linkedProfile = state.linkedProfile
+    val gaplessPlayback = state.gaplessPlayback
+    val crossfadeSec = state.crossfadeSec
+    val audioFocusMode = state.audioFocusMode
+    val fadeOnPauseResume = state.fadeOnPauseResume
+    val trackTapBehavior = state.trackTapBehavior
+    val playbackSpeed = state.playbackSpeed
+    val resetSpeedOnNextTrack = state.resetSpeedOnNextTrack
+    val dsdConversionQuality = state.dsdConversionQuality
+    val dsdTargetPcmRate = state.dsdTargetPcmRate
+    val dsdOutputMode = state.dsdOutputMode
+    val bitPerfectOutputMode = state.bitPerfectOutputMode
+    val renegotiateOnDacConnect = state.renegotiateOnDacConnect
+    val resumeOnLaunch = state.resumeOnLaunch
+    val pauseOnDisconnect = state.pauseOnDisconnect
+    val autoPlayOnConnect = state.autoPlayOnConnect
+    val swipeMiniPlayerToSkip = state.swipeMiniPlayerToSkip
+    val nowPlayingArtworkGestures = state.nowPlayingArtworkGestures
+    val hapticFeedback = state.hapticFeedback
+    val headsetButtonBehavior = state.headsetButtonBehavior
+    val notificationActionStyle = state.notificationActionStyle
+    val defaultSleepTimer = state.defaultSleepTimer
+    val fadeOutOnSleepTimer = state.fadeOutOnSleepTimer
+    val isScanning = state.isScanning
+    val minTrackDurationSec = state.minTrackDurationSec
+    val excludedFolders = state.excludedFolders
+    val autoScanOnStartup = state.autoScanOnStartup
+    val albumArtPriority = state.albumArtPriority
+    val splitMultiArtist = state.splitMultiArtist
+    val localLyrics = state.localLyrics
+    val ignoreLeadingArticles = state.ignoreLeadingArticles
+    val hideCueBackingFiles = state.hideCueBackingFiles
+    val includeSettingsInBackup = state.includeSettingsInBackup
+    val artworkCacheSizeBytes = state.artworkCacheSizeBytes
+    val libraryStatusMessage = state.libraryStatusMessage
+    val isCheckingForUpdate = state.isCheckingForUpdate
+    val updateAboutStatusMessage = state.updateAboutStatusMessage
+
+    val onBack = callbacks.onBack
+    val onSetThemeMode = callbacks.onSetThemeMode
+    val onSetAccent = callbacks.onSetAccent
+    val onAddCustomAccent = callbacks.onAddCustomAccent
+    val onSelectCustomAccent = callbacks.onSelectCustomAccent
+    val onRemoveCustomAccent = callbacks.onRemoveCustomAccent
+    val onSetAmoledPureBlack = callbacks.onSetAmoledPureBlack
+    val onSetAlbumGradientEnabled = callbacks.onSetAlbumGradientEnabled
+    val onSetArtistWatermarkEnabled = callbacks.onSetArtistWatermarkEnabled
+    val onSetAnimationType = callbacks.onSetAnimationType
+    val onSetParallaxStrength = callbacks.onSetParallaxStrength
+    val onSetStartupTab = callbacks.onSetStartupTab
+    val onSetNowPlayingControlStyle = callbacks.onSetNowPlayingControlStyle
+    val onSetWp10ButtonPlacement = callbacks.onSetWp10ButtonPlacement
+    val onSetShowAudioQualityBadge = callbacks.onSetShowAudioQualityBadge
+    val onSetKeepScreenOn = callbacks.onSetKeepScreenOn
+    val onSetAlbumGridColumns = callbacks.onSetAlbumGridColumns
+    val onSetShowRemainingTime = callbacks.onSetShowRemainingTime
+    val onSetShowUpNextPreview = callbacks.onSetShowUpNextPreview
+    val onSelectBitPerfectOutputMode = callbacks.onSelectBitPerfectOutputMode
+    val onSetRenegotiateOnDacConnect = callbacks.onSetRenegotiateOnDacConnect
+    val onUpdateDspConfig = callbacks.onUpdateDspConfig
+    val onSetAutoSwitchDsp = callbacks.onSetAutoSwitchDsp
+    val onToggleLinkCurrentDevice = callbacks.onToggleLinkCurrentDevice
+    val onSetGaplessPlayback = callbacks.onSetGaplessPlayback
+    val onSetReplayGainMode = callbacks.onSetReplayGainMode
+    val onSetReplayGainPreAmpDb = callbacks.onSetReplayGainPreAmpDb
+    val onSetCrossfadeSec = callbacks.onSetCrossfadeSec
+    val onSetAudioFocusMode = callbacks.onSetAudioFocusMode
+    val onSetFadeOnPauseResume = callbacks.onSetFadeOnPauseResume
+    val onSetTrackTapBehavior = callbacks.onSetTrackTapBehavior
+    val onSetPlaybackSpeed = callbacks.onSetPlaybackSpeed
+    val onSetResetSpeedOnNextTrack = callbacks.onSetResetSpeedOnNextTrack
+    val onSetDsdConversionQuality = callbacks.onSetDsdConversionQuality
+    val onSetDsdTargetPcmRate = callbacks.onSetDsdTargetPcmRate
+    val onSetDsdOutputMode = callbacks.onSetDsdOutputMode
+    val onSetResumeOnLaunch = callbacks.onSetResumeOnLaunch
+    val onSetPauseOnDisconnect = callbacks.onSetPauseOnDisconnect
+    val onSetAutoPlayOnConnect = callbacks.onSetAutoPlayOnConnect
+    val onSetSwipeMiniPlayerToSkip = callbacks.onSetSwipeMiniPlayerToSkip
+    val onSetNowPlayingArtworkGestures = callbacks.onSetNowPlayingArtworkGestures
+    val onSetHapticFeedback = callbacks.onSetHapticFeedback
+    val onSetHeadsetButtonBehavior = callbacks.onSetHeadsetButtonBehavior
+    val onSetNotificationActionStyle = callbacks.onSetNotificationActionStyle
+    val onSetDefaultSleepTimer = callbacks.onSetDefaultSleepTimer
+    val onSetFadeOutOnSleepTimer = callbacks.onSetFadeOutOnSleepTimer
+    val onRescanLibrary = callbacks.onRescanLibrary
+    val onPickSafFolder = callbacks.onPickSafFolder
+    val onSetMinTrackDurationSec = callbacks.onSetMinTrackDurationSec
+    val onPickExcludeFolder = callbacks.onPickExcludeFolder
+    val onRemoveExcludedFolder = callbacks.onRemoveExcludedFolder
+    val onSetAutoScanOnStartup = callbacks.onSetAutoScanOnStartup
+    val onSetAlbumArtPriority = callbacks.onSetAlbumArtPriority
+    val onSetSplitMultiArtist = callbacks.onSetSplitMultiArtist
+    val onSetLocalLyrics = callbacks.onSetLocalLyrics
+    val onSetIgnoreLeadingArticles = callbacks.onSetIgnoreLeadingArticles
+    val onSetHideCueBackingFiles = callbacks.onSetHideCueBackingFiles
+    val onSetIncludeSettingsInBackup = callbacks.onSetIncludeSettingsInBackup
+    val onExportBackup = callbacks.onExportBackup
+    val onImportBackup = callbacks.onImportBackup
+    val onExportPlaylistsM3u = callbacks.onExportPlaylistsM3u
+    val onImportPlaylistsM3u = callbacks.onImportPlaylistsM3u
+    val onClearArtworkCache = callbacks.onClearArtworkCache
+    val onClearRecentlyPlayed = callbacks.onClearRecentlyPlayed
+    val onResetPlayCounts = callbacks.onResetPlayCounts
+    val onExportDebugLog = callbacks.onExportDebugLog
+    val onCheckForUpdate = callbacks.onCheckForUpdate
+    val onOpenAudioInspection = callbacks.onOpenAudioInspection
     val colors = LocalMetroColors.current
     val clipboardManager = LocalClipboardManager.current
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showAccentsPicker by remember { mutableStateOf(false) }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var showResetPlayCountsConfirm by remember { mutableStateOf(false) }
     var aboutStatusMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(aboutStatusMessage) {
         if (aboutStatusMessage != null) {
@@ -359,9 +548,7 @@ fun SettingsCategoryScreen(
             ) {
                 Text(
                     text = "SETTINGS",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp,
+                    style = MetroEyebrowStyle,
                     color = colors.onBackgroundMuted
                 )
                 Text(
@@ -567,6 +754,76 @@ fun SettingsCategoryScreen(
                                 checked = keepScreenOn,
                                 onCheckedChange = onSetKeepScreenOn
                             )
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "album grid columns",
+                                    style = metroSettingTitleStyle(),
+                                    color = colors.onBackground
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp)
+                                        .border(2.dp, colors.onBackground, RectangleShape)
+                                ) {
+                                    val isTwo = albumGridColumns <= 2
+                                    val isThree = albumGridColumns >= 3
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .background(if (isTwo) colors.accent else colors.background)
+                                            .metroTilt(onClick = { onSetAlbumGridColumns(2) })
+                                    ) {
+                                        Text(
+                                            text = "2 columns",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (isTwo) colors.onAccent else colors.onBackground,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.dp)
+                                            .fillMaxHeight()
+                                            .background(colors.onBackground)
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .background(if (isThree) colors.accent else colors.background)
+                                            .metroTilt(onClick = { onSetAlbumGridColumns(3) })
+                                    ) {
+                                        Text(
+                                            text = "3 columns",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (isThree) colors.onAccent else colors.onBackground,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            MetroToggleSettingRow(
+                                title = "show remaining time",
+                                subtitle = "Display -remaining time instead of total duration on Now Playing",
+                                checked = showRemainingTime,
+                                onCheckedChange = onSetShowRemainingTime
+                            )
+
+                            MetroToggleSettingRow(
+                                title = "show up next preview",
+                                subtitle = "Display a subtle next-track hint on Now Playing",
+                                checked = showUpNextPreview,
+                                onCheckedChange = onSetShowUpNextPreview
+                            )
                         }
                     }
                 }
@@ -618,8 +875,7 @@ fun SettingsCategoryScreen(
                             ) {
                                 Text(
                                     text = badgeLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = when {
                                         isBitExact -> colors.onAccent
                                         isDirectUsbActive -> colors.accent
@@ -850,6 +1106,62 @@ fun SettingsCategoryScreen(
                         )
                     }
 
+                    Box(modifier = Modifier.metroListEntrance(index = 5)) {
+                        MetroToggleSettingRow(
+                            title = "fade on pause & resume",
+                            subtitle = if (bitPerfect) {
+                                "Bypassed while TrueSource playback is active"
+                            } else {
+                                "Short 200 ms gain ramp to eliminate clicks and pops on sensitive IEMs"
+                            },
+                            checked = fadeOnPauseResume,
+                            enabled = !bitPerfect,
+                            onCheckedChange = onSetFadeOnPauseResume
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 6)) {
+                        MetroDropdownSelector(
+                            label = "track tap behavior",
+                            selectedLabel = trackTapBehavior.label,
+                            options = TrackTapBehavior.entries,
+                            selectedOption = trackTapBehavior,
+                            optionLabel = { it.label },
+                            onSelect = onSetTrackTapBehavior
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 7)) {
+                        MetroSliderSettingRow(
+                            title = "playback speed",
+                            valueLabel = String.format("%.2fx", playbackSpeed),
+                            subtitle = if (bitPerfect) {
+                                "Locked to 1.00x while TrueSource playback is active"
+                            } else {
+                                "Adjust playback tempo from 0.50x to 2.00x"
+                            },
+                            value = playbackSpeed.coerceIn(0.5f, 2.0f),
+                            onValueChange = { raw ->
+                                val snapped = (raw * 20f).roundToInt() / 20f
+                                onSetPlaybackSpeed(snapped.coerceIn(0.5f, 2.0f))
+                            },
+                            valueRange = 0.5f..2.0f,
+                            minLabel = "0.50x",
+                            maxLabel = "2.00x",
+                            enabled = !bitPerfect
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 8)) {
+                        MetroToggleSettingRow(
+                            title = "reset speed on next track",
+                            subtitle = "Automatically return playback speed to 1.00x when the track changes",
+                            checked = resetSpeedOnNextTrack,
+                            enabled = !bitPerfect,
+                            onCheckedChange = onSetResetSpeedOnNextTrack
+                        )
+                    }
+
                     Spacer(Modifier.height(8.dp))
                     MetroSectionHeader("DSP & EFFECTS")
 
@@ -908,36 +1220,114 @@ fun SettingsCategoryScreen(
                         checked = autoSwitchDsp,
                         onCheckedChange = onSetAutoSwitchDsp
                     )
+                }
+
+                SettingsCategory.CONTROLS_GESTURES -> {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        MetroSectionHeader("GESTURES & FEEDBACK")
+
+                        MetroToggleSettingRow(
+                            title = "now playing artwork gestures",
+                            subtitle = "Swipe artwork to skip, double-tap edges to seek ±10s, tap for lyrics",
+                            checked = nowPlayingArtworkGestures,
+                            onCheckedChange = onSetNowPlayingArtworkGestures
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 2)) {
+                        MetroToggleSettingRow(
+                            title = "swipe mini-player to skip",
+                            subtitle = "Swipe left or right on the mini-player to change tracks",
+                            checked = swipeMiniPlayerToSkip,
+                            onCheckedChange = onSetSwipeMiniPlayerToSkip
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 3)) {
+                        MetroToggleSettingRow(
+                            title = "haptic feedback",
+                            subtitle = "Subtle haptic feedback on Metro tilt taps and EQ fader detents",
+                            checked = hapticFeedback,
+                            onCheckedChange = onSetHapticFeedback
+                        )
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 4)
+                    ) {
+                        MetroSectionHeader("HEADSET & NOTIFICATIONS")
+
+                        MetroToggleSettingRow(
+                            title = "resume on app launch",
+                            subtitle = "Restore last played track, queue, and exact position",
+                            checked = resumeOnLaunch,
+                            onCheckedChange = onSetResumeOnLaunch
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 5)) {
+                        MetroToggleSettingRow(
+                            title = "pause on disconnect",
+                            subtitle = "Pause playback when headphones or Bluetooth disconnect",
+                            checked = pauseOnDisconnect,
+                            onCheckedChange = onSetPauseOnDisconnect
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 6)) {
+                        MetroToggleSettingRow(
+                            title = "auto-play on connect",
+                            subtitle = "Resume playback when a wired headset or Bluetooth connects",
+                            checked = autoPlayOnConnect,
+                            onCheckedChange = onSetAutoPlayOnConnect
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 7)) {
+                        MetroDropdownSelector(
+                            label = "headset button behavior",
+                            selectedLabel = headsetButtonBehavior.label,
+                            options = HeadsetButtonBehavior.entries,
+                            selectedOption = headsetButtonBehavior,
+                            optionLabel = { it.label },
+                            onSelect = onSetHeadsetButtonBehavior
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 8)) {
+                        MetroDropdownSelector(
+                            label = "notification actions",
+                            selectedLabel = notificationActionStyle.label,
+                            options = NotificationActionStyle.entries,
+                            selectedOption = notificationActionStyle,
+                            optionLabel = { it.label },
+                            onSelect = onSetNotificationActionStyle
+                        )
+                    }
 
                     Spacer(Modifier.height(8.dp))
-                    MetroSectionHeader("PLAYBACK & CONTROLS")
+                    MetroSectionHeader("SLEEP TIMER")
 
-                    MetroToggleSettingRow(
-                        title = "resume on app launch",
-                        subtitle = "Restore last played track, queue, and exact position",
-                        checked = resumeOnLaunch,
-                        onCheckedChange = onSetResumeOnLaunch
+                    MetroDropdownSelector(
+                        label = "default sleep timer",
+                        selectedLabel = defaultSleepTimer.label,
+                        options = DefaultSleepTimerOption.entries,
+                        selectedOption = defaultSleepTimer,
+                        optionLabel = { it.label },
+                        onSelect = onSetDefaultSleepTimer
                     )
 
                     MetroToggleSettingRow(
-                        title = "pause on disconnect",
-                        subtitle = "Pause playback when headphones or Bluetooth disconnect",
-                        checked = pauseOnDisconnect,
-                        onCheckedChange = onSetPauseOnDisconnect
-                    )
-
-                    MetroToggleSettingRow(
-                        title = "auto-play on connect",
-                        subtitle = "Resume playback when a wired headset or Bluetooth connects",
-                        checked = autoPlayOnConnect,
-                        onCheckedChange = onSetAutoPlayOnConnect
-                    )
-
-                    MetroToggleSettingRow(
-                        title = "swipe mini-player to skip",
-                        subtitle = "Swipe left or right on the mini-player to change tracks",
-                        checked = swipeMiniPlayerToSkip,
-                        onCheckedChange = onSetSwipeMiniPlayerToSkip
+                        title = "fade out on sleep timer",
+                        subtitle = "Smoothly ramp volume down over the final 10 seconds before pausing",
+                        checked = fadeOutOnSleepTimer,
+                        onCheckedChange = onSetFadeOutOnSleepTimer
                     )
                 }
 
@@ -1068,16 +1458,49 @@ fun SettingsCategoryScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(8.dp))
-                    MetroSectionHeader("BACKUP & MAINTENANCE")
+                    MetroToggleSettingRow(
+                        title = "ignore leading articles",
+                        subtitle = "Ignore leading \"The \" and \"A \" when sorting Artists and Albums",
+                        checked = ignoreLeadingArticles,
+                        onCheckedChange = onSetIgnoreLeadingArticles
+                    )
+
+                    MetroToggleSettingRow(
+                        title = "hide cue backing files",
+                        subtitle = "Hide raw .flac/.wav image files when a .cue sheet splits them into tracks",
+                        checked = hideCueBackingFiles,
+                        onCheckedChange = onSetHideCueBackingFiles
+                    )
+                }
+
+                SettingsCategory.BACKUP_DATA -> {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        MetroSectionHeader("BACKUP & RESTORE")
+
+                        MetroToggleSettingRow(
+                            title = "include settings & eq in backup",
+                            subtitle = "Include appearance, custom accents, EQ presets, and device DSP profiles",
+                            checked = includeSettingsInBackup,
+                            onCheckedChange = onSetIncludeSettingsInBackup
+                        )
+                    }
 
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(index = 2),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("backup & restore", style = metroSettingTitleStyle(), color = colors.onBackground)
                         Text(
-                            text = "Save or restore playlists, favourites, and play counts as JSON",
+                            text = if (includeSettingsInBackup) {
+                                "Save or restore playlists, favourites, play counts, settings, and EQ as JSON"
+                            } else {
+                                "Save or restore playlists, favourites, and play counts as JSON"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onBackgroundMuted
                         )
@@ -1098,17 +1521,69 @@ fun SettingsCategoryScreen(
                         }
                     }
 
-                    val cacheMb = artworkCacheSizeBytes / (1024.0 * 1024.0)
-                    MetroButton(
-                        text = String.format("clear artwork cache (%.1f MB)", cacheMb),
-                        onClick = onClearArtworkCache,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 3)
+                    ) {
+                        MetroSectionHeader("PLAYLISTS")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MetroButton(
+                                text = "export all playlists (.m3u8)",
+                                onClick = onExportPlaylistsM3u,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetroButton(
+                                text = "import playlists (.m3u8)",
+                                onClick = onImportPlaylistsM3u,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 4)
+                    ) {
+                        MetroSectionHeader("STORAGE & CACHE")
+                        val cacheMb = artworkCacheSizeBytes / (1024.0 * 1024.0)
+                        MetroButton(
+                            text = String.format("clear artwork cache (%.1f MB)", cacheMb),
+                            onClick = onClearArtworkCache,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 5)
+                    ) {
+                        MetroSectionHeader("LISTENING HISTORY")
+                        MetroButton(
+                            text = "clear recently played",
+                            onClick = { showClearHistoryConfirm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        MetroButton(
+                            text = "reset play counts",
+                            onClick = { showResetPlayCountsConfirm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     if (!libraryStatusMessage.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .metroListEntrance(index = 6)
                                 .border(1.dp, colors.accent)
                                 .background(colors.surfaceElevated)
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -1248,6 +1723,69 @@ fun SettingsCategoryScreen(
                                 color = colors.onBackground
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        if (showClearHistoryConfirm || showResetPlayCountsConfirm) {
+            val isResetCounts = showResetPlayCountsConfirm
+            Dialog(
+                onDismissRequest = {
+                    showClearHistoryConfirm = false
+                    showResetPlayCountsConfirm = false
+                },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .border(2.dp, colors.accent, RectangleShape)
+                        .background(colors.background, RectangleShape)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = if (isResetCounts) "reset play counts" else "clear recently played",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.onBackground
+                    )
+                    Text(
+                        text = if (isResetCounts) {
+                            "Reset play count to 0 for every track in your library? This cannot be undone."
+                        } else {
+                            "Clear your recently played history? Track play counts and favourites will be kept."
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onBackgroundMuted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MetroButton(
+                            text = "cancel",
+                            onClick = {
+                                showClearHistoryConfirm = false
+                                showResetPlayCountsConfirm = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetroButton(
+                            text = if (isResetCounts) "reset" else "clear",
+                            accent = true,
+                            onClick = {
+                                if (isResetCounts) {
+                                    onResetPlayCounts()
+                                } else {
+                                    onClearRecentlyPlayed()
+                                }
+                                showClearHistoryConfirm = false
+                                showResetPlayCountsConfirm = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -1631,8 +2169,4 @@ private fun MetroSliderSettingRow(
 }
 
 @Composable
-private fun metroSettingTitleStyle() = MaterialTheme.typography.titleLarge.copy(
-    fontSize = 18.sp,
-    lineHeight = 24.sp,
-    fontWeight = FontWeight.Normal
-)
+private fun metroSettingTitleStyle() = MetroSettingTitleStyle

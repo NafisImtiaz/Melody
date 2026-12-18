@@ -29,13 +29,13 @@ interface MelodyDao {
     @Query(
         """
         SELECT album,
-               MIN(albumArtist) AS albumArtist,
+               albumArtist,
                MAX(year) AS year,
                COUNT(*) AS trackCount,
                MAX(albumArtUri) AS albumArtUri
         FROM tracks
-        GROUP BY album
-        ORDER BY album COLLATE NOCASE ASC
+        GROUP BY album, albumArtist
+        ORDER BY album COLLATE NOCASE ASC, albumArtist COLLATE NOCASE ASC
         """
     )
     fun observeAlbums(): Flow<List<AlbumSummary>>
@@ -67,6 +67,9 @@ interface MelodyDao {
     @Query("SELECT * FROM tracks WHERE album = :album ORDER BY discNumber ASC, trackNumber ASC, title COLLATE NOCASE ASC")
     fun observeTracksByAlbum(album: String): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks WHERE album = :album AND albumArtist = :albumArtist ORDER BY discNumber ASC, trackNumber ASC, title COLLATE NOCASE ASC")
+    fun observeTracksByAlbumAndArtist(album: String, albumArtist: String): Flow<List<TrackEntity>>
+
     @Query("SELECT * FROM tracks WHERE artist = :artist ORDER BY album COLLATE NOCASE ASC, discNumber ASC, trackNumber ASC")
     fun observeTracksByArtist(artist: String): Flow<List<TrackEntity>>
 
@@ -86,6 +89,33 @@ interface MelodyDao {
 
     @Query("SELECT * FROM tracks")
     suspend fun getAllTracksOnce(): List<TrackEntity>
+
+    @Query("SELECT id FROM tracks")
+    suspend fun getAllTrackIds(): List<Long>
+
+    @Query("DELETE FROM tracks WHERE id IN (:ids)")
+    suspend fun deleteTracksByIds(ids: List<Long>)
+
+    @Query("DELETE FROM playlist_tracks WHERE trackId IN (:trackIds)")
+    suspend fun deletePlaylistRefsForTracks(trackIds: List<Long>)
+
+    @Query("DELETE FROM tracks WHERE id = :trackId")
+    suspend fun deleteTrackById(trackId: Long)
+
+    @Transaction
+    suspend fun deleteTracksAndRefsChunked(staleIds: List<Long>) {
+        if (staleIds.isEmpty()) return
+        staleIds.chunked(500).forEach { chunk ->
+            deletePlaylistRefsForTracks(chunk)
+            deleteTracksByIds(chunk)
+        }
+    }
+
+    @Transaction
+    suspend fun deleteTrackAndRefs(trackId: Long) {
+        deletePlaylistRefsForTracks(listOf(trackId))
+        deleteTrackById(trackId)
+    }
 
     @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
     suspend fun getTrackByUri(uri: String): TrackEntity?
@@ -109,14 +139,15 @@ interface MelodyDao {
             if (existing == null) {
                 toInsert.add(track)
             } else {
-                toUpdate.add(
-                    track.copy(
-                        id = existing.id,
-                        isFavourite = existing.isFavourite,
-                        playCount = existing.playCount,
-                        lastPlayedAtMs = existing.lastPlayedAtMs
-                    )
+                val merged = track.copy(
+                    id = existing.id,
+                    isFavourite = existing.isFavourite,
+                    playCount = existing.playCount,
+                    lastPlayedAtMs = existing.lastPlayedAtMs
                 )
+                if (merged != existing) {
+                    toUpdate.add(merged)
+                }
             }
         }
         if (toInsert.isNotEmpty()) insertTracksIgnore(toInsert)
@@ -131,6 +162,12 @@ interface MelodyDao {
 
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAtMs = :playedAtMs WHERE id = :trackId")
     suspend fun incrementPlayCount(trackId: Long, playedAtMs: Long)
+
+    @Query("UPDATE tracks SET lastPlayedAtMs = 0")
+    suspend fun clearRecentlyPlayed()
+
+    @Query("UPDATE tracks SET playCount = 0")
+    suspend fun resetPlayCounts()
 
     @Query("DELETE FROM tracks")
     suspend fun clearAllTracks()

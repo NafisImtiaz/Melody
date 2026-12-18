@@ -27,6 +27,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessorChain
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -42,10 +43,16 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.session.CacheBitmapLoader
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.decent.usbaudio.media3.UsbAudioSink
 import com.decent.usbaudio.media3.UsbAudioSinkConfig
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.melody.app.data.LibraryRepository
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +85,9 @@ class MelodyPlaybackService : MediaLibraryService() {
     @Inject
     lateinit var directUsbVolumeController: DirectUsbVolumeController
 
+    @Inject
+    lateinit var libraryRepository: LibraryRepository
+
     private var mediaLibrarySession: MediaLibrarySession? = null
     private lateinit var player: ExoPlayer
     private lateinit var sessionPlayer: DirectUsbSessionPlayer
@@ -92,6 +102,12 @@ class MelodyPlaybackService : MediaLibraryService() {
     private var customFocusRequest: AudioFocusRequest? = null
     private var fadeInUntilMs = 0L
     private var fadeJob: Job? = null
+    private var pauseResumeFadeJob: Job? = null
+    private var pauseResumeFadeSeq = 0L
+    private var isPauseResumeFading = false
+    private var headsetClickCount = 0
+    private var headsetClickJob: Job? = null
+    private var currentTrackIsFavourite = false
     private var receiverRegistered = false
 
     private val mediaAudioAttributes = AudioAttributes.Builder()
@@ -101,7 +117,13 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     private val customFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedByFocusLoss = false
+                if (player.isPlaying) {
+                    player.pause()
+                }
+                abandonPauseModeAudioFocus()
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 if (player.isPlaying) {
@@ -142,28 +164,105 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val base = super.onConnect(session, controller)
+            val sessionCommands = base.availableSessionCommands.buildUpon()
+                .add(SessionCommand(COMMAND_TOGGLE_FAVOURITE, android.os.Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, android.os.Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_CYCLE_REPEAT, android.os.Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(base.availablePlayerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: android.os.Bundle
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                COMMAND_TOGGLE_FAVOURITE -> {
+                    val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                    if (!uri.isNullOrBlank()) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            val track = libraryRepository.getTrackByUri(uri)
+                            if (track != null) {
+                                libraryRepository.toggleFavourite(track)
+                                currentTrackIsFavourite = !track.isFavourite
+                                withContext(Dispatchers.Main.immediate) {
+                                    refreshNotificationCustomLayout()
+                                }
+                            }
+                        }
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                COMMAND_TOGGLE_SHUFFLE -> {
+                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    refreshNotificationCustomLayout()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                COMMAND_CYCLE_REPEAT -> {
+                    player.repeatMode = when (player.repeatMode) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                    refreshNotificationCustomLayout()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
         override fun onMediaButtonEvent(
             session: MediaSession,
             controllerInfo: MediaSession.ControllerInfo,
             intent: Intent
         ): Boolean {
-            if (currentSettings.volumeButtonSkip) {
-                val keyEvent = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-                }
-                if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.isLongPress) {
-                    when (keyEvent.keyCode) {
-                        KeyEvent.KEYCODE_VOLUME_UP -> {
-                            if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+            val keyEvent = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+            }
+            if (keyEvent != null) {
+                val isHeadsetToggleKey = keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
+                    keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                if (isHeadsetToggleKey) {
+                    when (currentSettings.headsetButtonBehavior) {
+                        HeadsetButtonBehavior.DISABLED -> return true
+                        HeadsetButtonBehavior.MULTI_TAP -> {
+                            if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                                headsetClickCount++
+                                headsetClickJob?.cancel()
+                                headsetClickJob = serviceScope.launch {
+                                    delay(380L)
+                                    val clicks = headsetClickCount
+                                    headsetClickCount = 0
+                                    when {
+                                        clicks >= 3 -> {
+                                            if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
+                                            else player.seekTo(0L)
+                                        }
+                                        clicks == 2 -> {
+                                            if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+                                        }
+                                        else -> {
+                                            if (player.isPlaying) sessionPlayer.pause() else sessionPlayer.play()
+                                        }
+                                    }
+                                }
+                            }
                             return true
                         }
-                        KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                            if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
-                            return true
-                        }
+                        HeadsetButtonBehavior.STANDARD -> Unit
                     }
                 }
             }
@@ -203,12 +302,24 @@ class MelodyPlaybackService : MediaLibraryService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
+                val sonicProcessor = SonicAudioProcessor()
                 val dspOnlyChain = object : AudioProcessorChain {
-                    private val processors = arrayOf<AudioProcessor>(dspProcessor)
+                    private val processors = arrayOf<AudioProcessor>(dspProcessor, sonicProcessor)
                     override fun getAudioProcessors(): Array<AudioProcessor> = processors
-                    override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters = playbackParameters
+                    override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
+                        return if (currentSettings.bitPerfectMode || dspProcessor.dopPassthroughActive) {
+                            sonicProcessor.setSpeed(1.0f)
+                            sonicProcessor.setPitch(1.0f)
+                            PlaybackParameters.DEFAULT
+                        } else {
+                            sonicProcessor.setSpeed(playbackParameters.speed)
+                            sonicProcessor.setPitch(playbackParameters.pitch)
+                            playbackParameters
+                        }
+                    }
                     override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
-                    override fun getMediaDuration(playoutDuration: Long): Long = playoutDuration
+                    override fun getMediaDuration(playoutDuration: Long): Long =
+                        if (sonicProcessor.isActive) sonicProcessor.getMediaDuration(playoutDuration) else playoutDuration
                     override fun getSkippedOutputFrameCount(): Long = 0L
                 }
                 val audioTrackBufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
@@ -347,6 +458,15 @@ class MelodyPlaybackService : MediaLibraryService() {
                 playbackSettingsManager.updateStreamTelemetry {
                     it.copy(underrunCount = 0, playerVolume = player.volume)
                 }
+                if (currentSettings.resetSpeedOnNextTrack &&
+                    !currentSettings.bitPerfectMode &&
+                    !dspProcessor.dopPassthroughActive &&
+                    currentSettings.playbackSpeed != 1.0f
+                ) {
+                    player.playbackParameters = PlaybackParameters(1.0f)
+                    playbackSettingsManager.update { it.copy(playbackSpeed = 1.0f) }
+                }
+                syncCurrentTrackFavouriteForNotification(mediaItem)
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     if (!currentSettings.gaplessPlayback) {
                         serviceScope.launch {
@@ -385,6 +505,14 @@ class MelodyPlaybackService : MediaLibraryService() {
                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     updateDirectUsbWakeLock(isPlaying = false)
                 }
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                refreshNotificationCustomLayout()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                refreshNotificationCustomLayout()
             }
         })
 
@@ -464,11 +592,36 @@ class MelodyPlaybackService : MediaLibraryService() {
         sessionPlayer = DirectUsbSessionPlayer(
             wrappedPlayer = player,
             directUsbVolumeController = directUsbVolumeController,
-            isDirectUsbActiveProvider = { isDirectUsbSessionActive() }
+            isDirectUsbActiveProvider = { isDirectUsbSessionActive() },
+            onPlayIntercept = {
+                if (currentSettings.fadeOnPauseResume &&
+                    !currentSettings.bitPerfectMode &&
+                    !dspProcessor.dopPassthroughActive
+                ) {
+                    performFadeResume()
+                    true
+                } else {
+                    false
+                }
+            },
+            onPauseIntercept = {
+                if (currentSettings.fadeOnPauseResume &&
+                    !currentSettings.bitPerfectMode &&
+                    !dspProcessor.dopPassthroughActive &&
+                    playbackSettingsManager.sleepTimerVolumeGain.value > 0.01f &&
+                    player.isPlaying
+                ) {
+                    performFadePause()
+                    true
+                } else {
+                    false
+                }
+            }
         )
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
             .setBitmapLoader(CacheBitmapLoader(MelodyArtworkBitmapLoader(this)))
             .build()
+        refreshNotificationCustomLayout()
 
         registerDeviceConnectReceiver()
         observePlaybackSettings()
@@ -504,8 +657,14 @@ class MelodyPlaybackService : MediaLibraryService() {
                 val directUsbChanged = settings.directUsbDriverEnabled != prevSettings.directUsbDriverEnabled
                 val dsdOutputModeChanged = settings.dsdOutputMode != prevSettings.dsdOutputMode
                 val focusChanged = settings.audioFocusMode != prevSettings.audioFocusMode
+                val notifStyleChanged = settings.notificationActionStyle != prevSettings.notificationActionStyle
+                val speedChanged = settings.playbackSpeed != prevSettings.playbackSpeed
+                val pauseAtEndChanged = settings.pauseAtEndOfCurrentTrack != prevSettings.pauseAtEndOfCurrentTrack
                 currentSettings = settings
                 player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
+                if (pauseAtEndChanged) {
+                    player.pauseAtEndOfMediaItems = settings.pauseAtEndOfCurrentTrack
+                }
 
                 val wasDirectUsbActive = prevSettings.bitPerfectMode && prevSettings.directUsbDriverEnabled
                 val directUsbActiveNow = settings.bitPerfectMode && settings.directUsbDriverEnabled
@@ -555,10 +714,123 @@ class MelodyPlaybackService : MediaLibraryService() {
 
                 if (settings.bitPerfectMode || settings.crossfadeSec <= 0) {
                     fadeInUntilMs = 0L
-                    player.volume = 1f
+                    if (!isPauseResumeFading) {
+                        player.volume = effectiveSleepTimerGain()
+                    }
+                }
+                if (settings.bitPerfectMode || dspProcessor.dopPassthroughActive) {
+                    if (player.playbackParameters.speed != 1.0f) {
+                        player.playbackParameters = PlaybackParameters(1.0f)
+                    }
+                } else if (speedChanged || bitPerfectChanged) {
+                    val targetSpeed = settings.playbackSpeed.coerceIn(0.5f, 2.0f)
+                    if (player.playbackParameters.speed != targetSpeed) {
+                        player.playbackParameters = PlaybackParameters(targetSpeed)
+                    }
+                }
+                if (notifStyleChanged) {
+                    refreshNotificationCustomLayout()
                 }
             }
         }
+    }
+
+    private fun performFadeResume() {
+        val fadeToken = ++pauseResumeFadeSeq
+        pauseResumeFadeJob?.cancel()
+        isPauseResumeFading = true
+        player.volume = 0f
+        player.play()
+        pauseResumeFadeJob = serviceScope.launch {
+            try {
+                val steps = 10
+                val stepMs = 20L
+                for (i in 1..steps) {
+                    delay(stepMs)
+                    if (!player.playWhenReady) break
+                    player.volume = (i.toFloat() / steps.toFloat()).coerceIn(0f, 1f)
+                }
+            } finally {
+                if (pauseResumeFadeSeq == fadeToken) {
+                    player.volume = effectiveSleepTimerGain()
+                    isPauseResumeFading = false
+                }
+            }
+        }
+    }
+
+    private fun performFadePause() {
+        val fadeToken = ++pauseResumeFadeSeq
+        pauseResumeFadeJob?.cancel()
+        isPauseResumeFading = true
+        val startVol = player.volume.coerceIn(0f, 1f)
+        pauseResumeFadeJob = serviceScope.launch {
+            try {
+                val steps = 10
+                val stepMs = 20L
+                for (i in 1..steps) {
+                    delay(stepMs)
+                    val frac = 1f - (i.toFloat() / steps.toFloat())
+                    player.volume = (startVol * frac).coerceIn(0f, 1f)
+                }
+                player.pause()
+            } finally {
+                if (pauseResumeFadeSeq == fadeToken) {
+                    player.volume = effectiveSleepTimerGain()
+                    isPauseResumeFading = false
+                }
+            }
+        }
+    }
+
+    private fun syncCurrentTrackFavouriteForNotification(mediaItem: MediaItem?) {
+        val uri = mediaItem?.localConfiguration?.uri?.toString()
+        if (uri.isNullOrBlank()) {
+            currentTrackIsFavourite = false
+            refreshNotificationCustomLayout()
+            return
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            val fav = libraryRepository.getTrackByUri(uri)?.isFavourite == true
+            currentTrackIsFavourite = fav
+            withContext(Dispatchers.Main.immediate) {
+                refreshNotificationCustomLayout()
+            }
+        }
+    }
+
+    private fun refreshNotificationCustomLayout() {
+        val session = mediaLibrarySession ?: return
+        val buttons = when (currentSettings.notificationActionStyle) {
+            NotificationActionStyle.STANDARD -> emptyList()
+            NotificationActionStyle.INCLUDE_FAVOURITE -> listOf(
+                CommandButton.Builder(
+                    if (currentTrackIsFavourite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
+                )
+                    .setDisplayName(if (currentTrackIsFavourite) "Remove favourite" else "Favourite")
+                    .setSessionCommand(SessionCommand(COMMAND_TOGGLE_FAVOURITE, android.os.Bundle.EMPTY))
+                    .build()
+            )
+            NotificationActionStyle.INCLUDE_SHUFFLE_REPEAT -> listOf(
+                CommandButton.Builder(
+                    if (player.shuffleModeEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
+                )
+                    .setDisplayName("Shuffle")
+                    .setSessionCommand(SessionCommand(COMMAND_TOGGLE_SHUFFLE, android.os.Bundle.EMPTY))
+                    .build(),
+                CommandButton.Builder(
+                    when (player.repeatMode) {
+                        Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+                        Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+                        else -> CommandButton.ICON_REPEAT_OFF
+                    }
+                )
+                    .setDisplayName("Repeat")
+                    .setSessionCommand(SessionCommand(COMMAND_CYCLE_REPEAT, android.os.Bundle.EMPTY))
+                    .build()
+            )
+        }
+        session.setCustomLayout(buttons)
     }
 
     private fun hasPhysicalUsbAudioDevice(): Boolean {
@@ -761,6 +1033,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
+                .setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener(customFocusListener)
                 .build()
             customFocusRequest = req
@@ -791,36 +1064,48 @@ class MelodyPlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun effectiveSleepTimerGain(): Float {
+        if (dspProcessor.dopPassthroughActive || isDirectUsbSessionActive()) return 1f
+        return playbackSettingsManager.sleepTimerVolumeGain.value.coerceIn(0f, 1f)
+    }
+
     private fun startCrossfadeLoop() {
         fadeJob = serviceScope.launch {
             while (true) {
                 val cfSec = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
                     currentSettings.crossfadeSec
                 } else 0
-                if (cfSec > 0 && player.isPlaying) {
-                    val cfMs = cfSec * 1000L
-                    val now = System.currentTimeMillis()
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                    val remaining = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else Long.MAX_VALUE
+                if (!isPauseResumeFading) {
+                    val sleepGain = effectiveSleepTimerGain()
+                    val crossfadeGain = if (cfSec > 0 && player.isPlaying) {
+                        val cfMs = cfSec * 1000L
+                        val now = System.currentTimeMillis()
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                        val remaining = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else Long.MAX_VALUE
 
-                    val fadeInVol = if (fadeInUntilMs > now) {
-                        val elapsed = (cfMs - (fadeInUntilMs - now)).coerceIn(0L, cfMs)
-                        (elapsed.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+                        val fadeInVol = if (fadeInUntilMs > now) {
+                            val elapsed = (cfMs - (fadeInUntilMs - now)).coerceIn(0L, cfMs)
+                            (elapsed.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            fadeInUntilMs = 0L
+                            1f
+                        }
+
+                        val fadeOutVol = if (dur > cfMs && remaining < cfMs && player.hasNextMediaItem()) {
+                            (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+
+                        minOf(fadeInVol, fadeOutVol)
                     } else {
-                        fadeInUntilMs = 0L
                         1f
                     }
-
-                    val fadeOutVol = if (dur > cfMs && remaining < cfMs && player.hasNextMediaItem()) {
-                        (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        1f
+                    val targetVol = (crossfadeGain * sleepGain).coerceIn(0f, 1f)
+                    if (player.volume != targetVol) {
+                        player.volume = targetVol
                     }
-
-                    player.volume = minOf(fadeInVol, fadeOutVol)
-                } else if (player.volume != 1f) {
-                    player.volume = 1f
                 }
                 delay(50L)
             }
@@ -865,6 +1150,7 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         fadeJob?.cancel()
+        playbackSettingsManager.setSleepTimerVolumeGain(1f)
         if (receiverRegistered) {
             runCatching { unregisterReceiver(deviceConnectReceiver) }
             receiverRegistered = false
@@ -888,6 +1174,9 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     companion object {
         const val ACTION_STOP_AND_EXIT = "com.melody.app.action.STOP_AND_EXIT"
+        const val COMMAND_TOGGLE_FAVOURITE = "com.melody.app.cmd.TOGGLE_FAVOURITE"
+        const val COMMAND_TOGGLE_SHUFFLE = "com.melody.app.cmd.TOGGLE_SHUFFLE"
+        const val COMMAND_CYCLE_REPEAT = "com.melody.app.cmd.CYCLE_REPEAT"
         const val MIN_PCM_BUFFER_DURATION_US = 750_000
         const val MAX_PCM_BUFFER_DURATION_US = 1_500_000
         const val PCM_BUFFER_MULTIPLICATION_FACTOR = 4

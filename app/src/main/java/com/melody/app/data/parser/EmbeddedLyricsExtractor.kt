@@ -95,7 +95,8 @@ object EmbeddedLyricsExtractor {
             val textStart = p
             val textEnd = findNullTerminator(data, p, end, encoding)
             if (textEnd < 0 || textEnd + terminatorWidth(encoding) + 4 > end) break
-            val text = decodeText(data, textStart, textEnd - textStart, encoding).trim()
+            val rawText = decodeText(data, textStart, textEnd - textStart, encoding)
+            val text = LrcParser.cleanLineText(rawText)
             val tsOffset = textEnd + terminatorWidth(encoding)
             val ms = ((data[tsOffset].toLong() and 0xFF) shl 24) or
                 ((data[tsOffset + 1].toLong() and 0xFF) shl 16) or
@@ -223,7 +224,7 @@ object EmbeddedLyricsExtractor {
         if (raw.isBlank()) return null
         val synced = LrcParser.parse(raw)
         if (synced.isNotEmpty()) return ExtractedLyrics.Synced(synced)
-        val plain = raw.lines().map { it.trimEnd() }
+        val plain = raw.lines().map { LrcParser.cleanLineText(it) }
         return if (plain.any { it.isNotBlank() }) ExtractedLyrics.Unsynced(plain) else null
     }
 

@@ -83,6 +83,7 @@ import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.melody.app.audio.ActiveOutputDevice
+import com.melody.app.audio.DefaultSleepTimerOption
 import com.melody.app.audio.DspConfig
 import com.melody.app.data.db.TrackEntity
 import com.melody.app.data.parser.LrcLine
@@ -94,7 +95,10 @@ import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroIcons
+import com.melody.app.ui.metro.MetroLyricsStaticStyle
+import com.melody.app.ui.metro.MetroLyricsSyncedStyle
 import com.melody.app.ui.metro.MetroSlider
+import com.melody.app.ui.metro.MetroSleepTimerSheet
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.Wp10ButtonPlacement
@@ -116,6 +120,17 @@ fun NowPlayingScreen(
     showAudioQualityBadge: Boolean = true,
     controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
+    artworkGesturesEnabled: Boolean = true,
+    showRemainingTime: Boolean = false,
+    showUpNextPreview: Boolean = true,
+    defaultSleepTimerOption: DefaultSleepTimerOption = DefaultSleepTimerOption.MIN_30,
+    fadeOutOnSleepTimer: Boolean = true,
+    sleepTimerFinishCurrentSong: Boolean = false,
+    onToggleFadeOutOnSleepTimer: (Boolean) -> Unit = {},
+    onToggleSleepTimerFinishCurrentSong: (Boolean) -> Unit = {},
+    onStartSleepTimer: ((Int, Boolean) -> Unit)? = null,
+    onCancelSleepTimer: (() -> Unit)? = null,
+    onOpenSleepTimer: (() -> Unit)? = null,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -139,6 +154,14 @@ fun NowPlayingScreen(
     val queue = playback.queue
     val pageCount = queue.size.coerceAtLeast(1)
     val safeIndex = if (queue.isNotEmpty()) playback.currentIndex.coerceIn(0, queue.lastIndex) else 0
+    val nextTrack = remember(queue, safeIndex, playback.repeatMode) {
+        when {
+            queue.size <= 1 -> null
+            safeIndex + 1 < queue.size -> queue[safeIndex + 1]
+            playback.repeatMode == Player.REPEAT_MODE_ALL -> queue.firstOrNull()
+            else -> null
+        }
+    }
     val pagerState = rememberPagerState(initialPage = safeIndex, pageCount = { pageCount })
 
     var showLyrics by remember { mutableStateOf(false) }
@@ -316,7 +339,7 @@ fun NowPlayingScreen(
                                     state = pagerState,
                                     beyondViewportPageCount = 1,
                                     pageSpacing = 12.dp,
-                                    userScrollEnabled = queue.size > 1,
+                                    userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
                                     modifier = Modifier.fillMaxSize()
                                 ) { page ->
                                     val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
@@ -338,7 +361,20 @@ fun NowPlayingScreen(
                                             modifier = Modifier
                                                 .size(landArtSize)
                                                 .background(colors.surfaceElevated)
-                                                .clickable { showLyrics = true }
+                                                .let { mod ->
+                                                    if (artworkGesturesEnabled) {
+                                                        mod.pointerInput(playback.durationMs) {
+                                                            detectTapGestures(
+                                                                onTap = { showLyrics = true },
+                                                                onDoubleTap = { offset ->
+                                                                    val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                                                    val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
+                                                                    onSeek(target)
+                                                                }
+                                                            )
+                                                        }
+                                                    } else mod
+                                                }
                                         )
                                     }
                                 }
@@ -447,6 +483,7 @@ fun NowPlayingScreen(
                                     positionMsFlow = positionMsFlow,
                                     durationMs = playback.durationMs,
                                     sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                    showRemainingTime = showRemainingTime,
                                     onSeek = onSeek
                                 )
                                 Row(
@@ -528,6 +565,7 @@ fun NowPlayingScreen(
                                     positionMsFlow = positionMsFlow,
                                     durationMs = playback.durationMs,
                                     sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                    showRemainingTime = showRemainingTime,
                                     onSeek = onSeek
                                 )
                                 Row(
@@ -583,6 +621,18 @@ fun NowPlayingScreen(
                                     }
                                 }
                             }
+                            if (showUpNextPreview && nextTrack != null && !showLyrics) {
+                                Text(
+                                    text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onBackgroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onOpenQueue)
+                                )
+                            }
                         }
                     }
                 } else {
@@ -625,7 +675,7 @@ fun NowPlayingScreen(
                                 state = pagerState,
                                 beyondViewportPageCount = 1,
                                 pageSpacing = 12.dp,
-                                userScrollEnabled = queue.size > 1,
+                                userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
@@ -647,7 +697,20 @@ fun NowPlayingScreen(
                                         modifier = Modifier
                                             .size(artworkSize)
                                             .background(colors.surfaceElevated)
-                                            .clickable { showLyrics = true }
+                                            .let { mod ->
+                                                if (artworkGesturesEnabled) {
+                                                    mod.pointerInput(playback.durationMs) {
+                                                        detectTapGestures(
+                                                            onTap = { showLyrics = true },
+                                                            onDoubleTap = { offset ->
+                                                                val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                                                val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
+                                                                onSeek(target)
+                                                            }
+                                                        )
+                                                    }
+                                                } else mod
+                                            }
                                     )
                                 }
                             }
@@ -753,6 +816,7 @@ fun NowPlayingScreen(
                             positionMsFlow = positionMsFlow,
                             durationMs = playback.durationMs,
                             sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                            showRemainingTime = showRemainingTime,
                             onSeek = onSeek
                         )
 
@@ -841,6 +905,7 @@ fun NowPlayingScreen(
                             positionMsFlow = positionMsFlow,
                             durationMs = playback.durationMs,
                             sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                            showRemainingTime = showRemainingTime,
                             onSeek = onSeek
                         )
 
@@ -900,6 +965,20 @@ fun NowPlayingScreen(
                         }
                     }
 
+                    if (showUpNextPreview && nextTrack != null && !showLyrics) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenQueue)
+                        )
+                    }
+
                     Spacer(Modifier.height(14.dp))
                     if (!showLyrics) {
                         Spacer(Modifier.weight(0.55f))
@@ -918,15 +997,15 @@ fun NowPlayingScreen(
                     onClick = { showLyrics = !showLyrics }
                 ),
                 MetroAppBarAction(
-                    icon = Icons.Default.Timer,
-                    label = "sleep timer",
-                    active = sleepSec > 0,
-                    onClick = { showSleepDialog = true }
-                ),
-                MetroAppBarAction(
                     icon = Icons.AutoMirrored.Filled.FormatListBulleted,
                     label = "queue",
                     onClick = onOpenQueue
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Timer,
+                    label = "sleep timer",
+                    active = sleepSec > 0,
+                    onClick = { if (onOpenSleepTimer != null) onOpenSleepTimer() else showSleepDialog = true }
                 )
             )
         }
@@ -991,33 +1070,20 @@ fun NowPlayingScreen(
     }
 
     if (showSleepDialog) {
-        AlertDialog(
-            onDismissRequest = { showSleepDialog = false },
-            shape = RectangleShape,
-            title = { Text("sleep timer") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                ) {
-                    listOf(0 to "off", 15 to "15 minutes", 30 to "30 minutes", 60 to "60 minutes").forEach { (mins, label) ->
-                        MetroButton(
-                            text = label,
-                            onClick = {
-                                onSetSleepTimer(mins)
-                                showSleepDialog = false
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
+        MetroSleepTimerSheet(
+            sleepTimerRemainingSec = sleepSec,
+            defaultSleepTimerOption = defaultSleepTimerOption,
+            fadeOutOnSleepTimer = fadeOutOnSleepTimer,
+            finishCurrentSong = sleepTimerFinishCurrentSong,
+            onToggleFadeOut = onToggleFadeOutOnSleepTimer,
+            onToggleFinishCurrentSong = onToggleSleepTimerFinishCurrentSong,
+            onStartSleepTimer = { mins, finish ->
+                if (onStartSleepTimer != null) onStartSleepTimer(mins, finish) else onSetSleepTimer(mins)
             },
-            confirmButton = {
-                MetroButton(
-                    text = "cancel",
-                    onClick = { showSleepDialog = false }
-                )
-            }
+            onCancelSleepTimer = {
+                if (onCancelSleepTimer != null) onCancelSleepTimer() else onSetSleepTimer(0)
+            },
+            onDismissRequest = { showSleepDialog = false }
         )
     }
 }
@@ -1027,12 +1093,18 @@ private fun NowPlayingSeekBar(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     sleepTimerRemainingSecFlow: StateFlow<Int>,
+    showRemainingTime: Boolean = false,
     onSeek: (Long) -> Unit
 ) {
     val colors = LocalMetroColors.current
     val positionMs by positionMsFlow.collectAsState()
     val sleepSec by sleepTimerRemainingSecFlow.collectAsState()
     val duration = durationMs.coerceAtLeast(1L)
+    val rightTimeText = if (showRemainingTime) {
+        "-${formatTime((durationMs - positionMs).coerceAtLeast(0L))}"
+    } else {
+        formatTime(durationMs)
+    }
 
     MetroSlider(
         value = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f),
@@ -1046,7 +1118,7 @@ private fun NowPlayingSeekBar(
         if (sleepSec > 0) {
             Text("sleep ${sleepSec / 60}m", style = MaterialTheme.typography.labelMedium, color = colors.accent)
         }
-        Text(formatTime(durationMs), style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+        Text(rightTimeText, style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
     }
 }
 
@@ -1055,6 +1127,7 @@ private fun Wp10NowPlayingSeekBar(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     sleepTimerRemainingSecFlow: StateFlow<Int>,
+    showRemainingTime: Boolean = false,
     onSeek: (Long) -> Unit
 ) {
     val colors = LocalMetroColors.current
@@ -1062,6 +1135,11 @@ private fun Wp10NowPlayingSeekBar(
     val sleepSec by sleepTimerRemainingSecFlow.collectAsState()
     val duration = durationMs.coerceAtLeast(1L)
     val fraction = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val rightTimeText = if (showRemainingTime) {
+        "-${formatTime((durationMs - positionMs).coerceAtLeast(0L))}"
+    } else {
+        formatTime(durationMs)
+    }
     val currentOnSeek by rememberUpdatedState(onSeek)
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1129,7 +1207,7 @@ private fun Wp10NowPlayingSeekBar(
                 )
             }
             Text(
-                text = formatTime(durationMs),
+                text = rightTimeText,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onBackgroundMuted
             )
@@ -1182,11 +1260,7 @@ private fun InlineLyricsView(
                 }
             }
 
-            val syncedStyle = MaterialTheme.typography.headlineMedium.copy(
-                fontSize = 23.sp,
-                fontWeight = FontWeight.Light,
-                lineHeight = 31.sp
-            )
+            val syncedStyle = MetroLyricsSyncedStyle
 
             LazyColumn(
                 state = listState,
@@ -1203,7 +1277,7 @@ private fun InlineLyricsView(
                     Text(
                         text = line.text.ifBlank { "···" },
                         style = syncedStyle,
-                        color = if (isActive) colors.accent else colors.onBackground.copy(alpha = 0.35f),
+                        color = if (isActive) colors.accent else colors.onBackgroundDisabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSeek(line.timeMs) }
@@ -1214,11 +1288,7 @@ private fun InlineLyricsView(
         }
 
         staticLyrics.isNotEmpty() -> {
-            val staticStyle = MaterialTheme.typography.headlineMedium.copy(
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Light,
-                lineHeight = 29.sp
-            )
+            val staticStyle = MetroLyricsStaticStyle
             LazyColumn(
                 contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

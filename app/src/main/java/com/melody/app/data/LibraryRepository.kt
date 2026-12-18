@@ -9,6 +9,7 @@ import com.melody.app.data.db.MelodyDao
 import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.SafFolderEntity
 import com.melody.app.data.db.TrackEntity
+import com.melody.app.data.parser.M3uSerializer
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.data.scanner.MediaScanner
 import kotlinx.coroutines.flow.Flow
@@ -44,10 +45,19 @@ class LibraryRepository @Inject constructor(
 
     suspend fun getTrackByUri(uri: String): TrackEntity? = dao.getTrackByUri(uri)
 
-    suspend fun rescanLibrary(albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST) {
+    suspend fun deleteTrackById(trackId: Long) = dao.deleteTrackAndRefs(trackId)
+
+    suspend fun rescanLibrary(
+        albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
+        onProgress: ((scanned: Int, total: Int) -> Unit)? = null
+    ) {
+        val hasStoragePermission = scanner.hasStoragePermission()
         val folders = dao.observeSafFolders().first().map { it.treeUri }
         val excluded = dao.observeExcludedFolders().first().map { it.path }
-        scanner.scanAll(
+        if (!hasStoragePermission && folders.isEmpty()) {
+            return
+        }
+        val scanned = scanner.scanAll(
             safTreeUris = folders,
             excludedFolders = excluded,
             albumArtPriority = albumArtPriority,
@@ -55,8 +65,25 @@ class LibraryRepository @Inject constructor(
                 if (batch.isNotEmpty()) {
                     dao.upsertTracksPreservingState(batch)
                 }
-            }
+            },
+            onProgress = onProgress
         )
+        if (hasStoragePermission) {
+            val scannedUris = scanned.mapTo(HashSet(scanned.size)) { it.uri }
+            val existingIds = dao.getAllTrackIds()
+            val scannedIds = if (scannedUris.isEmpty()) {
+                emptySet()
+            } else {
+                dao.getAllTracksOnce()
+                    .asSequence()
+                    .filter { it.uri in scannedUris }
+                    .mapTo(HashSet(scannedUris.size)) { it.id }
+            }
+            val staleIds = existingIds.filter { it !in scannedIds }
+            if (staleIds.isNotEmpty()) {
+                dao.deleteTracksAndRefsChunked(staleIds)
+            }
+        }
     }
 
     suspend fun addExcludedFolder(path: String) {
@@ -71,9 +98,14 @@ class LibraryRepository @Inject constructor(
         rescanLibrary()
     }
 
-    suspend fun addSafFolder(treeUri: String, displayName: String) {
+    suspend fun addSafFolder(
+        treeUri: String,
+        displayName: String,
+        albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
+        onProgress: ((scanned: Int, total: Int) -> Unit)? = null
+    ) {
         dao.insertSafFolder(SafFolderEntity(treeUri = treeUri, displayName = displayName))
-        rescanLibrary()
+        rescanLibrary(albumArtPriority = albumArtPriority, onProgress = onProgress)
     }
 
     suspend fun removeSafFolder(treeUri: String) {
@@ -90,6 +122,38 @@ class LibraryRepository @Inject constructor(
 
     suspend fun recordPlay(trackId: Long) {
         dao.incrementPlayCount(trackId, System.currentTimeMillis())
+    }
+
+    suspend fun clearRecentlyPlayed() = dao.clearRecentlyPlayed()
+
+    suspend fun resetPlayCounts() = dao.resetPlayCounts()
+
+    suspend fun getAllPlaylistsWithTracks(): List<Pair<PlaylistEntity, List<TrackEntity>>> {
+        val playlists = dao.observePlaylists().first()
+        return playlists.map { pl -> pl to dao.observePlaylistTracks(pl.id).first() }
+    }
+
+    suspend fun importM3uPlaylist(name: String, content: String): Int {
+        val uris = M3uSerializer.parseUris(content)
+        if (uris.isEmpty()) return 0
+        val allTracks = dao.getAllTracksOnce()
+        val byUri = allTracks.associateBy { it.uri }
+        val byFileName = allTracks.associateBy { it.uri.substringAfterLast('/').lowercase() }
+        val matchedIds = uris.mapNotNull { entry ->
+            byUri[entry]?.id ?: byFileName[entry.substringAfterLast('/').substringAfterLast('\\').lowercase()]?.id
+        }.distinct()
+        if (matchedIds.isEmpty()) return 0
+        val cleanName = name.trim().ifBlank { "Imported Playlist" }
+        val existing = dao.observePlaylists().first().firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+        if (existing == null) {
+            val id = dao.insertPlaylist(PlaylistEntity(name = cleanName))
+            dao.addTracksToPlaylist(id, matchedIds)
+        } else {
+            val existingIds = dao.observePlaylistTracks(existing.id).first().map { it.id }.toSet()
+            val missing = matchedIds.filter { it !in existingIds }
+            if (missing.isNotEmpty()) dao.addTracksToPlaylist(existing.id, missing)
+        }
+        return matchedIds.size
     }
 
     suspend fun createPlaylist(name: String, initialTrackIds: List<Long> = emptyList()): Long {
@@ -124,12 +188,12 @@ class LibraryRepository @Inject constructor(
 
     suspend fun deleteEqPreset(id: Long) = dao.deleteEqPreset(id)
 
-    suspend fun exportBackupJson(): String {
+    suspend fun exportBackupJson(extraAppSettings: JSONObject? = null): String {
         val allTracks = dao.getAllTracksOnce()
         val playlists = dao.observePlaylists().first()
 
         val root = JSONObject()
-        root.put("version", 1)
+        root.put("version", 2)
 
         val favsArr = JSONArray()
         val playsArr = JSONArray()
@@ -161,10 +225,33 @@ class LibraryRepository @Inject constructor(
             )
         }
         root.put("playlists", playlistsArr)
+
+        if (extraAppSettings != null) {
+            val eqPresetsArr = JSONArray()
+            dao.observeEqPresets().first()
+                .filterNot { it.isBuiltIn }
+                .forEach { preset ->
+                    eqPresetsArr.put(
+                        JSONObject().apply {
+                            put("name", preset.name)
+                            put("bandsJson", preset.bandsJson)
+                            put("preAmpDb", preset.preAmpDb.toDouble())
+                            put("crossfeedEnabled", preset.crossfeedEnabled)
+                            put("crossfeedLevel", preset.crossfeedLevel.toDouble())
+                            put("isBuiltIn", false)
+                        }
+                    )
+                }
+            root.put("eqPresets", eqPresetsArr)
+            root.put("appSettings", extraAppSettings)
+        }
         return root.toString(2)
     }
 
-    suspend fun importBackupJson(rawJson: String): String {
+    suspend fun importBackupJson(
+        rawJson: String,
+        onRestoreAppSettings: (suspend (JSONObject) -> Unit)? = null
+    ): String {
         val root = JSONObject(rawJson)
         val allTracks = dao.getAllTracksOnce()
         val trackByUri = allTracks.associateBy { it.uri }
@@ -242,6 +329,67 @@ class LibraryRepository @Inject constructor(
             }
         }
 
-        return "Restored $favRestored favourites, $playRestored play counts, $playlistsRestored playlists"
+        val existingPresets = dao.observeEqPresets().first()
+        val builtInNames = existingPresets
+            .filter { it.isBuiltIn }
+            .map { it.name.trim().lowercase() }
+            .toSet()
+        val existingCustomByName = existingPresets
+            .filterNot { it.isBuiltIn }
+            .associateBy { it.name.trim().lowercase() }
+            .toMutableMap()
+        var eqPresetsRestored = 0
+        root.optJSONArray("eqPresets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("isBuiltIn", false)) continue
+                val name = obj.optString("name").trim()
+                val bands = obj.optString("bandsJson").ifBlank { obj.optString("bandsSerialized") }.trim()
+                if (name.isBlank() || bands.isBlank()) continue
+                val key = name.lowercase()
+                if (key in builtInNames) continue
+                val preAmp = obj.optDouble("preAmpDb", 0.0).toFloat()
+                val crossfeedEnabled = obj.optBoolean("crossfeedEnabled", false)
+                val crossfeedLevel = obj.optDouble("crossfeedLevel", 0.35).toFloat().coerceIn(0f, 0.75f)
+                val existing = existingCustomByName[key]
+                val entity = if (existing != null) {
+                    existing.copy(
+                        name = name,
+                        bandsJson = bands,
+                        preAmpDb = preAmp,
+                        crossfeedEnabled = crossfeedEnabled,
+                        crossfeedLevel = crossfeedLevel,
+                        isBuiltIn = false
+                    )
+                } else {
+                    EqPresetEntity(
+                        name = name,
+                        bandsJson = bands,
+                        preAmpDb = preAmp,
+                        crossfeedEnabled = crossfeedEnabled,
+                        crossfeedLevel = crossfeedLevel,
+                        isBuiltIn = false
+                    )
+                }
+                val savedId = dao.upsertEqPreset(entity)
+                existingCustomByName[key] = entity.copy(id = savedId)
+                eqPresetsRestored++
+            }
+        }
+
+        val settingsObj = root.optJSONObject("appSettings")
+        val settingsRestored = if (settingsObj != null && onRestoreAppSettings != null) {
+            onRestoreAppSettings(settingsObj)
+            true
+        } else {
+            false
+        }
+
+        val extras = buildList {
+            if (eqPresetsRestored > 0) add("$eqPresetsRestored eq presets")
+            if (settingsRestored) add("settings")
+        }
+        val extraSuffix = if (extras.isNotEmpty()) ", ${extras.joinToString(", ")}" else ""
+        return "Restored $favRestored favourites, $playRestored play counts, $playlistsRestored playlists$extraSuffix"
     }
 }

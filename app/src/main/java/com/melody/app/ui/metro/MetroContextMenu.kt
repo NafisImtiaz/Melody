@@ -311,10 +311,7 @@ fun MetroOverlayHost(
             if (req != null) {
                 val panelBackground = if (colors.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF)
                 val panelTextColor = if (colors.isDark) Color(0xFFFFFFFF) else Color(0xFF111111)
-                val itemStyle = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Light
-                )
+                val itemStyle = MaterialTheme.typography.headlineSmall
                 val bottomInsetPx = WindowInsets.navigationBars.getBottom(density)
                 val isCompactLandscape = rememberIsCompactLandscape()
 
@@ -483,7 +480,7 @@ fun MetroOverlayHost(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = 12.dp)
                 ) {
                     Box(
                         modifier = Modifier

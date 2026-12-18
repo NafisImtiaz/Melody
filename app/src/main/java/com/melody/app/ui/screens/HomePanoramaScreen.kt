@@ -55,6 +55,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Close
@@ -79,8 +80,11 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -124,6 +128,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.melody.app.audio.DefaultSleepTimerOption
 import com.melody.app.data.db.AlbumSummary
 import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.TrackEntity
@@ -141,6 +146,7 @@ import com.melody.app.ui.metro.MetroEaseIn
 import com.melody.app.ui.metro.MetroIcons
 import com.melody.app.ui.metro.MetroMiniPlayer
 import com.melody.app.ui.metro.MetroPanoramaScaffold
+import com.melody.app.ui.metro.MetroSleepTimerSheet
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
@@ -156,6 +162,7 @@ import com.melody.app.ui.metro.metroTilt
 import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import com.melody.app.ui.viewmodel.PlaybackUiState
+import com.melody.app.ui.viewmodel.ScanProgress
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
@@ -166,6 +173,56 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
+
+@Composable
+internal fun MetroScanProgressStrip(
+    scanProgress: ScanProgress,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val trackColor = colors.onBackgroundMuted.copy(alpha = 0.2f)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (scanProgress.total > 0) {
+            val fraction = (scanProgress.scanned.toFloat() / scanProgress.total.toFloat()).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(trackColor, RectangleShape)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .background(colors.accent, RectangleShape)
+                )
+            }
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = colors.accent,
+                trackColor = trackColor,
+                strokeCap = StrokeCap.Butt
+            )
+        }
+        Text(
+            text = if (scanProgress.total > 0) {
+                "scanning library \u00b7 ${scanProgress.scanned} / ${scanProgress.total}"
+            } else {
+                "scanning library..."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onBackgroundMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
 
 private const val HOME_PANORAMA_PAGE_COUNT = 3
 private const val HOME_PANORAMA_VIRTUAL_CYCLES = 2000
@@ -186,6 +243,14 @@ fun HomePanoramaScreen(
     artistWatermarkEnabled: Boolean = true,
     nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     sleepTimerRemainingSec: Int = 0,
+    defaultSleepTimerOption: DefaultSleepTimerOption = DefaultSleepTimerOption.MIN_30,
+    fadeOutOnSleepTimer: Boolean = true,
+    sleepTimerFinishCurrentSong: Boolean = false,
+    onToggleFadeOutOnSleepTimer: (Boolean) -> Unit = {},
+    onToggleSleepTimerFinishCurrentSong: (Boolean) -> Unit = {},
+    onStartSleepTimer: ((Int, Boolean) -> Unit)? = null,
+    onCancelSleepTimer: (() -> Unit)? = null,
+    onOpenSleepTimer: (() -> Unit)? = null,
     onOpenNowPlaying: () -> Unit,
     onOpenLibraryTab: (Int) -> Unit,
     onOpenSearch: () -> Unit = {},
@@ -213,10 +278,14 @@ fun HomePanoramaScreen(
     launchTrigger: Int = 0,
     playLaunchEntrance: Boolean = false,
     onLaunchEntranceConsumed: () -> Unit = {},
-    onEntranceComplete: () -> Unit = {}
+    onEntranceComplete: () -> Unit = {},
+    showUpdateIcon: Boolean = false,
+    onOpenUpdateWindow: () -> Unit = {},
+    scanProgress: ScanProgress = ScanProgress()
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val isCompactLandscape = rememberIsCompactLandscape()
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
@@ -377,7 +446,7 @@ fun HomePanoramaScreen(
                     icon = Icons.Default.Timer,
                     label = "sleep timer",
                     active = sleepTimerRemainingSec > 0,
-                    onClick = { showSleepTimerDialog = true }
+                    onClick = { if (onOpenSleepTimer != null) onOpenSleepTimer() else showSleepTimerDialog = true }
                 )
             )
             1 -> listOf(
@@ -430,7 +499,7 @@ fun HomePanoramaScreen(
                     MetroAppBarAction(
                         icon = Icons.Default.Timer,
                         label = "sleep timer",
-                        onClick = { showSleepTimerDialog = true }
+                        onClick = { if (onOpenSleepTimer != null) onOpenSleepTimer() else showSleepTimerDialog = true }
                     )
                 )
             }
@@ -466,6 +535,33 @@ fun HomePanoramaScreen(
             circular = true,
             landscapeTabs = panoramaTabs,
             onSelectLandscapeTab = ::scrollToPanoramaTab,
+            titleTrailingContent = if (showUpdateIcon) {
+                {
+                    val circleSize = if (isCompactLandscape) 28.dp else 34.dp
+                    val iconSize = if (isCompactLandscape) 15.dp else 18.dp
+                    val opticalTopPad = if (isCompactLandscape) 3.dp else 6.dp
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .padding(top = opticalTopPad)
+                            .size(circleSize)
+                            .border(1.5.dp, colors.accent, CircleShape)
+                            .metroTilt(
+                                enabled = effectiveAnimationsEnabled,
+                                onClick = onOpenUpdateWindow
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowUpward,
+                            contentDescription = "Update available",
+                            tint = colors.accent,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+            } else {
+                null
+            },
             bottomOverlay = {
                 if (registerBottomBar == null) {
                     Column(
@@ -497,97 +593,56 @@ fun HomePanoramaScreen(
             }
         ) { virtualPage ->
             when (wrapPanoramaPageIndex(virtualPage, HOME_PANORAMA_PAGE_COUNT)) {
-                // Pane 0: Now Playing (WP8 / Zune layout)
-                0 -> PanoramaNowPlayingPane(
-                    playback = playback,
-                    positionMsFlow = positionMsFlow,
-                    allTracks = allTracks,
-                    controlStyle = nowPlayingControlStyle,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onOpenQueue = onOpenQueue,
-                    onPlayAll = { onPlayTracks(allTracks, 0) },
-                    onTogglePlayPause = onTogglePlayPause,
-                    onPrevious = onPrevious,
-                    onNext = onNext,
-                    onSeek = onSeek,
-                    onToggleShuffle = onToggleShuffle,
-                    onCycleRepeat = onCycleRepeat,
-                    onToggleFavourite = onToggleFavourite,
-                    onPickSafFolder = onPickSafFolder
-                )
-                // Pane 1: Collection List Hub (WP8.1 Music style)
-                1 -> PanoramaCollectionPane(
-                    animationsEnabled = featherEnabled,
-                    onOpenFavourites = onOpenFavourites,
-                    onOpenLibraryTab = onOpenLibraryTab
-                )
-                // Pane 2: Recently Added / History
-                2 -> PanoramaRecentPane(
-                    recentTracks = recentlyAdded,
-                    animationsEnabled = effectiveAnimationsEnabled,
-                    featherEnabled = featherEnabled,
-                    onPlayTrack = { idx -> onPlayTracks(recentlyAdded, idx) }
-                )
-            }
+                        // Pane 0: Now Playing (WP8 / Zune layout)
+                        0 -> PanoramaNowPlayingPane(
+                            playback = playback,
+                            positionMsFlow = positionMsFlow,
+                            allTracks = allTracks,
+                            controlStyle = nowPlayingControlStyle,
+                            onOpenNowPlaying = onOpenNowPlaying,
+                            onOpenQueue = onOpenQueue,
+                            onPlayAll = { onPlayTracks(allTracks, 0) },
+                            onTogglePlayPause = onTogglePlayPause,
+                            onPrevious = onPrevious,
+                            onNext = onNext,
+                            onSeek = onSeek,
+                            onToggleShuffle = onToggleShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleFavourite = onToggleFavourite,
+                            onPickSafFolder = onPickSafFolder
+                        )
+                        // Pane 1: Collection List Hub (WP8.1 Music style)
+                        1 -> PanoramaCollectionPane(
+                            animationsEnabled = featherEnabled,
+                            onOpenFavourites = onOpenFavourites,
+                            onOpenLibraryTab = onOpenLibraryTab
+                        )
+                        // Pane 2: Recently Added / History
+                        2 -> PanoramaRecentPane(
+                            recentTracks = recentlyAdded,
+                            animationsEnabled = effectiveAnimationsEnabled,
+                            featherEnabled = featherEnabled,
+                            onPlayTrack = { idx -> onPlayTracks(recentlyAdded, idx) }
+                        )
+                    }
         }
 
         if (showSleepTimerDialog) {
-            val options = remember { listOf(0, 15, 30, 45, 60, 90) }
-            Dialog(
-                onDismissRequest = { showSleepTimerDialog = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                        .metroSwivelEntrance(enabled = effectiveAnimationsEnabled)
-                        .border(2.dp, colors.accent)
-                        .background(colors.background)
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "sleep timer",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.onBackground
-                    )
-                    if (sleepTimerRemainingSec > 0) {
-                        val mins = sleepTimerRemainingSec / 60
-                        val secs = sleepTimerRemainingSec % 60
-                        Text(
-                            text = String.format("remaining: %d:%02d", mins, secs),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.accent
-                        )
-                    }
-                    options.forEach { mins ->
-                        val label = if (mins == 0) "off" else "$mins minutes"
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.surfaceElevated)
-                                .clickable {
-                                    onSetSleepTimer(mins)
-                                    showSleepTimerDialog = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onBackground
-                            )
-                        }
-                    }
-                    MetroButton(
-                        text = "close",
-                        onClick = { showSleepTimerDialog = false },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
+            MetroSleepTimerSheet(
+                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                defaultSleepTimerOption = defaultSleepTimerOption,
+                fadeOutOnSleepTimer = fadeOutOnSleepTimer,
+                finishCurrentSong = sleepTimerFinishCurrentSong,
+                onToggleFadeOut = onToggleFadeOutOnSleepTimer,
+                onToggleFinishCurrentSong = onToggleSleepTimerFinishCurrentSong,
+                onStartSleepTimer = { mins, finish ->
+                    if (onStartSleepTimer != null) onStartSleepTimer(mins, finish) else onSetSleepTimer(mins)
+                },
+                onCancelSleepTimer = {
+                    if (onCancelSleepTimer != null) onCancelSleepTimer() else onSetSleepTimer(0)
+                },
+                onDismissRequest = { showSleepTimerDialog = false }
+            )
         }
     }
 }
