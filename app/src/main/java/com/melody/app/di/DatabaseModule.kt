@@ -30,6 +30,12 @@ object DatabaseModule {
         }
     }
 
+    private val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `tracks` ADD COLUMN `favouriteOrder` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMelodyDatabase(@ApplicationContext context: Context): MelodyDatabase {
@@ -37,7 +43,7 @@ object DatabaseModule {
             context,
             MelodyDatabase::class.java,
             "melody_library.db"
-        ).addMigrations(MIGRATION_4_5)
+        ).addMigrations(MIGRATION_4_5, MIGRATION_5_6)
             .fallbackToDestructiveMigrationFrom(1, 2, 3)
             .apply {
                 if (BuildConfig.DEBUG) {

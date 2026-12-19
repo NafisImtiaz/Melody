@@ -1179,6 +1179,60 @@ object MetroIcons {
             }
         }.build()
     }
+
+    val Recents: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MetroRecents",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                // Counter-clockwise history arc (~285 deg) + crisp 90-deg Metro arrow
+                moveTo(7.0f, 7.8f)
+                arcTo(6.5f, 6.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, x1 = 6.7f, y1 = 15.7f)
+                moveTo(6.8f, 4.9f)
+                lineTo(6.8f, 8.0f)
+                lineTo(9.9f, 8.0f)
+                // Crisp geometric clock hands
+                moveTo(12f, 8.2f)
+                lineTo(12f, 12.2f)
+                lineTo(15.2f, 14.0f)
+            }
+        }.build()
+    }
+
+    val Favorites: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MetroFavorites",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Square,
+                strokeLineJoin = StrokeJoin.Miter
+            ) {
+                // Crisp geometric WP8 outlined heart
+                moveTo(12f, 18.6f)
+                lineTo(5.8f, 12.4f)
+                curveTo(4.0f, 10.6f, 4.0f, 7.6f, 5.9f, 5.9f)
+                curveTo(7.6f, 4.4f, 10.3f, 4.6f, 12f, 6.8f)
+                curveTo(13.7f, 4.6f, 16.4f, 4.4f, 18.1f, 5.9f)
+                curveTo(20.0f, 7.6f, 20.0f, 10.6f, 18.2f, 12.4f)
+                close()
+            }
+        }.build()
+    }
 }
 
 /**

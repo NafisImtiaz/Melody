@@ -29,4 +29,13 @@ class BiquadFilterTest {
         assertThat(filter.magnitudeDbAt(20f, 48000)).isLessThan(-20.0)
         assertThat(filter.magnitudeDbAt(4000f, 48000)).isWithin(0.1).of(0.0)
     }
+
+    @Test
+    fun bandPassFilter_hasUnityPeakAtCenterAndAttenuatesAwayFromCenter() {
+        val filter = BiquadFilter()
+        filter.configure(EqFilterType.BAND_PASS, 48000, 1000f, 0f, 2.0f)
+        assertThat(filter.magnitudeDbAt(1000f, 48000)).isWithin(0.05).of(0.0)
+        assertThat(filter.magnitudeDbAt(100f, 48000)).isLessThan(-18.0)
+        assertThat(filter.magnitudeDbAt(10000f, 48000)).isLessThan(-18.0)
+    }
 }

@@ -28,11 +28,20 @@ enum class ReplayGainMode(val label: String) {
     ALBUM("album")
 }
 
+enum class EqMode {
+    GRAPHIC,
+    PARAMETRIC
+}
+
 data class DspConfig(
     val bitPerfectMode: Boolean = false,
     val eqEnabled: Boolean = true,
+    val eqMode: EqMode = EqMode.GRAPHIC,
     val bands: List<EqBandConfig> = defaultEqBands(),
     val preAmpDb: Float = 0f,
+    val parametricBands: List<EqBandConfig> = defaultParametricBands(),
+    val parametricPreAmpDb: Float = 0f,
+    val parametricBypass: Boolean = false,
     val autoPreAmpEnabled: Boolean = true,
     val crossfeedEnabled: Boolean = false,
     val crossfeedLevel: Float = 0.35f, // 0..1
@@ -45,11 +54,20 @@ data class DspConfig(
     val softLimiterEnabled: Boolean = true
 ) {
     companion object {
+        const val MAX_EQ_BANDS = 16
         val DEFAULT_FREQUENCIES = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
 
         fun defaultEqBands(): List<EqBandConfig> = DEFAULT_FREQUENCIES.mapIndexed { idx, freq ->
             EqBandConfig(index = idx, frequencyHz = freq)
         }
+
+        fun defaultParametricBands(): List<EqBandConfig> = listOf(
+            EqBandConfig(index = 0, frequencyHz = 60f, gainDb = 0f, q = 0.71f, type = EqFilterType.LOW_SHELF, enabled = true),
+            EqBandConfig(index = 1, frequencyHz = 250f, gainDb = 0f, q = 1.0f, type = EqFilterType.PEAKING, enabled = true),
+            EqBandConfig(index = 2, frequencyHz = 1000f, gainDb = 0f, q = 1.0f, type = EqFilterType.PEAKING, enabled = true),
+            EqBandConfig(index = 3, frequencyHz = 4000f, gainDb = 0f, q = 1.0f, type = EqFilterType.PEAKING, enabled = true),
+            EqBandConfig(index = 4, frequencyHz = 10000f, gainDb = 0f, q = 0.71f, type = EqFilterType.HIGH_SHELF, enabled = true)
+        )
     }
 }
 
@@ -74,8 +92,8 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     @Volatile
     var visualizerActive: Boolean = false
 
-    private val filters = Array(10) { BiquadFilter() }
-    private val activeFilterScratch = arrayOfNulls<BiquadFilter>(10)
+    private val filters = Array(DspConfig.MAX_EQ_BANDS) { BiquadFilter() }
+    private val activeFilterScratch = arrayOfNulls<BiquadFilter>(DspConfig.MAX_EQ_BANDS)
 
     // Pre-computed 96 log-spaced probe frequencies (20 Hz .. 20 kHz) for zero-allocation headroom detection
     private val headroomProbeFreqs = FloatArray(96) { i ->
@@ -84,6 +102,9 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     @Volatile
     private var autoHeadroomDb: Double = 0.0
+
+    private val _autoHeadroomDbFlow = MutableStateFlow(0f)
+    val autoHeadroomDbFlow: StateFlow<Float> = _autoHeadroomDbFlow.asStateFlow()
 
     @Volatile
     private var gainSmoothingCoeff: Double = 1.0 - exp(-1.0 / (0.010 * 48000.0))
@@ -130,20 +151,32 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         return !hasAnyActiveStage(cfg)
     }
 
+    private fun isBandEffectivelyActive(band: EqBandConfig): Boolean =
+        band.enabled && (band.gainDb != 0f || !band.type.supportsGain)
+
+    private fun effectivePreAmpDb(cfg: DspConfig): Float = when {
+        cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass -> 0f
+        cfg.eqMode == EqMode.PARAMETRIC -> cfg.parametricPreAmpDb.coerceIn(-18f, 6f)
+        else -> cfg.preAmpDb.coerceIn(-12f, 12f)
+    }
+
+    private fun hasAnyActiveEqBand(cfg: DspConfig): Boolean {
+        if (!cfg.eqEnabled) return false
+        if (cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass) return false
+        val bands = if (cfg.eqMode == EqMode.PARAMETRIC) cfg.parametricBands else cfg.bands
+        val limit = minOf(bands.size, filters.size)
+        for (i in 0 until limit) {
+            if (isBandEffectivelyActive(bands[i])) return true
+        }
+        return false
+    }
+
     private fun hasAnyActiveStage(cfg: DspConfig): Boolean {
         if (cfg.softLimiterEnabled || cfg.monoDownmixEnabled) return true
-        if (cfg.preAmpDb != 0f || cfg.balance != 0f) return true
+        if (effectivePreAmpDb(cfg) != 0f || cfg.balance != 0f) return true
         if (cfg.replayGainMode != ReplayGainMode.OFF) return true
         if (cfg.crossfeedEnabled && cfg.crossfeedLevel > 0f) return true
-        if (cfg.eqEnabled && cfg.bands.any {
-                it.enabled && (
-                    it.gainDb != 0f ||
-                        it.type == EqFilterType.LOW_CUT ||
-                        it.type == EqFilterType.HIGH_CUT ||
-                        it.type == EqFilterType.NOTCH
-                    )
-            }
-        ) return true
+        if (hasAnyActiveEqBand(cfg)) return true
         return false
     }
 
@@ -156,14 +189,17 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     internal fun getAutoHeadroomDb(): Double = autoHeadroomDb
 
+    fun getAutoHeadroomDbValue(): Float = autoHeadroomDb.toFloat()
+
     private fun computeTargetMasterGain(cfg: DspConfig): Double {
         val rgDb = when (cfg.replayGainMode) {
             ReplayGainMode.OFF -> 0.0
             ReplayGainMode.TRACK -> (cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
             ReplayGainMode.ALBUM -> (cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
         }
-        val eqHeadroom = if (cfg.eqEnabled && cfg.autoPreAmpEnabled) autoHeadroomDb else 0.0
-        val preAmp = cfg.preAmpDb.coerceIn(-12f, 12f).toDouble()
+        val isPeqBypassed = cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass
+        val eqHeadroom = if (cfg.eqEnabled && !isPeqBypassed && cfg.autoPreAmpEnabled) autoHeadroomDb else 0.0
+        val preAmp = effectivePreAmpDb(cfg).toDouble()
         val totalGainDb = (preAmp + eqHeadroom + rgDb).coerceIn(-36.0, 18.0)
         return 10.0.pow(totalGainDb / 20.0)
     }
@@ -172,15 +208,31 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
         activeSampleRateHz = sr
         val cfg = config
-        cfg.bands.forEachIndexed { index, band ->
-            if (index < filters.size) {
-                val clampedGain = band.gainDb.coerceIn(-12f, 12f)
+        val isParametric = cfg.eqMode == EqMode.PARAMETRIC
+        val isPeqBypassed = isParametric && cfg.parametricBypass
+        val activeBands = if (isParametric) cfg.parametricBands else cfg.bands
+        val maxGain = if (isParametric) 15f else 12f
+        val minQ = if (isParametric) 0.1f else 0.3f
+        val maxQ = if (isParametric) 18.0f else 10.0f
+
+        for (index in filters.indices) {
+            val band = activeBands.getOrNull(index)
+            if (band != null && cfg.eqEnabled && !isPeqBypassed && band.enabled) {
+                val clampedGain = if (band.type.supportsGain) band.gainDb.coerceIn(-maxGain, maxGain) else 0f
                 filters[index].configure(
                     type = band.type,
                     sampleRateHz = sr,
-                    freqHz = band.frequencyHz,
-                    gainDb = if (cfg.eqEnabled && band.enabled) clampedGain else 0f,
-                    q = band.q
+                    freqHz = band.frequencyHz.coerceIn(20f, 20000f),
+                    gainDb = clampedGain,
+                    q = band.q.coerceIn(minQ, maxQ)
+                )
+            } else {
+                filters[index].configure(
+                    type = EqFilterType.PEAKING,
+                    sampleRateHz = sr,
+                    freqHz = 1000f,
+                    gainDb = 0f,
+                    q = 1.0f
                 )
             }
         }
@@ -188,20 +240,14 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         // Evaluate combined EQ magnitude response across 96 log-spaced frequencies (20 Hz .. 20 kHz)
         // so overlapping boosted bands are attenuated automatically to prevent clipping.
         var maxCombinedDb = 0.0
-        if (cfg.eqEnabled && cfg.autoPreAmpEnabled) {
-            val bands = cfg.bands
+        if (cfg.eqEnabled && !isPeqBypassed && cfg.autoPreAmpEnabled) {
+            val limit = minOf(activeBands.size, filters.size)
             for (p in headroomProbeFreqs.indices) {
                 val freq = headroomProbeFreqs[p]
                 var totalDb = 0.0
-                for (b in filters.indices) {
-                    val band = bands.getOrNull(b)
-                    if (band != null && band.enabled && (
-                            band.gainDb != 0f ||
-                                band.type == EqFilterType.LOW_CUT ||
-                                band.type == EqFilterType.HIGH_CUT ||
-                                band.type == EqFilterType.NOTCH
-                            )
-                    ) {
+                for (b in 0 until limit) {
+                    val band = activeBands[b]
+                    if (isBandEffectivelyActive(band)) {
                         totalDb += filters[b].magnitudeDbAt(freq, sr)
                     }
                 }
@@ -211,7 +257,16 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             }
         }
         val peakBoostDb = max(0.0, maxCombinedDb)
-        autoHeadroomDb = if (peakBoostDb > 0.0) -peakBoostDb else 0.0
+        autoHeadroomDb = if (peakBoostDb > 0.0) {
+            if (isParametric) {
+                -(peakBoostDb + 0.5).coerceAtMost(24.0)
+            } else {
+                -peakBoostDb
+            }
+        } else {
+            0.0
+        }
+        _autoHeadroomDbFlow.value = autoHeadroomDb.toFloat()
         gainSmoothingCoeff = 1.0 - exp(-1.0 / (0.010 * sr.toDouble()))
 
         // Crossfeed: ~300 microseconds delay, 700Hz low-pass
@@ -272,10 +327,10 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val outBuffer = replaceOutputBuffer(frameCount * channels * outBytesPerSample)
         val fftSubscribed = visualizerActive && _spectrumFlow.subscriptionCount.value > 0
 
-        val isFastPassThrough = !cfg.eqEnabled &&
+        val isFastPassThrough = !hasAnyActiveEqBand(cfg) &&
             !cfg.softLimiterEnabled &&
             !cfg.monoDownmixEnabled &&
-            cfg.preAmpDb == 0f &&
+            effectivePreAmpDb(cfg) == 0f &&
             cfg.balance == 0f &&
             cfg.replayGainMode == ReplayGainMode.OFF &&
             !cfg.crossfeedEnabled &&
@@ -336,17 +391,11 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
 
         var activeFilterCount = 0
-        if (cfg.eqEnabled) {
-            val bands = cfg.bands
-            for (b in filters.indices) {
-                val band = bands.getOrNull(b)
-                if (band != null && band.enabled && (
-                        band.gainDb != 0f ||
-                            band.type == EqFilterType.LOW_CUT ||
-                            band.type == EqFilterType.HIGH_CUT ||
-                            band.type == EqFilterType.NOTCH
-                        )
-                ) {
+        if (cfg.eqEnabled && !(cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass)) {
+            val bands = if (cfg.eqMode == EqMode.PARAMETRIC) cfg.parametricBands else cfg.bands
+            val limit = minOf(bands.size, filters.size)
+            for (b in 0 until limit) {
+                if (isBandEffectivelyActive(bands[b])) {
                     activeFilterScratch[activeFilterCount++] = filters[b]
                 }
             }

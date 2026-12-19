@@ -31,13 +31,19 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -79,8 +85,10 @@ import com.melody.app.audio.BiquadFilter
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
 import com.melody.app.audio.EqFilterType
+import com.melody.app.audio.EqMode
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.data.db.EqPresetEntity
+import com.melody.app.data.parser.ParametricEqPreset
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroHapticsEnabled
@@ -124,8 +132,12 @@ fun EqualizerDspScreen(
     spectrumBars: FloatArray,
     presets: List<EqPresetEntity>,
     activePresetName: String? = "Flat",
+    parametricPresets: List<ParametricEqPreset> = emptyList(),
+    activeParametricPresetName: String? = "flat",
+    autoHeadroomDb: Float = 0f,
     onBack: () -> Unit,
     onToggleEqEnabled: (Boolean) -> Unit,
+    onSetEqMode: (EqMode) -> Unit = {},
     onBandGainChange: (Int, Float) -> Unit,
     onPreAmpChange: (Float) -> Unit,
     onResetEq: () -> Unit,
@@ -136,6 +148,17 @@ fun EqualizerDspScreen(
     onDeletePreset: (EqPresetEntity) -> Unit,
     onImportEq: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
     onExportEq: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    onSetParametricBypass: (Boolean) -> Unit = {},
+    onSetParametricPreAmpDb: (Float) -> Unit = {},
+    onAddParametricBand: () -> Int = { -1 },
+    onRemoveParametricBand: (Int) -> Unit = {},
+    onUpdateParametricBand: (Int, (EqBandConfig) -> EqBandConfig) -> Unit = { _, _ -> },
+    onResetParametricEq: () -> Unit = {},
+    onApplyParametricPreset: (ParametricEqPreset) -> Unit = {},
+    onSaveParametricPreset: (String) -> Unit = {},
+    onDeleteParametricPreset: (String) -> Unit = {},
+    onImportParametricEq: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    onExportParametricEq: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
     onOpenAudioSettings: () -> Unit = {},
     onToggleAutoPreAmp: (Boolean) -> Unit = {},
     onSetReplayGainMode: (ReplayGainMode) -> Unit = {},
@@ -154,8 +177,12 @@ fun EqualizerDspScreen(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
 
     var selectedBandIndex by remember { mutableIntStateOf(0) }
+    var selectedPeqBandIndex by remember { mutableIntStateOf(0) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
+    var showSavePeqDialog by remember { mutableStateOf(false) }
+    var peqPresetName by remember { mutableStateOf("") }
+    var showPeqPresetsSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
     var builtInMenuExpanded by remember { mutableStateOf(false) }
@@ -187,6 +214,25 @@ fun EqualizerDspScreen(
         }
     }
 
+    val importPeqLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportParametricEq(uri) { msg ->
+                selectedPeqBandIndex = 0
+                statusBanner = msg
+            }
+        }
+    }
+
+    val exportPeqLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            onExportParametricEq(uri) { msg -> statusBanner = msg }
+        }
+    }
+
     val eqControlsEnabled = dspConfig.eqEnabled && !dspConfig.bitPerfectMode
     val effectsEnabled = !dspConfig.bitPerfectMode
 
@@ -207,12 +253,23 @@ fun EqualizerDspScreen(
     val currentEqEnabled by rememberUpdatedState(dspConfig.eqEnabled)
     val currentBitPerfect by rememberUpdatedState(dspConfig.bitPerfectMode)
     val currentAutoPreAmp by rememberUpdatedState(dspConfig.autoPreAmpEnabled)
+    val currentSoftLimiter by rememberUpdatedState(dspConfig.softLimiterEnabled)
+    val currentParametricBypass by rememberUpdatedState(dspConfig.parametricBypass)
     val currentToggleAutoPreAmp by rememberUpdatedState(onToggleAutoPreAmp)
+    val currentSetSoftLimiter by rememberUpdatedState(onSetSoftLimiterEnabled)
+    val currentSetParametricBypass by rememberUpdatedState(onSetParametricBypass)
+    val currentAddParametricBand by rememberUpdatedState(onAddParametricBand)
+    val currentResetParametricEq by rememberUpdatedState(onResetParametricEq)
     val currentResetEq by rememberUpdatedState(onResetEq)
     val currentResetEffects by rememberUpdatedState(onResetEffects)
 
     val currentPage = pagerState.currentPage
-    val primaryActions = remember(currentPage, dspConfig.autoPreAmpEnabled, dspConfig.bitPerfectMode) {
+    val primaryActions = remember(
+        currentPage,
+        dspConfig.autoPreAmpEnabled,
+        dspConfig.bitPerfectMode,
+        dspConfig.parametricBands.size
+    ) {
         when (currentPage) {
             0 -> listOf(
                 MetroAppBarAction(
@@ -238,6 +295,42 @@ fun EqualizerDspScreen(
                     onClick = currentResetEq
                 )
             )
+            1 -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Tune,
+                    label = "presets",
+                    onClick = { showPeqPresetsSheet = true }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Add,
+                    label = "add band",
+                    onClick = {
+                        if (currentBitPerfect) {
+                            statusBanner = "TrueSource mode is active — dsp is bypassed"
+                        } else {
+                            val newIdx = currentAddParametricBand()
+                            if (newIdx >= 0) {
+                                selectedPeqBandIndex = newIdx
+                            } else {
+                                statusBanner = "maximum 16 bands reached"
+                            }
+                        }
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Save,
+                    label = "save",
+                    onClick = { showSavePeqDialog = true }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.RestartAlt,
+                    label = "reset",
+                    onClick = {
+                        currentResetParametricEq()
+                        selectedPeqBandIndex = 0
+                    }
+                )
+            )
             2 -> listOf(
                 MetroAppBarAction(
                     icon = Icons.Default.RestartAlt,
@@ -249,9 +342,17 @@ fun EqualizerDspScreen(
         }
     }
 
-    val secondaryActions = remember(currentPage, canRenameCurrent, activeSavedMatch) {
-        if (currentPage == 0) {
-            listOf(
+    val secondaryActions = remember(
+        currentPage,
+        canRenameCurrent,
+        activeSavedMatch,
+        dspConfig.autoPreAmpEnabled,
+        dspConfig.softLimiterEnabled,
+        dspConfig.parametricBypass,
+        dspConfig.bitPerfectMode
+    ) {
+        when (currentPage) {
+            0 -> listOf(
                 MetroAppBarAction(
                     icon = Icons.Default.Edit,
                     label = "rename preset",
@@ -265,8 +366,58 @@ fun EqualizerDspScreen(
                     }
                 )
             )
-        } else {
-            emptyList()
+            1 -> listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.FileDownload,
+                    label = "import autoeq (.txt)",
+                    onClick = {
+                        if (currentBitPerfect) {
+                            statusBanner = "TrueSource mode is active — dsp is bypassed"
+                        } else {
+                            importPeqLauncher.launch(arrayOf("text/plain", "*/*"))
+                        }
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.FileUpload,
+                    label = "export autoeq (.txt)",
+                    onClick = { exportPeqLauncher.launch("melody_peq.txt") }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Shield,
+                    label = if (dspConfig.autoPreAmpEnabled) "auto preamp: on" else "auto preamp: off",
+                    onClick = {
+                        if (currentBitPerfect) {
+                            statusBanner = "TrueSource mode is active — dsp is bypassed"
+                        } else {
+                            currentToggleAutoPreAmp(!currentAutoPreAmp)
+                        }
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.GraphicEq,
+                    label = if (dspConfig.softLimiterEnabled) "soft limiter: on" else "soft limiter: off",
+                    onClick = {
+                        if (currentBitPerfect) {
+                            statusBanner = "TrueSource mode is active — dsp is bypassed"
+                        } else {
+                            currentSetSoftLimiter(!currentSoftLimiter)
+                        }
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.CompareArrows,
+                    label = if (dspConfig.parametricBypass) "a/b bypass: on" else "a/b bypass: off",
+                    onClick = {
+                        if (currentBitPerfect) {
+                            statusBanner = "TrueSource mode is active — dsp is bypassed"
+                        } else {
+                            currentSetParametricBypass(!currentParametricBypass)
+                        }
+                    }
+                )
+            )
+            else -> emptyList()
         }
     }
 
@@ -371,9 +522,15 @@ fun EqualizerDspScreen(
                             color = colors.onBackground
                         )
                         MetroToggleSwitch(
-                            checked = dspConfig.eqEnabled,
+                            checked = dspConfig.eqEnabled && dspConfig.eqMode == EqMode.GRAPHIC,
                             enabled = !dspConfig.bitPerfectMode,
-                            onCheckedChange = onToggleEqEnabled
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    onSetEqMode(EqMode.GRAPHIC)
+                                } else {
+                                    onToggleEqEnabled(false)
+                                }
+                            }
                         )
                     }
 
@@ -648,39 +805,20 @@ fun EqualizerDspScreen(
                     }
                 }
 
-                // Pivot 1: Parametric EQ (Coming Soon)
-                1 -> Column(
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.Start,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .border(1.5.dp, colors.accent, RectangleShape)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "COMING SOON",
-                            style = MetroEyebrowStyle,
-                            color = colors.accent
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "parametric equalizer",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.onBackground
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "custom frequency, q factor, filter types, and autoeq .txt profile import are planned for a future update.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onBackgroundMuted
-                    )
-                }
+                // Pivot 1: 16-Band Parametric EQ
+                1 -> ParametricEqPane(
+                    dspConfig = dspConfig,
+                    activePresetName = activeParametricPresetName,
+                    autoHeadroomDb = autoHeadroomDb,
+                    selectedBandIndex = selectedPeqBandIndex,
+                    statusBanner = statusBanner,
+                    onSelectBand = { selectedPeqBandIndex = it },
+                    onSetEqMode = onSetEqMode,
+                    onToggleEqEnabled = onToggleEqEnabled,
+                    onUpdateBand = onUpdateParametricBand,
+                    onRemoveBand = onRemoveParametricBand,
+                    onSetParametricPreAmpDb = onSetParametricPreAmpDb
+                )
 
                 // Pivot 2: Effects (Dynamics & Stereo Imaging)
                 else -> Column(
@@ -1072,6 +1210,58 @@ fun EqualizerDspScreen(
                 }
             }
         }
+    }
+
+    if (showPeqPresetsSheet) {
+        ParametricPresetsSheet(
+            presets = parametricPresets,
+            activePresetName = activeParametricPresetName,
+            controlsEnabled = !dspConfig.bitPerfectMode,
+            onApplyPreset = { preset ->
+                onApplyParametricPreset(preset)
+                selectedPeqBandIndex = 0
+            },
+            onDeletePreset = onDeleteParametricPreset,
+            onDismiss = { showPeqPresetsSheet = false }
+        )
+    }
+
+    if (showSavePeqDialog) {
+        AlertDialog(
+            onDismissRequest = { showSavePeqDialog = false },
+            shape = RectangleShape,
+            title = { Text("save parametric preset") },
+            text = {
+                OutlinedTextField(
+                    value = peqPresetName,
+                    onValueChange = { peqPresetName = it },
+                    placeholder = { Text("preset name") },
+                    singleLine = true,
+                    shape = RectangleShape
+                )
+            },
+            confirmButton = {
+                MetroButton(
+                    text = "save",
+                    accent = true,
+                    onClick = {
+                        val trimmed = peqPresetName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onSaveParametricPreset(trimmed)
+                            statusBanner = "saved preset: $trimmed"
+                        }
+                        peqPresetName = ""
+                        showSavePeqDialog = false
+                    }
+                )
+            },
+            dismissButton = {
+                MetroButton(
+                    text = "cancel",
+                    onClick = { showSavePeqDialog = false }
+                )
+            }
+        )
     }
 
     if (showSaveDialog) {

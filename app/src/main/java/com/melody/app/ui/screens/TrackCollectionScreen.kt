@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,20 +49,28 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -68,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.melody.app.data.db.PlaylistEntity
@@ -87,6 +98,107 @@ import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
 import com.melody.app.ui.metro.rememberIsCompactLandscape
 
+internal class TrackReorderController(
+    initialTracks: List<TrackEntity>,
+    private val headerItemCount: Int,
+    private val fallbackRowHeightPx: Float,
+    private val listState: LazyListState,
+    private val onCommitOrder: (List<Long>) -> Unit
+) {
+    var orderedTracks by mutableStateOf(initialTracks)
+        private set
+    var draggedTrackId by mutableStateOf<Long?>(null)
+        private set
+    var draggedIndex by mutableIntStateOf(-1)
+        private set
+    var dragOffsetY by mutableFloatStateOf(0f)
+        private set
+
+    val isDragging: Boolean
+        get() = draggedTrackId != null
+
+    fun syncFromSource(source: List<TrackEntity>) {
+        if (draggedTrackId == null) {
+            orderedTracks = source
+        }
+    }
+
+    fun startDrag(trackId: Long) {
+        val idx = orderedTracks.indexOfFirst { it.id == trackId }
+        if (idx < 0) return
+        draggedTrackId = trackId
+        draggedIndex = idx
+        dragOffsetY = 0f
+    }
+
+    fun dragBy(deltaY: Float, onSwap: () -> Unit = {}) {
+        val currentIdx = draggedIndex
+        if (draggedTrackId == null || currentIdx !in orderedTracks.indices) return
+        dragOffsetY += deltaY
+        val itemH = listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == currentIdx + headerItemCount }
+            ?.size
+            ?.toFloat()
+            ?: fallbackRowHeightPx
+        val threshold = (itemH * 0.55f).coerceAtLeast(32f)
+
+        var idx = currentIdx
+        while (dragOffsetY > threshold && idx < orderedTracks.lastIndex) {
+            val next = orderedTracks.toMutableList()
+            val moved = next.removeAt(idx)
+            next.add(idx + 1, moved)
+            orderedTracks = next
+            idx += 1
+            draggedIndex = idx
+            dragOffsetY -= itemH
+            onSwap()
+        }
+        while (dragOffsetY < -threshold && idx > 0) {
+            val next = orderedTracks.toMutableList()
+            val moved = next.removeAt(idx)
+            next.add(idx - 1, moved)
+            orderedTracks = next
+            idx -= 1
+            draggedIndex = idx
+            dragOffsetY += itemH
+            onSwap()
+        }
+    }
+
+    fun finishDrag() {
+        if (draggedTrackId == null) return
+        val finalIds = orderedTracks.map { it.id }
+        draggedTrackId = null
+        draggedIndex = -1
+        dragOffsetY = 0f
+        onCommitOrder(finalIds)
+    }
+}
+
+@Composable
+internal fun rememberTrackReorderController(
+    tracks: List<TrackEntity>,
+    headerItemCount: Int,
+    listState: LazyListState,
+    onCommitOrder: (List<Long>) -> Unit
+): TrackReorderController {
+    val fallbackRowHeightPx = with(LocalDensity.current) { 64.dp.toPx() }
+    val latestOnCommit by rememberUpdatedState(onCommitOrder)
+    val controller = remember(headerItemCount, listState, fallbackRowHeightPx) {
+        TrackReorderController(
+            initialTracks = tracks,
+            headerItemCount = headerItemCount,
+            fallbackRowHeightPx = fallbackRowHeightPx,
+            listState = listState,
+            onCommitOrder = { latestOnCommit(it) }
+        )
+    }
+    LaunchedEffect(tracks) {
+        controller.syncFromSource(tracks)
+    }
+    return controller
+}
+
 /**
  * Shared Windows Phone Metro track list screen used for Albums, Playlists, Favourites, and Most Played.
  */
@@ -103,7 +215,10 @@ fun TrackCollectionScreen(
     heroContent: (@Composable (Modifier) -> Unit)? = null,
     landscapeDualPane: Boolean = false,
     landscapeEyebrow: String? = null,
+    enableSelectionReorder: Boolean = false,
     onRemoveTrack: ((TrackEntity) -> Unit)? = null,
+    onRemoveTracks: ((List<Long>) -> Unit)? = null,
+    onReorderTracks: ((List<Long>) -> Unit)? = null,
     extraPrimaryActions: List<MetroAppBarAction> = emptyList(),
     secondaryActions: List<MetroAppBarAction> = emptyList(),
     miniPlayer: (@Composable () -> Unit)? = null,
@@ -119,30 +234,102 @@ fun TrackCollectionScreen(
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val heroBoxHeight = if (isCompactLandscape) 144.dp else 232.dp
     val heroArtSize = if (isCompactLandscape) 136.dp else 220.dp
 
-    val appBarActions = remember(tracks.isNotEmpty(), extraPrimaryActions, onPlayAll, onShuffleAll) {
-        listOf(
-            MetroAppBarAction(
-                icon = Icons.Default.PlayArrow,
-                label = "play all",
-                onClick = { if (tracks.isNotEmpty()) onPlayAll() }
-            ),
-            MetroAppBarAction(
-                icon = Icons.Default.Shuffle,
-                label = "shuffle",
-                onClick = { if (tracks.isNotEmpty()) onShuffleAll() }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedRemoveIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    LaunchedEffect(tracks.isEmpty()) {
+        if (tracks.isEmpty() && isSelectionMode) {
+            isSelectionMode = false
+            selectedRemoveIds = emptySet()
+        }
+    }
+
+    BackHandler(enabled = enableSelectionReorder && isSelectionMode) {
+        selectedRemoveIds = emptySet()
+        isSelectionMode = false
+    }
+
+    val appBarActions = remember(
+        tracks.isNotEmpty(),
+        enableSelectionReorder,
+        isSelectionMode,
+        selectedRemoveIds,
+        extraPrimaryActions,
+        onPlayAll,
+        onShuffleAll,
+        onRemoveTracks
+    ) {
+        if (enableSelectionReorder && isSelectionMode) {
+            listOf(
+                MetroAppBarAction(
+                    icon = Icons.Default.Delete,
+                    label = "remove",
+                    active = selectedRemoveIds.isNotEmpty(),
+                    onClick = {
+                        if (selectedRemoveIds.isNotEmpty()) {
+                            onRemoveTracks?.invoke(selectedRemoveIds.toList())
+                        }
+                        selectedRemoveIds = emptySet()
+                        isSelectionMode = false
+                    }
+                ),
+                MetroAppBarAction(
+                    icon = Icons.Default.Close,
+                    label = "cancel",
+                    onClick = {
+                        selectedRemoveIds = emptySet()
+                        isSelectionMode = false
+                    }
+                )
             )
-        ) + extraPrimaryActions
+        } else {
+            buildList {
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.PlayArrow,
+                        label = "play all",
+                        onClick = { if (tracks.isNotEmpty()) onPlayAll() }
+                    )
+                )
+                add(
+                    MetroAppBarAction(
+                        icon = Icons.Default.Shuffle,
+                        label = "shuffle",
+                        onClick = { if (tracks.isNotEmpty()) onShuffleAll() }
+                    )
+                )
+                if (enableSelectionReorder) {
+                    add(
+                        MetroAppBarAction(
+                            icon = Icons.AutoMirrored.Filled.PlaylistAddCheck,
+                            label = "select",
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    selectedRemoveIds = emptySet()
+                                    isSelectionMode = true
+                                }
+                            }
+                        )
+                    )
+                }
+                addAll(extraPrimaryActions)
+            }
+        }
+    }
+    val effectiveSecondaryActions = remember(enableSelectionReorder, isSelectionMode, secondaryActions) {
+        if (enableSelectionReorder && isSelectionMode) emptyList() else secondaryActions
     }
     val registerBottomBar = com.melody.app.ui.metro.LocalMetroBottomBarRegistrar.current
     if (registerBottomBar != null) {
-        androidx.compose.runtime.LaunchedEffect(appBarActions, secondaryActions) {
+        androidx.compose.runtime.LaunchedEffect(appBarActions, effectiveSecondaryActions) {
             registerBottomBar(
                 com.melody.app.ui.metro.MetroBottomBarConfig(
                     primaryActions = appBarActions,
-                    secondaryActions = secondaryActions
+                    secondaryActions = effectiveSecondaryActions
                 )
             )
         }
@@ -367,9 +554,16 @@ fun TrackCollectionScreen(
         }
 
         val listState = rememberLazyListState()
+        val reorderController = rememberTrackReorderController(
+            tracks = tracks,
+            headerItemCount = if (showAlbumHeader) 1 else 0,
+            listState = listState,
+            onCommitOrder = { orderedIds -> onReorderTracks?.invoke(orderedIds) }
+        )
+        val displayTracks = if (enableSelectionReorder) reorderController.orderedTracks else tracks
         val heroHeightPx = with(LocalDensity.current) { heroBoxHeight.toPx() }
 
-        if (tracks.isEmpty()) {
+        if (displayTracks.isEmpty()) {
             if (showAlbumHeader) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -446,16 +640,65 @@ fun TrackCollectionScreen(
                     }
                 }
                 itemsIndexed(
-                    items = tracks,
-                    key = { idx, t -> "${t.id}_$idx" },
+                    items = displayTracks,
+                    key = { idx, t -> if (enableSelectionReorder) t.id else "${t.id}_$idx" },
                     contentType = { _, _ -> "collection_track" }
                 ) { idx, track ->
+                    val isChecked = track.id in selectedRemoveIds
+                    val isDragged = enableSelectionReorder && reorderController.draggedTrackId == track.id
+                    val dragModifier = if (enableSelectionReorder && isSelectionMode) {
+                        Modifier
+                            .pointerInput(track.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        reorderController.startDrag(track.id)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        reorderController.dragBy(dragAmount.y) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    },
+                                    onDragEnd = { reorderController.finishDrag() },
+                                    onDragCancel = { reorderController.finishDrag() }
+                                )
+                            }
+                            .clickable {
+                                if (!reorderController.isDragging) {
+                                    selectedRemoveIds = if (isChecked) {
+                                        selectedRemoveIds - track.id
+                                    } else {
+                                        selectedRemoveIds + track.id
+                                    }
+                                }
+                            }
+                    } else {
+                        Modifier.metroTilt { onPlayAt(idx) }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (!isDragged) Modifier.animateItem() else Modifier)
+                            .zIndex(if (isDragged) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragged) reorderController.dragOffsetY else 0f
+                                val scale = if (isDragged) 1.02f else 1f
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .then(
+                                if (isDragged) {
+                                    Modifier
+                                        .background(colors.surfaceElevated, RectangleShape)
+                                        .border(1.dp, colors.accent, RectangleShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .metroListEntrance(idx, featherEnabled)
-                            .metroTilt { onPlayAt(idx) }
+                            .then(dragModifier)
                             .padding(vertical = 4.dp)
                     ) {
                         Box(
@@ -515,7 +758,10 @@ fun TrackCollectionScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onBackgroundMuted
                         )
-                        if (onRemoveTrack != null) {
+                        if (enableSelectionReorder && isSelectionMode && !reorderController.isDragging) {
+                            Spacer(Modifier.width(12.dp))
+                            MetroSquareCheckbox(checked = isChecked)
+                        } else if (onRemoveTrack != null) {
                             IconButton(onClick = { onRemoveTrack(track) }) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -534,7 +780,7 @@ fun TrackCollectionScreen(
             miniPlayer?.invoke()
             MetroAppBar(
                 primaryActions = appBarActions,
-                secondaryActions = secondaryActions
+                secondaryActions = effectiveSecondaryActions
             )
         }
     }
@@ -562,6 +808,7 @@ fun PlaylistDetailScreen(
     onRemoveTracks: (List<Long>) -> Unit = { ids ->
         ids.forEach { id -> playlistTracks.find { it.id == id }?.let(onRemoveTrack) }
     },
+    onReorderTracks: (List<Long>) -> Unit = {},
     onPlayNext: (List<TrackEntity>) -> Unit = {},
     onAddToQueue: (List<TrackEntity>) -> Unit = {},
     onChangeArt: () -> Unit,
@@ -839,14 +1086,23 @@ fun PlaylistDetailScreen(
                     )
                 }
 
-                // Scrollable right pane: playlist tracks (with selection mode & long-press context menu)
+                // Scrollable right pane: playlist tracks (with selection mode, drag-to-reorder & long-press context menu)
+                val landscapeListState = rememberLazyListState()
+                val landscapeHaptic = LocalHapticFeedback.current
+                val landscapeReorder = rememberTrackReorderController(
+                    tracks = playlistTracks,
+                    headerItemCount = 0,
+                    listState = landscapeListState,
+                    onCommitOrder = onReorderTracks
+                )
                 LazyColumn(
+                    state = landscapeListState,
                     contentPadding = PaddingValues(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 72.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
-                    if (playlistTracks.isEmpty()) {
+                    if (landscapeReorder.orderedTracks.isEmpty()) {
                         item(key = "playlist_empty_landscape") {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -868,11 +1124,12 @@ fun PlaylistDetailScreen(
                         }
                     } else {
                         itemsIndexed(
-                            items = playlistTracks,
+                            items = landscapeReorder.orderedTracks,
                             key = { _, t -> t.id },
                             contentType = { _, _ -> "playlist_track" }
                         ) { idx, track ->
                             val isChecked = track.id in selectedRemoveIds
+                            val isDragged = landscapeReorder.draggedTrackId == track.id
                             val rowContent: @Composable () -> Unit = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -880,10 +1137,6 @@ fun PlaylistDetailScreen(
                                         .fillMaxWidth()
                                         .padding(vertical = 6.dp)
                                 ) {
-                                    if (isSelectionMode) {
-                                        MetroSquareCheckbox(checked = isChecked)
-                                        Spacer(Modifier.width(12.dp))
-                                    }
                                     val thumbReq = remember(track.albumArtUri, context) {
                                         ImageRequest.Builder(context)
                                             .data(track.albumArtUri)
@@ -922,16 +1175,39 @@ fun PlaylistDetailScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.onBackgroundMuted
                                     )
+                                    if (isSelectionMode && !landscapeReorder.isDragging) {
+                                        Spacer(Modifier.width(12.dp))
+                                        MetroSquareCheckbox(checked = isChecked)
+                                    }
                                 }
                             }
                             val rowClickModifier = if (isSelectionMode) {
-                                Modifier.clickable {
-                                    selectedRemoveIds = if (isChecked) {
-                                        selectedRemoveIds - track.id
-                                    } else {
-                                        selectedRemoveIds + track.id
+                                Modifier
+                                    .pointerInput(track.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                landscapeHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                landscapeReorder.startDrag(track.id)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                landscapeReorder.dragBy(dragAmount.y) {
+                                                    landscapeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            },
+                                            onDragEnd = { landscapeReorder.finishDrag() },
+                                            onDragCancel = { landscapeReorder.finishDrag() }
+                                        )
                                     }
-                                }
+                                    .clickable {
+                                        if (!landscapeReorder.isDragging) {
+                                            selectedRemoveIds = if (isChecked) {
+                                                selectedRemoveIds - track.id
+                                            } else {
+                                                selectedRemoveIds + track.id
+                                            }
+                                        }
+                                    }
                             } else {
                                 Modifier
                                     .metroContextMenuAnchor(
@@ -949,6 +1225,23 @@ fun PlaylistDetailScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (!isDragged) Modifier.animateItem() else Modifier)
+                                    .zIndex(if (isDragged) 1f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragged) landscapeReorder.dragOffsetY else 0f
+                                        val scale = if (isDragged) 1.02f else 1f
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                                    .then(
+                                        if (isDragged) {
+                                            Modifier
+                                                .background(colors.surfaceElevated, RectangleShape)
+                                                .border(1.dp, colors.accent, RectangleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .metroListEntrance(idx, featherEnabled)
                                     .then(rowClickModifier)
                             ) {
@@ -968,6 +1261,14 @@ fun PlaylistDetailScreen(
             }
         }
     } else {
+        val portraitListState = rememberLazyListState()
+        val portraitHaptic = LocalHapticFeedback.current
+        val portraitReorder = rememberTrackReorderController(
+            tracks = playlistTracks,
+            headerItemCount = 1,
+            listState = portraitListState,
+            onCommitOrder = onReorderTracks
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -975,6 +1276,7 @@ fun PlaylistDetailScreen(
                 .statusBarsPadding()
         ) {
             LazyColumn(
+                state = portraitListState,
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 84.dp),
                 modifier = Modifier.weight(1f)
             ) {
@@ -1020,7 +1322,7 @@ fun PlaylistDetailScreen(
                     }
                 }
 
-                if (playlistTracks.isEmpty()) {
+                if (portraitReorder.orderedTracks.isEmpty()) {
                     item(key = "playlist_empty") {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1042,11 +1344,12 @@ fun PlaylistDetailScreen(
                     }
                 } else {
                     itemsIndexed(
-                        items = playlistTracks,
+                        items = portraitReorder.orderedTracks,
                         key = { _, t -> t.id },
                         contentType = { _, _ -> "playlist_track" }
                     ) { idx, track ->
                         val isChecked = track.id in selectedRemoveIds
+                        val isDragged = portraitReorder.draggedTrackId == track.id
                         val rowContent: @Composable () -> Unit = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1054,10 +1357,6 @@ fun PlaylistDetailScreen(
                                     .fillMaxWidth()
                                     .padding(vertical = 8.dp)
                             ) {
-                                if (isSelectionMode) {
-                                    MetroSquareCheckbox(checked = isChecked)
-                                    Spacer(Modifier.width(12.dp))
-                                }
                                 val thumbReq = remember(track.albumArtUri, context) {
                                     ImageRequest.Builder(context)
                                         .data(track.albumArtUri)
@@ -1096,16 +1395,39 @@ fun PlaylistDetailScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onBackgroundMuted
                                 )
+                                if (isSelectionMode && !portraitReorder.isDragging) {
+                                    Spacer(Modifier.width(12.dp))
+                                    MetroSquareCheckbox(checked = isChecked)
+                                }
                             }
                         }
                         val rowClickModifier = if (isSelectionMode) {
-                            Modifier.clickable {
-                                selectedRemoveIds = if (isChecked) {
-                                    selectedRemoveIds - track.id
-                                } else {
-                                    selectedRemoveIds + track.id
+                            Modifier
+                                .pointerInput(track.id) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            portraitHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            portraitReorder.startDrag(track.id)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            portraitReorder.dragBy(dragAmount.y) {
+                                                portraitHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        },
+                                        onDragEnd = { portraitReorder.finishDrag() },
+                                        onDragCancel = { portraitReorder.finishDrag() }
+                                    )
                                 }
-                            }
+                                .clickable {
+                                    if (!portraitReorder.isDragging) {
+                                        selectedRemoveIds = if (isChecked) {
+                                            selectedRemoveIds - track.id
+                                        } else {
+                                            selectedRemoveIds + track.id
+                                        }
+                                    }
+                                }
                         } else {
                             Modifier
                                 .metroContextMenuAnchor(
@@ -1123,6 +1445,23 @@ fun PlaylistDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(if (!isDragged) Modifier.animateItem() else Modifier)
+                                .zIndex(if (isDragged) 1f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragged) portraitReorder.dragOffsetY else 0f
+                                    val scale = if (isDragged) 1.02f else 1f
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .then(
+                                    if (isDragged) {
+                                        Modifier
+                                            .background(colors.surfaceElevated, RectangleShape)
+                                            .border(1.dp, colors.accent, RectangleShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .metroListEntrance(idx, featherEnabled)
                                 .then(rowClickModifier)
                         ) {
@@ -1337,7 +1676,7 @@ private fun AddSongsToPlaylistView(
 }
 
 @Composable
-private fun MetroSquareCheckbox(
+internal fun MetroSquareCheckbox(
     checked: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -1360,7 +1699,7 @@ private fun MetroSquareCheckbox(
     }
 }
 
-private fun formatDurationMs(ms: Long): String {
+internal fun formatDurationMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val min = totalSec / 60L
     val sec = totalSec % 60L

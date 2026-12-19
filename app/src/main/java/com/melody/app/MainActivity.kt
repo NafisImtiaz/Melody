@@ -47,7 +47,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -474,15 +477,18 @@ class MainActivity : ComponentActivity() {
             var startupScanTriggered by rememberSaveable { mutableStateOf(false) }
 
             var slideUpFromBottomNext by remember { mutableStateOf(false) }
+            var slideDownToBottomNext by remember { mutableStateOf(false) }
 
             fun navigateTo(target: MelodyRoute, fromMiniPlayer: Boolean = false) {
                 if (target == MelodyRoute.Home) {
                     forwardNav = false
                     slideUpFromBottomNext = false
+                    slideDownToBottomNext = false
                     backStack = listOf(MelodyRoute.Home)
                 } else if (target != route) {
                     forwardNav = true
                     slideUpFromBottomNext = fromMiniPlayer && target is MelodyRoute.NowPlaying
+                    slideDownToBottomNext = false
                     backStack = backStack + target
                 }
             }
@@ -491,6 +497,16 @@ class MainActivity : ComponentActivity() {
                 if (backStack.size > 1) {
                     forwardNav = false
                     slideUpFromBottomNext = false
+                    slideDownToBottomNext = false
+                    backStack = backStack.dropLast(1)
+                }
+            }
+
+            fun navigateBackSlideDown() {
+                if (backStack.size > 1) {
+                    forwardNav = false
+                    slideUpFromBottomNext = false
+                    slideDownToBottomNext = true
                     backStack = backStack.dropLast(1)
                 }
             }
@@ -681,6 +697,7 @@ class MainActivity : ComponentActivity() {
                                 forward = forwardNav,
                                 enabled = animationsEnabled,
                                 slideUpFromBottom = slideUpFromBottomNext,
+                                slideDownToBottom = slideDownToBottomNext,
                                 animationType = animationType,
                                 motionConfig = motionConfig,
                                 backgroundColor = Color.Transparent,
@@ -802,6 +819,7 @@ class MainActivity : ComponentActivity() {
                                         val albums by vm.albums.collectAsState()
                                         val artists by vm.artists.collectAsState()
                                         val tracks by vm.filteredTracks.collectAsState()
+                                        val favourites by vm.favourites.collectAsState()
                                         val genres by vm.genres.collectAsState()
                                         val playlists by vm.playlists.collectAsState()
                                         val safFolders by vm.safFolders.collectAsState()
@@ -827,6 +845,7 @@ class MainActivity : ComponentActivity() {
                                             albums = albums,
                                             artists = artists,
                                             tracks = tracks,
+                                            favourites = favourites,
                                             genres = genres,
                                             playlists = playlists,
                                             safFolders = safFolders,
@@ -845,7 +864,7 @@ class MainActivity : ComponentActivity() {
                                             genreSortAsc = genreSortAsc,
                                             playlistSortAsc = playlistSortAsc,
                                             isSortSheetOpen = sortSheetTab != null,
-                                            onOpenSortSheet = { tab -> if (tab in 0..4) sortSheetTab = tab },
+                                            onOpenSortSheet = { tab -> if (tab in 1..5) sortSheetTab = tab },
                                             onToggleAlbumsGrid = vm::setAlbumsIsGrid,
                                             onSetAlbumSort = { vm.setAlbumSort(it) },
                                             onSetArtistSort = { vm.setArtistSort(it) },
@@ -881,6 +900,8 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onRenamePlaylist = vm::renamePlaylist,
                                             onDeletePlaylist = vm::deletePlaylist,
+                                            onRemoveFavourites = vm::removeFavourites,
+                                            onReorderFavourites = vm::reorderFavourites,
                                             playlistTracksFlow = vm::playlistTracks,
                                             onAddTracksToPlaylist = vm::addTracksToPlaylist,
                                             miniPlayer = miniPlayerSlot,
@@ -912,6 +933,7 @@ class MainActivity : ComponentActivity() {
                                                 onAddTracks = { ids -> vm.addTracksToPlaylist(playlist.id, ids) },
                                                 onRemoveTrack = { track -> vm.removeTrackFromPlaylist(playlist.id, track.id) },
                                                 onRemoveTracks = { ids -> vm.removeTracksFromPlaylist(playlist.id, ids) },
+                                                onReorderTracks = { ids -> vm.reorderPlaylistTracks(playlist.id, ids) },
                                                 onPlayNext = vm::playNext,
                                                 onAddToQueue = vm::addToQueue,
                                                 onChangeArt = {
@@ -1090,6 +1112,9 @@ class MainActivity : ComponentActivity() {
                                             emptyMessage = "no favourite tracks yet\ntap the heart icon in now playing",
                                             tracks = favourites,
                                             animationsEnabled = animationsEnabled,
+                                            enableSelectionReorder = true,
+                                            onRemoveTracks = vm::removeFavourites,
+                                            onReorderTracks = vm::reorderFavourites,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onPlayAndOpen(favourites, idx) },
                                             onPlayAll = { onPlayAndOpen(favourites, 0) },
@@ -1116,11 +1141,33 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.History -> {
                                         val playHistory by vm.playHistory.collectAsState()
+                                        val clearHistoryAction = remember(playHistory.isNotEmpty()) {
+                                            listOf(
+                                                MetroAppBarAction(
+                                                    icon = Icons.Default.DeleteSweep,
+                                                    label = "clear history",
+                                                    onClick = {
+                                                        if (playHistory.isNotEmpty()) {
+                                                            vm.clearRecentlyPlayed {}
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        val historySecondaryActions = remember(onOpenQueue, onOpenSleepTimer, onOpenSettings) {
+                                            listOf(
+                                                MetroAppBarAction(Icons.AutoMirrored.Filled.QueueMusic, "queue", onOpenQueue),
+                                                MetroAppBarAction(Icons.Default.Timer, "sleep timer", onOpenSleepTimer),
+                                                MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
+                                            )
+                                        }
                                         TrackCollectionScreen(
-                                            title = "play history",
-                                            emptyMessage = "no play history yet\nstart playing tracks to see them here",
+                                            title = "recently played",
+                                            emptyMessage = "no recently played tracks yet\nstart playing tracks to see them here",
                                             tracks = playHistory,
                                             animationsEnabled = animationsEnabled,
+                                            extraPrimaryActions = clearHistoryAction,
+                                            secondaryActions = historySecondaryActions,
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onPlayAndOpen(playHistory, idx) },
@@ -1161,6 +1208,7 @@ class MainActivity : ComponentActivity() {
                                             onCancelSleepTimer = { vm.setSleepTimer(0, finishCurrentSong = false) },
                                             onOpenSleepTimer = onOpenSleepTimer,
                                             onBack = ::navigateBack,
+                                            onSwipeDownDismiss = ::navigateBackSlideDown,
                                             onTogglePlayPause = vm::togglePlayPause,
                                             onNext = vm::skipNext,
                                             onPrevious = vm::skipPrevious,
@@ -1210,15 +1258,22 @@ class MainActivity : ComponentActivity() {
                                         val spectrumBars by vm.spectrumBars.collectAsState()
                                         val presets by vm.eqPresets.collectAsState()
                                         val activePresetName by vm.activePresetName.collectAsState()
+                                        val parametricPresets by vm.parametricPresets.collectAsState()
+                                        val activeParametricPresetName by vm.activeParametricPresetName.collectAsState()
+                                        val autoHeadroomDb by vm.autoHeadroomDb.collectAsState()
                                         EqualizerDspScreen(
                                             dspConfig = dspConfig,
                                             spectrumBars = spectrumBars,
                                             presets = presets,
                                             activePresetName = activePresetName,
+                                            parametricPresets = parametricPresets,
+                                            activeParametricPresetName = activeParametricPresetName,
+                                            autoHeadroomDb = autoHeadroomDb,
                                             onBack = ::navigateBack,
                                             onToggleEqEnabled = { enabled ->
                                                 vm.updateDspConfig(dspConfig.copy(eqEnabled = enabled))
                                             },
+                                            onSetEqMode = vm::setEqMode,
                                             onBandGainChange = vm::setEqBandGain,
                                             onPreAmpChange = vm::setPreAmpDb,
                                             onResetEq = vm::resetEq,
@@ -1229,6 +1284,17 @@ class MainActivity : ComponentActivity() {
                                             onDeletePreset = vm::deleteEqPreset,
                                             onImportEq = vm::importEqFromUri,
                                             onExportEq = vm::exportCurrentEqToUri,
+                                            onSetParametricBypass = vm::setParametricBypass,
+                                            onSetParametricPreAmpDb = vm::setParametricPreAmpDb,
+                                            onAddParametricBand = vm::addParametricBand,
+                                            onRemoveParametricBand = vm::removeParametricBand,
+                                            onUpdateParametricBand = vm::updateParametricBand,
+                                            onResetParametricEq = vm::resetParametricEq,
+                                            onApplyParametricPreset = vm::applyParametricPreset,
+                                            onSaveParametricPreset = vm::saveParametricPreset,
+                                            onDeleteParametricPreset = vm::deleteParametricPreset,
+                                            onImportParametricEq = vm::importParametricEqFromUri,
+                                            onExportParametricEq = vm::exportParametricEqToUri,
                                             onOpenAudioSettings = {
                                                 navigateTo(MelodyRoute.SettingsDetail(SettingsCategory.AUDIO_PLAYBACK))
                                             },
@@ -1731,7 +1797,7 @@ class MainActivity : ComponentActivity() {
 
                         sortSheetTab?.let { activeSortTab ->
                             when (activeSortTab) {
-                                0 -> {
+                                1 -> {
                                     val currentSort by vm.albumSort.collectAsState()
                                     val currentAsc by vm.albumSortAsc.collectAsState()
                                     val normalized = if (currentSort == AlbumSortOption.NAME_DESC) AlbumSortOption.NAME_ASC else currentSort
@@ -1749,7 +1815,7 @@ class MainActivity : ComponentActivity() {
                                         onDismissRequest = { sortSheetTab = null }
                                     )
                                 }
-                                1 -> {
+                                2 -> {
                                     val currentSort by vm.artistSort.collectAsState()
                                     val currentAsc by vm.artistSortAsc.collectAsState()
                                     val normalized = if (currentSort == ArtistSortOption.NAME_DESC) ArtistSortOption.NAME_ASC else currentSort
@@ -1766,7 +1832,7 @@ class MainActivity : ComponentActivity() {
                                         onDismissRequest = { sortSheetTab = null }
                                     )
                                 }
-                                2 -> {
+                                3 -> {
                                     val currentSort by vm.trackSort.collectAsState()
                                     val currentAsc by vm.trackSortAsc.collectAsState()
                                     val normalized = if (currentSort == TrackSortOption.TITLE_DESC) TrackSortOption.TITLE_ASC else currentSort
@@ -1785,7 +1851,7 @@ class MainActivity : ComponentActivity() {
                                         onDismissRequest = { sortSheetTab = null }
                                     )
                                 }
-                                3 -> {
+                                4 -> {
                                     val currentSort by vm.genreSort.collectAsState()
                                     val currentAsc by vm.genreSortAsc.collectAsState()
                                     val normalized = if (currentSort == GenreSortOption.NAME_DESC) GenreSortOption.NAME_ASC else currentSort
@@ -1801,7 +1867,7 @@ class MainActivity : ComponentActivity() {
                                         onDismissRequest = { sortSheetTab = null }
                                     )
                                 }
-                                4 -> {
+                                5 -> {
                                     val currentSort by vm.playlistSort.collectAsState()
                                     val currentAsc by vm.playlistSortAsc.collectAsState()
                                     val normalized = if (currentSort == PlaylistSortOption.NAME_DESC) PlaylistSortOption.NAME_ASC else currentSort

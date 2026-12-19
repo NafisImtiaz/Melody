@@ -424,18 +424,18 @@ fun HomePanoramaScreen(
         currentLogicalPage,
         allTracks,
         recentlyAdded,
-        sleepTimerRemainingSec,
+        onOpenHistory,
         onOpenSearch,
-        onOpenEqualizer,
+        onOpenFavourites,
         onRescan,
         onPlayTracks
     ) {
         when (currentLogicalPage) {
             0 -> listOf(
                 MetroAppBarAction(
-                    icon = Icons.Default.Equalizer,
-                    label = "dsp",
-                    onClick = onOpenEqualizer
+                    icon = MetroIcons.Recents,
+                    label = "recents",
+                    onClick = onOpenHistory
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.Search,
@@ -443,10 +443,9 @@ fun HomePanoramaScreen(
                     onClick = onOpenSearch
                 ),
                 MetroAppBarAction(
-                    icon = Icons.Default.Timer,
-                    label = "sleep timer",
-                    active = sleepTimerRemainingSec > 0,
-                    onClick = { if (onOpenSleepTimer != null) onOpenSleepTimer() else showSleepTimerDialog = true }
+                    icon = MetroIcons.Favorites,
+                    label = "favorites",
+                    onClick = onOpenFavourites
                 )
             )
             1 -> listOf(
@@ -491,19 +490,10 @@ fun HomePanoramaScreen(
             )
         }
     }
-    val secondaryActions = remember(currentLogicalPage, onOpenQueue, onPickSafFolder, onRescan, onOpenSettings) {
+    val secondaryActions = remember(currentLogicalPage, onOpenQueue, onOpenEqualizer, onRescan, onOpenSettings) {
         buildList {
             add(MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue))
-            if (currentLogicalPage != 0) {
-                add(
-                    MetroAppBarAction(
-                        icon = Icons.Default.Timer,
-                        label = "sleep timer",
-                        onClick = { if (onOpenSleepTimer != null) onOpenSleepTimer() else showSleepTimerDialog = true }
-                    )
-                )
-            }
-            add(MetroAppBarAction(Icons.Default.CreateNewFolder, "add music folder", onPickSafFolder))
+            add(MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer))
             if (currentLogicalPage != 1) {
                 add(MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescan))
             }
@@ -614,6 +604,7 @@ fun HomePanoramaScreen(
                         // Pane 1: Collection List Hub (WP8.1 Music style)
                         1 -> PanoramaCollectionPane(
                             animationsEnabled = featherEnabled,
+                            onOpenHistory = onOpenHistory,
                             onOpenFavourites = onOpenFavourites,
                             onOpenLibraryTab = onOpenLibraryTab
                         )
@@ -1777,6 +1768,7 @@ private fun formatHomeDuration(ms: Long): String {
 @Composable
 private fun PanoramaCollectionPane(
     animationsEnabled: Boolean,
+    onOpenHistory: () -> Unit,
     onOpenFavourites: () -> Unit,
     onOpenLibraryTab: (Int) -> Unit
 ) {
@@ -1784,13 +1776,14 @@ private fun PanoramaCollectionPane(
     val isCompactLandscape = rememberIsCompactLandscape()
     val items = remember {
         listOf(
-            "favorites" to -1,
-            "albums" to 0,
-            "artists" to 1,
-            "tracks" to 2,
-            "genres" to 3,
-            "playlists" to 4,
-            "folders" to 5
+            "recently played" to -2,
+            "favorites" to 0,
+            "albums" to 1,
+            "artists" to 2,
+            "tracks" to 3,
+            "genres" to 4,
+            "playlists" to 5,
+            "folders" to 6
         )
     }
 
@@ -1825,7 +1818,11 @@ private fun PanoramaCollectionPane(
                     .fillMaxWidth()
                     .metroListEntrance(idx, animationsEnabled)
                     .metroTilt {
-                        if (tabIndex < 0) onOpenFavourites() else onOpenLibraryTab(tabIndex)
+                        when (tabIndex) {
+                            -2 -> onOpenHistory()
+                            -1 -> onOpenFavourites()
+                            else -> onOpenLibraryTab(tabIndex)
+                        }
                     }
                     .padding(vertical = if (isCompactLandscape) 8.dp else 12.dp)
             )

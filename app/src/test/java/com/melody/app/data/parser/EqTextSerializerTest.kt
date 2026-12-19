@@ -2,6 +2,8 @@ package com.melody.app.data.parser
 
 import com.google.common.truth.Truth.assertThat
 import com.melody.app.audio.DspConfig
+import com.melody.app.audio.EqBandConfig
+import com.melody.app.audio.EqFilterType
 import org.junit.Test
 
 class EqTextSerializerTest {
@@ -102,5 +104,68 @@ class EqTextSerializerTest {
         assertThat(EqTextSerializer.parseFromText("").isFailure).isTrue()
         assertThat(EqTextSerializer.parseFromText("   \n# comment only\n").isFailure).isTrue()
         assertThat(EqTextSerializer.parseFromText("not an eq file\nhello world").isFailure).isTrue()
+    }
+
+    @Test
+    fun parametricExportAndParseRoundTrip_preservesAllSevenFilterTypesAndUpTo16Bands() {
+        val bands = listOf(
+            EqBandConfig(0, 60f, 4.5f, 0.71f, EqFilterType.LOW_SHELF, true),
+            EqBandConfig(1, 80f, 0f, 0.71f, EqFilterType.LOW_CUT, true),
+            EqBandConfig(2, 250f, -2.5f, 1.25f, EqFilterType.PEAKING, true),
+            EqBandConfig(3, 1000f, 0f, 3.00f, EqFilterType.NOTCH, true),
+            EqBandConfig(4, 2400f, 0f, 1.50f, EqFilterType.BAND_PASS, false),
+            EqBandConfig(5, 8000f, 3.2f, 0.85f, EqFilterType.HIGH_SHELF, true),
+            EqBandConfig(6, 16000f, 0f, 0.71f, EqFilterType.HIGH_CUT, true)
+        )
+
+        val exported = EqTextSerializer.exportParametricToText(
+            presetName = "Studio Ref",
+            preAmpDb = -6.8f,
+            bands = bands
+        )
+        assertThat(exported).contains("# Melody Parametric EQ")
+        assertThat(exported).contains("Preamp: -6.8 dB")
+        assertThat(exported).contains("Filter 1: ON LS Fc 60 Hz Gain +4.5 dB Q 0.71")
+        assertThat(exported).contains("Filter 5: OFF BP Fc 2400 Hz Q 1.50")
+
+        val parsed = EqTextSerializer.parseParametricFromText(exported).getOrThrow()
+        assertThat(parsed.preAmpDb).isWithin(0.01f).of(-6.8f)
+        assertThat(parsed.bands).hasSize(7)
+        bands.forEachIndexed { idx, expected ->
+            val actual = parsed.bands[idx]
+            assertThat(actual.type).isEqualTo(expected.type)
+            assertThat(actual.enabled).isEqualTo(expected.enabled)
+            assertThat(actual.frequencyHz).isWithin(0.1f).of(expected.frequencyHz)
+            assertThat(actual.gainDb).isWithin(0.05f).of(expected.gainDb)
+            assertThat(actual.q).isWithin(0.02f).of(expected.q)
+        }
+    }
+
+    @Test
+    fun parseParametricFromText_handlesAutoEqAliasesKhzAndCapsAt16Bands() {
+        val raw = buildString {
+            appendLine("Preamp: -5.4 dB")
+            appendLine("Filter 1: ON LSC Fc 105 Hz Gain +4.2 dB Q 0.70")
+            appendLine("Filter 2: ON HSC Fc 10 kHz Gain -2.1 dB Q 0.71")
+            appendLine("Filter 3: ON HPQ Fc 30 Hz Q 0.71")
+            appendLine("Filter 4: ON LPF Fc 18 kHz Q 0.71")
+            appendLine("Filter 5: ON NOTCH Fc 6.5 kHz Q 4.00")
+            appendLine("Filter 6: ON BPF Fc 1.5 kHz Q 2.00")
+            for (i in 7..20) {
+                appendLine("Filter $i: ON PK Fc ${100 * i} Hz Gain +1.0 dB Q 1.00")
+            }
+        }
+
+        val parsed = EqTextSerializer.parseParametricFromText(raw).getOrThrow()
+        assertThat(parsed.preAmpDb).isWithin(0.01f).of(-5.4f)
+        assertThat(parsed.bands).hasSize(16)
+        assertThat(parsed.bands[0].type).isEqualTo(EqFilterType.LOW_SHELF)
+        assertThat(parsed.bands[1].type).isEqualTo(EqFilterType.HIGH_SHELF)
+        assertThat(parsed.bands[1].frequencyHz).isWithin(0.1f).of(10000f)
+        assertThat(parsed.bands[2].type).isEqualTo(EqFilterType.LOW_CUT)
+        assertThat(parsed.bands[3].type).isEqualTo(EqFilterType.HIGH_CUT)
+        assertThat(parsed.bands[4].type).isEqualTo(EqFilterType.NOTCH)
+        assertThat(parsed.bands[5].type).isEqualTo(EqFilterType.BAND_PASS)
+        assertThat(parsed.bands[5].frequencyHz).isWithin(0.1f).of(1500f)
     }
 }

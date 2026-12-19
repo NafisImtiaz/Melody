@@ -158,6 +158,12 @@ data class AudioStreamTelemetry(
     val isDsdPcmConverted: Boolean = false
 )
 
+data class SleepTimerCommand(
+    val id: Long = 0L,
+    val minutes: Int = 0,
+    val finishCurrentSong: Boolean = false
+)
+
 @Singleton
 class PlaybackSettingsManager @Inject constructor() {
     private val _settings = MutableStateFlow(PlaybackEngineSettings())
@@ -174,6 +180,15 @@ class PlaybackSettingsManager @Inject constructor() {
 
     private val _sleepTimerVolumeGain = MutableStateFlow(1.0f)
     val sleepTimerVolumeGain: StateFlow<Float> = _sleepTimerVolumeGain.asStateFlow()
+
+    private val _sleepTimerRemainingSec = MutableStateFlow(0)
+    val sleepTimerRemainingSec: StateFlow<Int> = _sleepTimerRemainingSec.asStateFlow()
+
+    private val _fadeOutOnSleepTimer = MutableStateFlow(true)
+    val fadeOutOnSleepTimer: StateFlow<Boolean> = _fadeOutOnSleepTimer.asStateFlow()
+
+    private val _sleepTimerCommand = MutableStateFlow(SleepTimerCommand())
+    val sleepTimerCommand: StateFlow<SleepTimerCommand> = _sleepTimerCommand.asStateFlow()
 
     fun update(transform: (PlaybackEngineSettings) -> PlaybackEngineSettings) {
         _settings.value = transform(_settings.value)
@@ -193,5 +208,24 @@ class PlaybackSettingsManager @Inject constructor() {
 
     fun setSleepTimerVolumeGain(gain: Float) {
         _sleepTimerVolumeGain.value = gain.coerceIn(0f, 1f)
+    }
+
+    fun setSleepTimerRemainingSec(sec: Int) {
+        _sleepTimerRemainingSec.value = sec.coerceAtLeast(0)
+    }
+
+    fun setFadeOutOnSleepTimer(enabled: Boolean) {
+        _fadeOutOnSleepTimer.value = enabled
+        if (!enabled) {
+            _sleepTimerVolumeGain.value = 1.0f
+        }
+    }
+
+    fun requestSleepTimer(minutes: Int, finishCurrentSong: Boolean) {
+        _sleepTimerCommand.value = SleepTimerCommand(
+            id = _sleepTimerCommand.value.id + 1L,
+            minutes = minutes.coerceAtLeast(0),
+            finishCurrentSong = finishCurrentSong
+        )
     }
 }

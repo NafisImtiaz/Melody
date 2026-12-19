@@ -14,7 +14,7 @@ interface MelodyDao {
     @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE isFavourite = 1 ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE isFavourite = 1 ORDER BY CASE WHEN favouriteOrder > 0 THEN 0 ELSE 1 END ASC, favouriteOrder ASC, title COLLATE NOCASE ASC")
     fun observeFavourites(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks ORDER BY dateAddedSec DESC LIMIT 40")
@@ -23,7 +23,7 @@ interface MelodyDao {
     @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC LIMIT 40")
     fun observeMostPlayed(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE lastPlayedAtMs > 0 ORDER BY lastPlayedAtMs DESC LIMIT 100")
+    @Query("SELECT * FROM tracks WHERE lastPlayedAtMs > 0 ORDER BY lastPlayedAtMs DESC LIMIT 20")
     fun observePlayHistory(): Flow<List<TrackEntity>>
 
     @Query(
@@ -142,6 +142,7 @@ interface MelodyDao {
                 val merged = track.copy(
                     id = existing.id,
                     isFavourite = existing.isFavourite,
+                    favouriteOrder = existing.favouriteOrder,
                     playCount = existing.playCount,
                     lastPlayedAtMs = existing.lastPlayedAtMs
                 )
@@ -156,6 +157,25 @@ interface MelodyDao {
 
     @Query("UPDATE tracks SET isFavourite = :favourite WHERE id = :trackId")
     suspend fun setFavourite(trackId: Long, favourite: Boolean)
+
+    @Query("SELECT COALESCE(MAX(favouriteOrder), 0) + 1 FROM tracks WHERE isFavourite = 1")
+    suspend fun nextFavouriteOrder(): Int
+
+    @Query("UPDATE tracks SET isFavourite = :favourite, favouriteOrder = :order WHERE id = :trackId")
+    suspend fun setFavouriteWithOrder(trackId: Long, favourite: Boolean, order: Int)
+
+    @Query("UPDATE tracks SET isFavourite = 0, favouriteOrder = 0 WHERE id IN (:trackIds)")
+    suspend fun removeFavourites(trackIds: List<Long>)
+
+    @Query("UPDATE tracks SET favouriteOrder = :order WHERE id = :trackId")
+    suspend fun updateFavouriteOrder(trackId: Long, order: Int)
+
+    @Transaction
+    suspend fun reorderFavourites(orderedTrackIds: List<Long>) {
+        orderedTrackIds.forEachIndexed { idx, id ->
+            updateFavouriteOrder(id, idx + 1)
+        }
+    }
 
     @Query("UPDATE tracks SET lrcPath = :lrcPath WHERE id = :trackId")
     suspend fun updateTrackLrcPath(trackId: Long, lrcPath: String?)
@@ -223,6 +243,21 @@ interface MelodyDao {
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun clearPlaylistTracks(playlistId: Long)
+
+    @Transaction
+    suspend fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<Long>) {
+        clearPlaylistTracks(playlistId)
+        if (orderedTrackIds.isNotEmpty()) {
+            insertPlaylistTracks(
+                orderedTrackIds.mapIndexed { idx, trackId ->
+                    PlaylistTrackCrossRef(playlistId, trackId, idx)
+                }
+            )
+        }
+    }
 
     // EQ Presets
     @Query("SELECT * FROM eq_presets ORDER BY isBuiltIn DESC, name COLLATE NOCASE ASC")

@@ -299,6 +299,7 @@ fun <T> TurnstileTransition(
     forward: Boolean,
     enabled: Boolean = true,
     slideUpFromBottom: Boolean = false,
+    slideDownToBottom: Boolean = false,
     backgroundColor: Color = Color.Transparent,
     onPhaseChanged: (TurnstilePhase) -> Unit = {},
     onAppBarStateChanged: (TurnstileAppBarState) -> Unit = {},
@@ -320,6 +321,7 @@ fun <T> TurnstileTransition(
     val currentAnimationsActive by rememberUpdatedState(animationsActive)
     val currentForward by rememberUpdatedState(forward)
     val currentSlideUp by rememberUpdatedState(slideUpFromBottom)
+    val currentSlideDown by rememberUpdatedState(slideDownToBottom)
     val currentConfig by rememberUpdatedState(effectiveConfig)
     val currentOnPhaseChanged by rememberUpdatedState(onPhaseChanged)
     val currentOnAppBarStateChanged by rememberUpdatedState(onAppBarStateChanged)
@@ -331,6 +333,7 @@ fun <T> TurnstileTransition(
     var phase by remember { mutableStateOf(TurnstilePhase.Idle) }
     var activeForward by remember { mutableStateOf(forward) }
     var activeSlideUp by remember { mutableStateOf(false) }
+    var activeSlideDown by remember { mutableStateOf(false) }
     var activeType by remember { mutableStateOf(animationType) }
     var boxWidthPx by remember { mutableFloatStateOf(1080f) }
     var boxHeightPx by remember { mutableFloatStateOf(2000f) }
@@ -343,6 +346,7 @@ fun <T> TurnstileTransition(
         suspend fun settleIdle(settledState: T) {
             outgoingState = null
             activeSlideUp = false
+            activeSlideDown = false
             activeState = settledState
             visibleState = settledState
             phase = TurnstilePhase.Idle
@@ -379,6 +383,7 @@ fun <T> TurnstileTransition(
                 val dirForward = currentForward
                 val style = cfg.animationType
                 val useSlideUp = currentSlideUp && dirForward
+                val useSlideDown = currentSlideDown && !dirForward
                 val fromState = visibleState
 
                 if (useSlideUp) {
@@ -439,7 +444,67 @@ fun <T> TurnstileTransition(
                     return@collectLatest
                 }
 
+                if (useSlideDown) {
+                    activeSlideUp = false
+                    activeSlideDown = true
+                    activeForward = false
+                    activeType = style
+                    outgoingState = fromState
+                    activeState = nextTarget
+                    visibleState = nextTarget
+                    currentOnDisplayedStateChanged(nextTarget)
+                    animProgress.snapTo(0f)
+                    alphaAnim.snapTo(1f)
+                    phase = TurnstilePhase.Exiting
+                    currentOnPhaseChanged(TurnstilePhase.Exiting)
+                    val appBarOffsetDp = TURNSTILE_APPBAR_OFFSET_DP
+                    currentOnAppBarStateChanged(
+                        TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
+                    )
+                    val slideDownMs = cfg.scaleDuration(340, isPage = true)
+                    val barDelayMs = cfg.scaleDelay(80L)
+                    val barRiseMs = cfg.scaleDuration(140)
+                    coroutineScope {
+                        launch {
+                            if (slideDownMs <= 0) {
+                                animProgress.snapTo(1f)
+                            } else {
+                                animProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = slideDownMs, easing = TurnstileDecelerateEasing)
+                                )
+                            }
+                        }
+                        launch {
+                            if (barDelayMs > 0L) delay(barDelayMs)
+                            appBarAnim.snapTo(0f)
+                            if (barRiseMs <= 0) {
+                                appBarAnim.snapTo(1f)
+                                currentOnAppBarStateChanged(
+                                    TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
+                                )
+                            } else {
+                                appBarAnim.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = barRiseMs, easing = FastOutSlowInEasing)
+                                ) {
+                                    currentOnAppBarStateChanged(
+                                        TurnstileAppBarState(
+                                            alpha = value,
+                                            translationYDp = appBarOffsetDp * (1f - value),
+                                            isTransitioning = value < 1f
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    settleIdle(nextTarget)
+                    return@collectLatest
+                }
+
                 activeSlideUp = false
+                activeSlideDown = false
                 activeForward = dirForward
                 activeType = style
 
@@ -637,9 +702,17 @@ fun <T> TurnstileTransition(
         // Pre-composed incoming slot (alpha = 0f during Exiting so it measures/lays out without rendering)
         val activeModifier = when (phase) {
             TurnstilePhase.Idle -> Modifier.fillMaxSize()
-            TurnstilePhase.Exiting -> Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = 0f }
+            TurnstilePhase.Exiting -> if (activeSlideDown) {
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = 0.65f + 0.35f * animProgress.value
+                    }
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0f }
+            }
             TurnstilePhase.Entering -> if (activeSlideUp) {
                 Modifier
                     .fillMaxSize()
@@ -721,7 +794,7 @@ fun <T> TurnstileTransition(
         val activeSlot: @androidx.compose.runtime.Composable () -> Unit = {
             Box(modifier = activeModifier) {
                 key(activeState) {
-                    if (phase == TurnstilePhase.Exiting) {
+                    if (phase == TurnstilePhase.Exiting && !activeSlideDown) {
                         CompositionLocalProvider(
                             LocalMetroBottomBarRegistrar provides null,
                             LocalMetroMotionConfig provides effectiveConfig,
@@ -732,7 +805,7 @@ fun <T> TurnstileTransition(
                     } else {
                         CompositionLocalProvider(
                             LocalMetroMotionConfig provides effectiveConfig,
-                            LocalMetroTurnstilePhase provides phase
+                            LocalMetroTurnstilePhase provides (if (activeSlideDown) TurnstilePhase.Idle else phase)
                         ) {
                             content(activeState)
                         }
@@ -756,8 +829,28 @@ fun <T> TurnstileTransition(
         }
         activeSlot()
 
-        // Outgoing slot (only rendered during Exiting, strictly sequential)
-        if (!activeSlideUp && phase == TurnstilePhase.Exiting && out != null) {
+        // Outgoing slot (rendered on top during Exiting or slide-down dismiss)
+        if (activeSlideDown && phase == TurnstilePhase.Exiting && out != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        clip = false
+                        translationY = boxHeightPx * animProgress.value
+                        alpha = 1f
+                    }
+                    .background(colors.background)
+                    .background(colors.ambientGradient)
+            ) {
+                key(out) {
+                    CompositionLocalProvider(
+                        LocalMetroBottomBarRegistrar provides null
+                    ) {
+                        content(out)
+                    }
+                }
+            }
+        } else if (!activeSlideUp && !activeSlideDown && phase == TurnstilePhase.Exiting && out != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

@@ -490,7 +490,8 @@ class UsbAudioSink(
         if (isDirectUsbEnabled() && usbAudioStream?.isAlive == true) {
             muteDelegateIfNeeded()
         } else {
-            unmuteDelegateIfNeeded()
+            delegateMuted = false
+            super.setVolume(volume)
         }
     }
 

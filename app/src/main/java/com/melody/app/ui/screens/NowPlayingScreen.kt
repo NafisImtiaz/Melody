@@ -1,9 +1,22 @@
 package com.melody.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -75,6 +89,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,6 +106,7 @@ import com.melody.app.data.parser.LrcParser
 import com.melody.app.ui.metro.LocalMetroAnimationsEnabled
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
@@ -104,6 +120,7 @@ import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.viewmodel.PlaybackUiState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -132,6 +149,7 @@ fun NowPlayingScreen(
     onCancelSleepTimer: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     onBack: () -> Unit,
+    onSwipeDownDismiss: (() -> Unit)? = null,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -165,12 +183,24 @@ fun NowPlayingScreen(
     val pagerState = rememberPagerState(initialPage = safeIndex, pageCount = { pageCount })
 
     var showLyrics by remember { mutableStateOf(false) }
+    var isLyricsImmersive by remember { mutableStateOf(false) }
     var showMetadataDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     val dismissOffsetY = remember { Animatable(0f) }
     val dismissScope = rememberCoroutineScope()
 
+    LaunchedEffect(showLyrics, playback.isPlaying, playback.lrcLines.isEmpty()) {
+        if (!showLyrics || !playback.isPlaying || playback.lrcLines.isEmpty()) {
+            isLyricsImmersive = false
+        }
+    }
+
+    val lyricsAnimMs = if (animationsActive) motionConfig.scaleDuration(440, isPage = false) else 0
+    val immersiveAnimMs = if (animationsActive) motionConfig.scaleDuration(400, isPage = false) else 0
+    val fadeOnly = motionConfig.animationType == MetroAnimationType.FADE
+
     val currentOnBack by rememberUpdatedState(onBack)
+    val currentOnSwipeDownDismiss by rememberUpdatedState(onSwipeDownDismiss ?: onBack)
     val currentAnimationsActive by rememberUpdatedState(animationsActive)
     val currentSafeIndex by rememberUpdatedState(safeIndex)
     val currentQueueSize by rememberUpdatedState(queue.size)
@@ -266,7 +296,7 @@ fun NowPlayingScreen(
                                 return@detectVerticalDragGestures
                             }
                             if (dragAccumY > 120f) {
-                                currentOnBack()
+                                currentOnSwipeDownDismiss()
                             } else {
                                 dismissScope.launch {
                                     if (currentAnimationsActive) {
@@ -306,111 +336,635 @@ fun NowPlayingScreen(
                 val isCompactLandscape = maxWidth > maxHeight && maxHeight < 520.dp
                 if (isCompactLandscape) {
                     val landArtSize = (maxHeight - 16.dp).coerceIn(150.dp, (maxWidth * 0.42f).coerceAtLeast(150.dp))
-                    val landLyricsWidth = (maxWidth * 0.44f).coerceAtLeast(220.dp)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(vertical = 4.dp)
-                    ) {
-                        // Left Column: Artwork HorizontalPager or InlineLyricsView
-                        if (showLyrics) {
-                            Box(
+                    val landLyricsLeftWidth = (maxWidth * 0.36f).coerceIn(160.dp, 240.dp)
+                    val landLyricsArtSize = (maxHeight - 96.dp).coerceIn(96.dp, 172.dp)
+                    AnimatedContent(
+                        targetState = showLyrics,
+                        transitionSpec = {
+                            if (!animationsActive || lyricsAnimMs <= 0) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else if (fadeOnly) {
+                                fadeIn(tween(lyricsAnimMs)) togetherWith fadeOut(tween((lyricsAnimMs * 0.75f).toInt()))
+                            } else if (targetState) {
+                                (slideInVertically(
+                                    animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                                ) { it / 10 } + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                    (scaleOut(
+                                        animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
+                                        targetScale = 0.94f
+                                    ) + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                            } else {
+                                (scaleIn(
+                                    animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
+                                    initialScale = 0.94f
+                                ) + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                    (slideOutVertically(
+                                        animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                                    ) { it / 10 } + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                            }
+                        },
+                        label = "LandscapeLyricsTransition",
+                        modifier = Modifier.fillMaxSize()
+                    ) { lyricsVisible ->
+                        if (lyricsVisible) {
+                            // Dual-pane landscape lyrics: album art + title + artist on left, lyrics on right
+                            val landArtReq = remember(track?.albumArtUri, context) {
+                                ImageRequest.Builder(context)
+                                    .data(track?.albumArtUri)
+                                    .size(600)
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .width(landLyricsWidth)
-                                    .fillMaxHeight(),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxSize()
+                                    .padding(vertical = 4.dp)
                             ) {
-                                InlineLyricsView(
-                                    lrcLines = playback.lrcLines,
-                                    staticLyrics = playback.staticLyrics,
-                                    positionMsFlow = positionMsFlow,
-                                    onSeek = onSeek,
-                                    onImportLrc = onImportLrc
-                                )
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                                    horizontalAlignment = Alignment.Start,
+                                    modifier = Modifier
+                                        .width(landLyricsLeftWidth)
+                                        .fillMaxHeight()
+                                ) {
+                                    AsyncImage(
+                                        model = landArtReq,
+                                        contentDescription = track?.album,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(landLyricsArtSize)
+                                            .background(colors.surfaceElevated)
+                                            .let { mod ->
+                                                if (artworkGesturesEnabled) {
+                                                    mod.clickable { showLyrics = false }
+                                                } else mod
+                                            }
+                                    )
+                                    Text(
+                                        text = track?.title ?: "No track selected",
+                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        } else {
+                                            MaterialTheme.typography.titleMedium
+                                        },
+                                        color = colors.onBackground,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track?.artist ?: "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onBackgroundMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    InlineLyricsView(
+                                        lrcLines = playback.lrcLines,
+                                        staticLyrics = playback.staticLyrics,
+                                        positionMsFlow = positionMsFlow,
+                                        isPlaying = playback.isPlaying,
+                                        onSeek = onSeek,
+                                        onImportLrc = onImportLrc
+                                    )
+                                }
                             }
                         } else {
-                            Box(
-                                modifier = Modifier.size(landArtSize),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 4.dp)
                             ) {
-                                HorizontalPager(
-                                    state = pagerState,
-                                    beyondViewportPageCount = 1,
-                                    pageSpacing = 12.dp,
-                                    userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
-                                    modifier = Modifier.fillMaxSize()
-                                ) { page ->
-                                    val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
-                                    val artReq = remember(pageTrack?.albumArtUri, context) {
-                                        ImageRequest.Builder(context)
-                                            .data(pageTrack?.albumArtUri)
-                                            .size(800)
-                                            .crossfade(false)
-                                            .build()
+                                // Left Column: Artwork HorizontalPager
+                                Box(
+                                    modifier = Modifier.size(landArtSize),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        beyondViewportPageCount = 1,
+                                        pageSpacing = 12.dp,
+                                        userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { page ->
+                                        val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
+                                        val artReq = remember(pageTrack?.albumArtUri, context) {
+                                            ImageRequest.Builder(context)
+                                                .data(pageTrack?.albumArtUri)
+                                                .size(800)
+                                                .crossfade(false)
+                                                .build()
+                                        }
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            AsyncImage(
+                                                model = artReq,
+                                                contentDescription = pageTrack?.album,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(landArtSize)
+                                                    .background(colors.surfaceElevated)
+                                                    .let { mod ->
+                                                        if (artworkGesturesEnabled) {
+                                                            mod.pointerInput(playback.durationMs) {
+                                                                detectTapGestures(
+                                                                    onTap = { showLyrics = true },
+                                                                    onDoubleTap = { offset ->
+                                                                        val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                                                        val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
+                                                                        onSeek(target)
+                                                                    }
+                                                                )
+                                                            }
+                                                        } else mod
+                                                    }
+                                            )
+                                        }
                                     }
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        AsyncImage(
-                                            model = artReq,
-                                            contentDescription = pageTrack?.album,
-                                            contentScale = ContentScale.Crop,
+                                }
+
+                                // Right Column: Kicker, error/badge, title/artist/fav, seek bar, transport controls
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                ) {
+                                    Text(
+                                        text = "now playing",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onBackgroundMuted
+                                    )
+
+                                    if (playback.playbackError != null) {
+                                        Box(
                                             modifier = Modifier
-                                                .size(landArtSize)
+                                                .fillMaxWidth()
+                                                .background(Color(0xFFA20025))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Playback error: ${playback.playbackError}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.onAccent,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    if (track != null && showAudioQualityBadge) {
+                                        val driverLabel = when {
+                                            outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
+                                            outputDevice.isUsbDac -> "USB DAC · DSP"
+                                            dspConfig.bitPerfectMode -> "DIRECT · TrueSource"
+                                            else -> outputDevice.name.uppercase()
+                                        }
+                                        Box(
+                                            modifier = Modifier
                                                 .background(colors.surfaceElevated)
-                                                .let { mod ->
-                                                    if (artworkGesturesEnabled) {
-                                                        mod.pointerInput(playback.durationMs) {
-                                                            detectTapGestures(
-                                                                onTap = { showLyrics = true },
-                                                                onDoubleTap = { offset ->
-                                                                    val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
-                                                                    val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
-                                                                    onSeek(target)
-                                                                }
-                                                            )
-                                                        }
-                                                    } else mod
+                                                .clickable(onClick = onOpenEqualizer)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track?.title ?: "No track selected",
+                                                style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                    MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                                                } else {
+                                                    MaterialTheme.typography.titleLarge
+                                                },
+                                                color = colors.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = track?.let {
+                                                    if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                        "${it.artist} • ${it.album}"
+                                                    } else {
+                                                        "${it.artist} — ${it.album}"
+                                                    }
+                                                } ?: "",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.onBackgroundMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (track != null) {
+                                            IconButton(
+                                                onClick = { onToggleFavourite(track) },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                    contentDescription = "Favourite",
+                                                    tint = if (track.isFavourite) colors.accent else colors.onBackground
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                        Wp10NowPlayingSeekBar(
+                                            positionMsFlow = positionMsFlow,
+                                            durationMs = playback.durationMs,
+                                            sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                            showRemainingTime = showRemainingTime,
+                                            onSeek = onSeek
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
+                                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Shuffle,
+                                                        contentDescription = "Shuffle",
+                                                        tint = if (playback.shuffleEnabled) {
+                                                            colors.accent
+                                                        } else {
+                                                            colors.onBackground.copy(alpha = 0.78f)
+                                                        },
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
                                                 }
+                                            }
+                                            IconButton(onClick = onPrevious, modifier = Modifier.size(38.dp)) {
+                                                Icon(
+                                                    imageVector = MetroIcons.Wp10Previous,
+                                                    contentDescription = "Previous",
+                                                    tint = colors.onBackground,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(40.dp)) {
+                                                Icon(
+                                                    imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
+                                                    contentDescription = "Play/Pause",
+                                                    tint = colors.onBackground,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+                                            IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
+                                                Icon(
+                                                    imageVector = MetroIcons.Wp10Next,
+                                                    contentDescription = "Next",
+                                                    tint = colors.onBackground,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
+                                                Icon(
+                                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                                        Icons.Default.RepeatOne
+                                                    } else {
+                                                        Icons.Default.Repeat
+                                                    },
+                                                    contentDescription = "Repeat",
+                                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
+                                                        colors.accent
+                                                    } else {
+                                                        colors.onBackground.copy(alpha = 0.78f)
+                                                    },
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                            if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
+                                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Shuffle,
+                                                        contentDescription = "Shuffle",
+                                                        tint = if (playback.shuffleEnabled) {
+                                                            colors.accent
+                                                        } else {
+                                                            colors.onBackground.copy(alpha = 0.78f)
+                                                        },
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        NowPlayingSeekBar(
+                                            positionMsFlow = positionMsFlow,
+                                            durationMs = playback.durationMs,
+                                            sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                            showRemainingTime = showRemainingTime,
+                                            onSeek = onSeek
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                                Icon(
+                                                    Icons.Default.Shuffle,
+                                                    "Shuffle",
+                                                    tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted
+                                                )
+                                            }
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .border(1.5.dp, colors.onBackground, CircleShape)
+                                                    .clickable(onClick = onPrevious)
+                                            ) {
+                                                Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(22.dp))
+                                            }
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(50.dp)
+                                                    .border(2.dp, colors.onBackground, CircleShape)
+                                                    .clickable(onClick = onTogglePlayPause)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                    contentDescription = "Play/Pause",
+                                                    tint = colors.onBackground,
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                            }
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .border(1.5.dp, colors.onBackground, CircleShape)
+                                                    .clickable(onClick = onNext)
+                                            ) {
+                                                Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(22.dp))
+                                            }
+                                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
+                                                Icon(
+                                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                                    contentDescription = "Repeat",
+                                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (showUpNextPreview && nextTrack != null) {
+                                        Text(
+                                            text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onBackgroundMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(onClick = onOpenQueue)
                                         )
                                     }
                                 }
                             }
                         }
-
-                        // Right Column: Kicker, error/badge, title/artist/fav, seek bar, transport controls
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        ) {
+                    }
+                } else {
+                val artworkSize = minOf(maxWidth, (maxHeight - 280.dp).coerceAtLeast(180.dp))
+                val isImmersivePortrait = showLyrics && isLyricsImmersive && playback.isPlaying && playback.lrcLines.isNotEmpty()
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Top header: swaps smoothly between "now playing" and compact album art + title + artist + fav bar
+                    AnimatedContent(
+                        targetState = isImmersivePortrait,
+                        transitionSpec = {
+                            if (!animationsActive || immersiveAnimMs <= 0) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else if (fadeOnly) {
+                                fadeIn(tween(immersiveAnimMs)) togetherWith fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
+                            } else if (targetState) {
+                                (slideInVertically(
+                                    animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                ) { it / 2 } + fadeIn(tween(immersiveAnimMs))) togetherWith
+                                    (slideOutVertically(
+                                        animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                    ) { -it } + fadeOut(tween((immersiveAnimMs * 0.75f).toInt())))
+                            } else {
+                                (slideInVertically(
+                                    animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                ) { -it } + fadeIn(tween(immersiveAnimMs))) togetherWith
+                                    (slideOutVertically(
+                                        animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                    ) { it / 2 } + fadeOut(tween((immersiveAnimMs * 0.75f).toInt())))
+                            }
+                        },
+                        label = "PortraitHeaderTransition",
+                        modifier = Modifier.fillMaxWidth()
+                    ) { immersiveHeader ->
+                        if (immersiveHeader) {
+                            ImmersiveLyricsTopBar(
+                                track = track,
+                                controlStyle = controlStyle,
+                                animationsActive = animationsActive,
+                                dismissOffsetY = dismissOffsetY,
+                                dismissScope = dismissScope,
+                                onToggleFavourite = onToggleFavourite,
+                                onSwipeDownDismiss = currentOnSwipeDownDismiss
+                            )
+                        } else {
+                            // Simple left-aligned WP8.1 title header
                             Text(
                                 text = "now playing",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onBackgroundMuted
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = colors.onBackground,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
                             )
+                        }
+                    }
 
+                    // Artwork Carousel OR Synced LRC Lyrics (smooth Metro glide + fade)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = showLyrics,
+                            transitionSpec = {
+                                if (!animationsActive || lyricsAnimMs <= 0) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else if (fadeOnly) {
+                                    fadeIn(tween(lyricsAnimMs)) togetherWith fadeOut(tween((lyricsAnimMs * 0.75f).toInt()))
+                                } else if (targetState) {
+                                    (slideInVertically(
+                                        animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                                    ) { it / 10 } + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                        (scaleOut(
+                                            animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
+                                            targetScale = 0.94f
+                                        ) + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                                } else {
+                                    (scaleIn(
+                                        animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
+                                        initialScale = 0.94f
+                                    ) + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                        (slideOutVertically(
+                                            animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                                        ) { it / 10 } + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                                }
+                            },
+                            label = "PortraitLyricsTransition",
+                            modifier = Modifier.fillMaxSize()
+                        ) { lyricsVisible ->
+                            if (lyricsVisible) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    InlineLyricsView(
+                                        lrcLines = playback.lrcLines,
+                                        staticLyrics = playback.staticLyrics,
+                                        positionMsFlow = positionMsFlow,
+                                        isPlaying = playback.isPlaying,
+                                        onSeek = onSeek,
+                                        onImportLrc = onImportLrc,
+                                        onUserManualScroll = { isLyricsImmersive = false },
+                                        onActiveLineAdvanced = {
+                                            if (showLyrics && playback.isPlaying && playback.lrcLines.isNotEmpty()) {
+                                                isLyricsImmersive = true
+                                            }
+                                        }
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(artworkSize),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        HorizontalPager(
+                                            state = pagerState,
+                                            beyondViewportPageCount = 1,
+                                            pageSpacing = 12.dp,
+                                            userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) { page ->
+                                            val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
+                                            val artReq = remember(pageTrack?.albumArtUri, context) {
+                                                ImageRequest.Builder(context)
+                                                    .data(pageTrack?.albumArtUri)
+                                                    .size(800)
+                                                    .crossfade(false)
+                                                    .build()
+                                            }
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AsyncImage(
+                                                    model = artReq,
+                                                    contentDescription = pageTrack?.album,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(artworkSize)
+                                                        .background(colors.surfaceElevated)
+                                                        .let { mod ->
+                                                            if (artworkGesturesEnabled) {
+                                                                mod.pointerInput(playback.durationMs) {
+                                                                    detectTapGestures(
+                                                                        onTap = { showLyrics = true },
+                                                                        onDoubleTap = { offset ->
+                                                                            val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                                                            val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
+                                                                            onSeek(target)
+                                                                        }
+                                                                    )
+                                                                }
+                                                            } else mod
+                                                        }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom controls: push down smoothly in portrait immersive lyrics mode
+                    AnimatedVisibility(
+                        visible = !isImmersivePortrait,
+                        enter = if (!animationsActive || immersiveAnimMs <= 0) {
+                            EnterTransition.None
+                        } else if (fadeOnly) {
+                            expandVertically(tween(immersiveAnimMs)) + fadeIn(tween(immersiveAnimMs))
+                        } else {
+                            expandVertically(
+                                expandFrom = Alignment.Top,
+                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                            ) + slideInVertically(
+                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                            ) { it / 2 } + fadeIn(tween(immersiveAnimMs))
+                        },
+                        exit = if (!animationsActive || immersiveAnimMs <= 0) {
+                            ExitTransition.None
+                        } else if (fadeOnly) {
+                            shrinkVertically(tween(immersiveAnimMs)) + fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
+                        } else {
+                            shrinkVertically(
+                                shrinkTowards = Alignment.Top,
+                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                            ) + slideOutVertically(
+                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                            ) { it / 2 } + fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
+                        }
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(10.dp))
+
+                            // Technical Audio Signal Path Badge (UAPP-inspired)
                             if (playback.playbackError != null) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(Color(0xFFA20025))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = "Playback error: ${playback.playbackError}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onAccent,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = colors.onAccent
                                     )
                                 }
+                                Spacer(Modifier.height(6.dp))
                             }
-
                             if (track != null && showAudioQualityBadge) {
                                 val driverLabel = when {
                                     outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
@@ -422,18 +976,18 @@ fun NowPlayingScreen(
                                     modifier = Modifier
                                         .background(colors.surfaceElevated)
                                         .clickable(onClick = onOpenEqualizer)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
                                     Text(
                                         text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = colors.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = colors.accent
                                     )
                                 }
+                                Spacer(Modifier.height(8.dp))
                             }
 
+                            // Title, Artist & Favourite
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
@@ -442,9 +996,9 @@ fun NowPlayingScreen(
                                     Text(
                                         text = track?.title ?: "No track selected",
                                         style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                                            MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
                                         } else {
-                                            MaterialTheme.typography.titleLarge
+                                            MaterialTheme.typography.headlineSmall
                                         },
                                         color = colors.onBackground,
                                         maxLines = 1,
@@ -458,17 +1012,18 @@ fun NowPlayingScreen(
                                                 "${it.artist} — ${it.album}"
                                             }
                                         } ?: "",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                            MaterialTheme.typography.bodyMedium
+                                        } else {
+                                            MaterialTheme.typography.bodyLarge
+                                        },
                                         color = colors.onBackgroundMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 if (track != null) {
-                                    IconButton(
-                                        onClick = { onToggleFavourite(track) },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
+                                    IconButton(onClick = { onToggleFavourite(track) }) {
                                         Icon(
                                             imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                             contentDescription = "Favourite",
@@ -478,6 +1033,8 @@ fun NowPlayingScreen(
                                 }
                             }
 
+                            Spacer(Modifier.height(6.dp))
+
                             if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
                                 Wp10NowPlayingSeekBar(
                                     positionMsFlow = positionMsFlow,
@@ -486,13 +1043,16 @@ fun NowPlayingScreen(
                                     showRemainingTime = showRemainingTime,
                                     onSeek = onSeek
                                 )
+
+                                Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
+
                                 Row(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
-                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
                                             Icon(
                                                 imageVector = Icons.Default.Shuffle,
                                                 contentDescription = "Shuffle",
@@ -501,35 +1061,35 @@ fun NowPlayingScreen(
                                                 } else {
                                                     colors.onBackground.copy(alpha = 0.78f)
                                                 },
-                                                modifier = Modifier.size(22.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                     }
-                                    IconButton(onClick = onPrevious, modifier = Modifier.size(38.dp)) {
+                                    IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
                                         Icon(
                                             imageVector = MetroIcons.Wp10Previous,
                                             contentDescription = "Previous",
                                             tint = colors.onBackground,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
-                                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(40.dp)) {
+                                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
                                         Icon(
                                             imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
                                             contentDescription = "Play/Pause",
                                             tint = colors.onBackground,
-                                            modifier = Modifier.size(24.dp)
+                                            modifier = Modifier.size(26.dp)
                                         )
                                     }
-                                    IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
+                                    IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
                                         Icon(
                                             imageVector = MetroIcons.Wp10Next,
                                             contentDescription = "Next",
                                             tint = colors.onBackground,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
-                                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
+                                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
                                         Icon(
                                             imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
                                                 Icons.Default.RepeatOne
@@ -542,11 +1102,11 @@ fun NowPlayingScreen(
                                             } else {
                                                 colors.onBackground.copy(alpha = 0.78f)
                                             },
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                     if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
-                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
                                             Icon(
                                                 imageVector = Icons.Default.Shuffle,
                                                 contentDescription = "Shuffle",
@@ -555,12 +1115,13 @@ fun NowPlayingScreen(
                                                 } else {
                                                     colors.onBackground.copy(alpha = 0.78f)
                                                 },
-                                                modifier = Modifier.size(22.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                     }
                                 }
                             } else {
+                                // Seekbar + Time (isolated leaf composable so 4Hz position ticks only recompose here)
                                 NowPlayingSeekBar(
                                     positionMsFlow = positionMsFlow,
                                     durationMs = playback.durationMs,
@@ -568,31 +1129,31 @@ fun NowPlayingScreen(
                                     showRemainingTime = showRemainingTime,
                                     onSeek = onSeek
                                 )
+
+                                Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
+
+                                // Transport controls (WP8.1 circular outline style matching reference video)
                                 Row(
                                     horizontalArrangement = Arrangement.SpaceEvenly,
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
-                                        Icon(
-                                            Icons.Default.Shuffle,
-                                            "Shuffle",
-                                            tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted
-                                        )
+                                    IconButton(onClick = onToggleShuffle) {
+                                        Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
                                     }
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(40.dp)
+                                            .size(46.dp)
                                             .border(1.5.dp, colors.onBackground, CircleShape)
                                             .clickable(onClick = onPrevious)
                                     ) {
-                                        Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(22.dp))
+                                        Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(26.dp))
                                     }
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(50.dp)
+                                            .size(60.dp)
                                             .border(2.dp, colors.onBackground, CircleShape)
                                             .clickable(onClick = onTogglePlayPause)
                                     ) {
@@ -600,19 +1161,19 @@ fun NowPlayingScreen(
                                             imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                             contentDescription = "Play/Pause",
                                             tint = colors.onBackground,
-                                            modifier = Modifier.size(28.dp)
+                                            modifier = Modifier.size(32.dp)
                                         )
                                     }
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(40.dp)
+                                            .size(46.dp)
                                             .border(1.5.dp, colors.onBackground, CircleShape)
                                             .clickable(onClick = onNext)
                                     ) {
-                                        Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(22.dp))
+                                        Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(26.dp))
                                     }
-                                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
+                                    IconButton(onClick = onCycleRepeat) {
                                         Icon(
                                             imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                             contentDescription = "Repeat",
@@ -621,7 +1182,9 @@ fun NowPlayingScreen(
                                     }
                                 }
                             }
+
                             if (showUpNextPreview && nextTrack != null && !showLyrics) {
+                                Spacer(Modifier.height(10.dp))
                                 Text(
                                     text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -633,355 +1196,9 @@ fun NowPlayingScreen(
                                         .clickable(onClick = onOpenQueue)
                                 )
                             }
-                        }
-                    }
-                } else {
-                val artworkSize = minOf(maxWidth, (maxHeight - 280.dp).coerceAtLeast(180.dp))
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Simple left-aligned WP8.1 title header
-                    Text(
-                        text = "now playing",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = colors.onBackground,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                    )
 
-                    // Artwork Carousel OR Synced LRC Lyrics
-                    if (showLyrics) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            InlineLyricsView(
-                                lrcLines = playback.lrcLines,
-                                staticLyrics = playback.staticLyrics,
-                                positionMsFlow = positionMsFlow,
-                                onSeek = onSeek,
-                                onImportLrc = onImportLrc
-                            )
+                            Spacer(Modifier.height(14.dp))
                         }
-                    } else {
-                        Spacer(Modifier.height(8.dp))
-                        Spacer(Modifier.weight(0.40f))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(artworkSize),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            HorizontalPager(
-                                state = pagerState,
-                                beyondViewportPageCount = 1,
-                                pageSpacing = 12.dp,
-                                userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
-                                modifier = Modifier.fillMaxSize()
-                            ) { page ->
-                                val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
-                                val artReq = remember(pageTrack?.albumArtUri, context) {
-                                    ImageRequest.Builder(context)
-                                        .data(pageTrack?.albumArtUri)
-                                        .size(800)
-                                        .crossfade(false)
-                                        .build()
-                                }
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    AsyncImage(
-                                        model = artReq,
-                                        contentDescription = pageTrack?.album,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(artworkSize)
-                                            .background(colors.surfaceElevated)
-                                            .let { mod ->
-                                                if (artworkGesturesEnabled) {
-                                                    mod.pointerInput(playback.durationMs) {
-                                                        detectTapGestures(
-                                                            onTap = { showLyrics = true },
-                                                            onDoubleTap = { offset ->
-                                                                val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
-                                                                val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
-                                                                onSeek(target)
-                                                            }
-                                                        )
-                                                    }
-                                                } else mod
-                                            }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    if (!showLyrics) {
-                        Spacer(Modifier.weight(0.40f))
-                    }
-
-                    // Technical Audio Signal Path Badge (UAPP-inspired)
-                    if (playback.playbackError != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFFA20025))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Playback error: ${playback.playbackError}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onAccent
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    if (track != null && showAudioQualityBadge) {
-                        val driverLabel = when {
-                            outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
-                            outputDevice.isUsbDac -> "USB DAC · DSP"
-                            dspConfig.bitPerfectMode -> "DIRECT · TrueSource"
-                            else -> outputDevice.name.uppercase()
-                        }
-                        Box(
-                            modifier = Modifier
-                                .background(colors.surfaceElevated)
-                                .clickable(onClick = onOpenEqualizer)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accent
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-
-                    // Title, Artist & Favourite
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track?.title ?: "No track selected",
-                                style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                    MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
-                                } else {
-                                    MaterialTheme.typography.headlineSmall
-                                },
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = track?.let {
-                                    if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                        "${it.artist} • ${it.album}"
-                                    } else {
-                                        "${it.artist} — ${it.album}"
-                                    }
-                                } ?: "",
-                                style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                    MaterialTheme.typography.bodyMedium
-                                } else {
-                                    MaterialTheme.typography.bodyLarge
-                                },
-                                color = colors.onBackgroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (track != null) {
-                            IconButton(onClick = { onToggleFavourite(track) }) {
-                                Icon(
-                                    imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                    contentDescription = "Favourite",
-                                    tint = if (track.isFavourite) colors.accent else colors.onBackground
-                                )
-                            }
-                        }
-                    }
-
-                    if (!showLyrics) {
-                        Spacer(Modifier.height(6.dp))
-                        Spacer(Modifier.weight(0.30f))
-                    }
-
-                    if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                        Wp10NowPlayingSeekBar(
-                            positionMsFlow = positionMsFlow,
-                            durationMs = playback.durationMs,
-                            sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
-                            showRemainingTime = showRemainingTime,
-                            onSeek = onSeek
-                        )
-
-                        Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
-                        if (!showLyrics) {
-                            Spacer(Modifier.weight(0.35f))
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
-                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Shuffle,
-                                        contentDescription = "Shuffle",
-                                        tint = if (playback.shuffleEnabled) {
-                                            colors.accent
-                                        } else {
-                                            colors.onBackground.copy(alpha = 0.78f)
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
-                                Icon(
-                                    imageVector = MetroIcons.Wp10Previous,
-                                    contentDescription = "Previous",
-                                    tint = colors.onBackground,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
-                                Icon(
-                                    imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
-                                    contentDescription = "Play/Pause",
-                                    tint = colors.onBackground,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                            IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
-                                Icon(
-                                    imageVector = MetroIcons.Wp10Next,
-                                    contentDescription = "Next",
-                                    tint = colors.onBackground,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
-                                Icon(
-                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
-                                        Icons.Default.RepeatOne
-                                    } else {
-                                        Icons.Default.Repeat
-                                    },
-                                    contentDescription = "Repeat",
-                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
-                                        colors.accent
-                                    } else {
-                                        colors.onBackground.copy(alpha = 0.78f)
-                                    },
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
-                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Shuffle,
-                                        contentDescription = "Shuffle",
-                                        tint = if (playback.shuffleEnabled) {
-                                            colors.accent
-                                        } else {
-                                            colors.onBackground.copy(alpha = 0.78f)
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        // Seekbar + Time (isolated leaf composable so 4Hz position ticks only recompose here)
-                        NowPlayingSeekBar(
-                            positionMsFlow = positionMsFlow,
-                            durationMs = playback.durationMs,
-                            sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
-                            showRemainingTime = showRemainingTime,
-                            onSeek = onSeek
-                        )
-
-                        Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
-                        if (!showLyrics) {
-                            Spacer(Modifier.weight(0.35f))
-                        }
-
-                        // Transport controls (WP8.1 circular outline style matching reference video)
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            IconButton(onClick = onToggleShuffle) {
-                                Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .border(1.5.dp, colors.onBackground, CircleShape)
-                                    .clickable(onClick = onPrevious)
-                            ) {
-                                Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(26.dp))
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(60.dp)
-                                    .border(2.dp, colors.onBackground, CircleShape)
-                                    .clickable(onClick = onTogglePlayPause)
-                            ) {
-                                Icon(
-                                    imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
-                                    tint = colors.onBackground,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .border(1.5.dp, colors.onBackground, CircleShape)
-                                    .clickable(onClick = onNext)
-                            ) {
-                                Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(26.dp))
-                            }
-                            IconButton(onClick = onCycleRepeat) {
-                                Icon(
-                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                    contentDescription = "Repeat",
-                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
-                                )
-                            }
-                        }
-                    }
-
-                    if (showUpNextPreview && nextTrack != null && !showLyrics) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onBackgroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenQueue)
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    if (!showLyrics) {
-                        Spacer(Modifier.weight(0.55f))
                     }
                 }
                 }
@@ -994,7 +1211,14 @@ fun NowPlayingScreen(
                     icon = MetroIcons.Lyrics,
                     label = "lyrics",
                     active = showLyrics,
-                    onClick = { showLyrics = !showLyrics }
+                    onClick = {
+                        if (showLyrics) {
+                            showLyrics = false
+                            isLyricsImmersive = false
+                        } else {
+                            showLyrics = true
+                        }
+                    }
                 ),
                 MetroAppBarAction(
                     icon = Icons.AutoMirrored.Filled.FormatListBulleted,
@@ -1223,14 +1447,141 @@ private fun Wp10NowPlayingSeekBar(
 }
 
 @Composable
+private fun ImmersiveLyricsTopBar(
+    track: TrackEntity?,
+    controlStyle: NowPlayingControlStyle,
+    animationsActive: Boolean,
+    dismissOffsetY: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    dismissScope: CoroutineScope,
+    onToggleFavourite: (TrackEntity) -> Unit,
+    onSwipeDownDismiss: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val currentOnSwipeDownDismiss by rememberUpdatedState(onSwipeDownDismiss)
+    val currentAnimationsActive by rememberUpdatedState(animationsActive)
+
+    val artReq = remember(track?.albumArtUri, context) {
+        ImageRequest.Builder(context)
+            .data(track?.albumArtUri)
+            .size(200)
+            .crossfade(false)
+            .build()
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(swipeThresholdPx) {
+                var accumY = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { accumY = dismissOffsetY.value },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount > 0f || accumY > 0f) {
+                            change.consume()
+                            accumY = (accumY + dragAmount).coerceAtLeast(0f)
+                            dismissScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                dismissOffsetY.snapTo(accumY)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        if (accumY >= swipeThresholdPx) {
+                            currentOnSwipeDownDismiss()
+                        } else {
+                            dismissScope.launch {
+                                if (currentAnimationsActive) {
+                                    dismissOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.78f,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                } else {
+                                    dismissOffsetY.snapTo(0f)
+                                }
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        dismissScope.launch {
+                            if (currentAnimationsActive) {
+                                dismissOffsetY.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.78f,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
+                            } else {
+                                dismissOffsetY.snapTo(0f)
+                            }
+                        }
+                    }
+                )
+            }
+            .padding(top = 8.dp, bottom = 8.dp)
+    ) {
+        AsyncImage(
+            model = artReq,
+            contentDescription = track?.album,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(44.dp)
+                .background(colors.surfaceElevated)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track?.title ?: "No track selected",
+                style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                } else {
+                    MaterialTheme.typography.titleMedium
+                },
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track?.artist ?: "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onBackgroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (track != null) {
+            IconButton(onClick = { onToggleFavourite(track) }) {
+                Icon(
+                    imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favourite",
+                    tint = if (track.isFavourite) colors.accent else colors.onBackground
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun InlineLyricsView(
     lrcLines: List<LrcLine>,
     staticLyrics: List<String>,
     positionMsFlow: StateFlow<Long>,
+    isPlaying: Boolean = true,
     onSeek: (Long) -> Unit,
-    onImportLrc: () -> Unit
+    onImportLrc: () -> Unit,
+    onUserManualScroll: () -> Unit = {},
+    onActiveLineAdvanced: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
+    val currentIsPlaying by rememberUpdatedState(isPlaying)
+    val currentOnUserManualScroll by rememberUpdatedState(onUserManualScroll)
+    val currentOnActiveLineAdvanced by rememberUpdatedState(onActiveLineAdvanced)
     when {
         lrcLines.isNotEmpty() -> {
             val positionMs by positionMsFlow.collectAsState()
@@ -1239,15 +1590,53 @@ private fun InlineLyricsView(
             val motionConfig = LocalMetroMotionConfig.current
             val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
             var manualScrollPauseUntilMs by remember { mutableLongStateOf(0L) }
+            var isUserDragging by remember { mutableStateOf(false) }
+            var userScrollActive by remember { mutableStateOf(false) }
+            var previousActiveIdx by remember(lrcLines) {
+                mutableIntStateOf(LrcParser.activeLineIndex(lrcLines, positionMsFlow.value))
+            }
 
-            LaunchedEffect(listState.isScrollInProgress) {
-                if (listState.isScrollInProgress) {
-                    manualScrollPauseUntilMs = System.currentTimeMillis() + 4000L
+            LaunchedEffect(listState) {
+                listState.interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is DragInteraction.Start -> {
+                            isUserDragging = true
+                            userScrollActive = true
+                            manualScrollPauseUntilMs = System.currentTimeMillis() + 4000L
+                            currentOnUserManualScroll()
+                        }
+                        is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                            isUserDragging = false
+                            if (!listState.isScrollInProgress) {
+                                userScrollActive = false
+                            }
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(listState) {
+                snapshotFlow { listState.isScrollInProgress }
+                    .collect { scrolling ->
+                        if (!scrolling && !isUserDragging) {
+                            userScrollActive = false
+                        }
+                    }
+            }
+
+            LaunchedEffect(activeIdx) {
+                val prev = previousActiveIdx
+                previousActiveIdx = activeIdx
+                if (prev != activeIdx && activeIdx >= 0) {
+                    if (currentIsPlaying && !userScrollActive) {
+                        manualScrollPauseUntilMs = 0L
+                        currentOnActiveLineAdvanced()
+                    }
                 }
             }
 
             LaunchedEffect(activeIdx, animationsActive) {
-                if (activeIdx >= 0 && System.currentTimeMillis() >= manualScrollPauseUntilMs) {
+                if (activeIdx >= 0 && !userScrollActive && System.currentTimeMillis() >= manualScrollPauseUntilMs) {
                     val viewportHeight = listState.layoutInfo.viewportSize.height
                     val itemHeight = listState.layoutInfo.visibleItemsInfo
                         .firstOrNull { it.index == activeIdx }?.size ?: 68

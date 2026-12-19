@@ -14,6 +14,10 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
 
 /**
  * Custom Media3 [ForwardingAudioSink] that routes between:
@@ -55,6 +59,11 @@ class BitPerfectRoutingAudioSink(
     private var lastUnderrunTimestampMs = 0L
     private var directHandledEndOfStream = false
     private var pendingBuffer: ByteBuffer? = null
+    @Volatile
+    private var directVolume = 1.0f
+    private var directSmoothedGain = 1.0
+    private var directScaledBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
 
     override fun setListener(listener: AudioSink.Listener) {
         sinkListener = listener
@@ -242,7 +251,9 @@ class BitPerfectRoutingAudioSink(
         usbDacManager.getActiveUsbAudioDeviceInfo()?.let { usbDevice ->
             track.setPreferredDevice(usbDevice)
         }
-        track.setVolume(1.0f)
+        val initialVol = if (isDop) 1.0f else directVolume
+        track.setVolume(initialVol)
+        directSmoothedGain = initialVol.toDouble()
 
         val media3Encoding = when (grantedEncoding) {
             AudioFormat.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
@@ -311,8 +322,9 @@ class BitPerfectRoutingAudioSink(
                 targetAudioFormatEncoding = directOutputEncoding,
                 isDop = directIsDop
             )
-            pendingBuffer = converted
-            converted
+            val scaled = applyDirectFadeGainIfNeeded(converted)
+            pendingBuffer = scaled
+            scaled
         }
 
         if (!toWrite.hasRemaining()) {
@@ -436,11 +448,101 @@ class BitPerfectRoutingAudioSink(
     }
 
     override fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        directVolume = clamped
         if (useDirectMode) {
-            directTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.setVolume(1.0f)
+            val trackVol = if (directIsDop) 1.0f else clamped
+            directTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.setVolume(trackVol)
         } else {
-            super.setVolume(volume)
+            super.setVolume(clamped)
         }
+    }
+
+    /**
+     * Applies smooth 64-bit software attenuation in Android Native bit-perfect mode
+     * ONLY when [directVolume] < 1.0 (e.g. 10-second sleep timer fade-out), since
+     * Android 14+'s MIXER_BEHAVIOR_BIT_PERFECT bypasses AudioTrack.setVolume().
+     * When [directVolume] == 1.0 (or DoP is active), returns [input] untouched (zero-copy, bit-exact).
+     */
+    private fun applyDirectFadeGainIfNeeded(input: ByteBuffer): ByteBuffer {
+        if (directIsDop) {
+            directSmoothedGain = 1.0
+            return input
+        }
+        val targetGain = directVolume.toDouble().coerceIn(0.0, 1.0)
+        if (targetGain >= 0.999 && abs(directSmoothedGain - 1.0) <= 1e-5) {
+            directSmoothedGain = 1.0
+            return input
+        }
+        val remaining = input.remaining()
+        if (remaining <= 0) return input
+
+        if (directScaledBuffer.capacity() < remaining) {
+            directScaledBuffer = ByteBuffer.allocateDirect(remaining).order(ByteOrder.LITTLE_ENDIAN)
+        } else {
+            directScaledBuffer.clear()
+        }
+
+        val src = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val channels = (directInputFormat?.channelCount ?: 2).coerceAtLeast(1)
+        val sampleRate = directSampleRateHz.coerceAtLeast(8000)
+        val alpha = 1.0 - exp(-1.0 / (sampleRate * 0.005 * channels))
+        var gain = directSmoothedGain
+
+        when (directOutputEncoding) {
+            AudioFormat.ENCODING_PCM_16BIT -> {
+                while (src.remaining() >= 2) {
+                    gain += (targetGain - gain) * alpha
+                    val sample = src.short.toDouble()
+                    val scaled = (sample * gain).roundToInt().coerceIn(-32768, 32767)
+                    directScaledBuffer.putShort(scaled.toShort())
+                }
+            }
+
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                while (src.remaining() >= 3) {
+                    gain += (targetGain - gain) * alpha
+                    val b0 = src.get().toInt() and 0xFF
+                    val b1 = src.get().toInt() and 0xFF
+                    val b2 = src.get().toInt()
+                    val sample = (b0 or (b1 shl 8) or (b2 shl 16)).toDouble()
+                    val scaled = (sample * gain).roundToInt().coerceIn(-8388608, 8388607)
+                    directScaledBuffer.put((scaled and 0xFF).toByte())
+                    directScaledBuffer.put(((scaled ushr 8) and 0xFF).toByte())
+                    directScaledBuffer.put(((scaled ushr 16) and 0xFF).toByte())
+                }
+            }
+
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                while (src.remaining() >= 4) {
+                    gain += (targetGain - gain) * alpha
+                    val sample = src.int.toDouble()
+                    val scaled = (sample * gain)
+                        .coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble())
+                        .toInt()
+                    directScaledBuffer.putInt(scaled)
+                }
+            }
+
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                while (src.remaining() >= 4) {
+                    gain += (targetGain - gain) * alpha
+                    val sample = src.float.toDouble()
+                    val scaled = (sample * gain).coerceIn(-1.0, 1.0).toFloat()
+                    directScaledBuffer.putFloat(scaled)
+                }
+            }
+
+            else -> return input
+        }
+
+        while (src.hasRemaining()) {
+            directScaledBuffer.put(src.get())
+        }
+        directScaledBuffer.flip()
+        directSmoothedGain = gain
+        input.position(input.limit())
+        return directScaledBuffer
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {

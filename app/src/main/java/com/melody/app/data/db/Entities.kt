@@ -47,6 +47,7 @@ data class TrackEntity(
     val cueStartMs: Long = 0L,
     val cueEndMs: Long = 0L,
     val isFavourite: Boolean = false,
+    val favouriteOrder: Int = 0,
     val playCount: Int = 0,
     val lastPlayedAtMs: Long = 0L,
     val dateAddedSec: Long = 0L

@@ -113,7 +113,19 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun toggleFavourite(track: TrackEntity) {
-        dao.setFavourite(track.id, !track.isFavourite)
+        val nextFav = !track.isFavourite
+        val order = if (nextFav) dao.nextFavouriteOrder() else 0
+        dao.setFavouriteWithOrder(track.id, nextFav, order)
+    }
+
+    suspend fun removeFavourites(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        dao.removeFavourites(trackIds)
+    }
+
+    suspend fun reorderFavourites(orderedTrackIds: List<Long>) {
+        if (orderedTrackIds.isEmpty()) return
+        dao.reorderFavourites(orderedTrackIds)
     }
 
     suspend fun updateTrackLrcPath(trackId: Long, lrcPath: String?) {
@@ -174,6 +186,10 @@ class LibraryRepository @Inject constructor(
 
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
         dao.removeTrackFromPlaylist(playlistId, trackId)
+    }
+
+    suspend fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<Long>) {
+        dao.reorderPlaylistTracks(playlistId, orderedTrackIds)
     }
 
     suspend fun updatePlaylistCoverArt(playlistId: Long, coverArtUri: String?) {

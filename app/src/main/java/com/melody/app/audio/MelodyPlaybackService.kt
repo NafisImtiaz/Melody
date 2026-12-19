@@ -15,6 +15,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -102,6 +103,8 @@ class MelodyPlaybackService : MediaLibraryService() {
     private var customFocusRequest: AudioFocusRequest? = null
     private var fadeInUntilMs = 0L
     private var fadeJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var lastHandledSleepTimerCmdId = 0L
     private var pauseResumeFadeJob: Job? = null
     private var pauseResumeFadeSeq = 0L
     private var isPauseResumeFading = false
@@ -625,6 +628,7 @@ class MelodyPlaybackService : MediaLibraryService() {
 
         registerDeviceConnectReceiver()
         observePlaybackSettings()
+        observeSleepTimerCommands()
         observeReprepareTrigger()
         observeDirectUsbVolumeChanges()
         observeUsbRouteChanges()
@@ -1069,44 +1073,187 @@ class MelodyPlaybackService : MediaLibraryService() {
         return playbackSettingsManager.sleepTimerVolumeGain.value.coerceIn(0f, 1f)
     }
 
+    private fun computeTargetPlayerVolume(): Float {
+        val cfSec = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
+            currentSettings.crossfadeSec
+        } else 0
+        val sleepGain = effectiveSleepTimerGain()
+        val crossfadeGain = if (cfSec > 0 && player.isPlaying) {
+            val cfMs = cfSec * 1000L
+            val now = System.currentTimeMillis()
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val remaining = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else Long.MAX_VALUE
+
+            val fadeInVol = if (fadeInUntilMs > now) {
+                val elapsed = (cfMs - (fadeInUntilMs - now)).coerceIn(0L, cfMs)
+                (elapsed.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                fadeInUntilMs = 0L
+                1f
+            }
+
+            val fadeOutVol = if (dur > cfMs && remaining < cfMs && player.hasNextMediaItem()) {
+                (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
+            minOf(fadeInVol, fadeOutVol)
+        } else {
+            1f
+        }
+        return (crossfadeGain * sleepGain).coerceIn(0f, 1f)
+    }
+
+    private fun syncPlayerVolumeNow() {
+        if (!::player.isInitialized || isPauseResumeFading) return
+        val targetVol = computeTargetPlayerVolume()
+        if (player.volume != targetVol) {
+            player.volume = targetVol
+        }
+    }
+
+    private fun observeSleepTimerCommands() {
+        serviceScope.launch {
+            playbackSettingsManager.sleepTimerCommand.collect { cmd ->
+                if (cmd.id <= lastHandledSleepTimerCmdId) return@collect
+                lastHandledSleepTimerCmdId = cmd.id
+                handleSleepTimerCommand(cmd)
+            }
+        }
+        serviceScope.launch {
+            playbackSettingsManager.fadeOutOnSleepTimer.collect { enabled ->
+                if (!enabled) {
+                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                    syncPlayerVolumeNow()
+                }
+            }
+        }
+    }
+
+    private fun handleSleepTimerCommand(cmd: SleepTimerCommand) {
+        sleepTimerJob?.cancel()
+        if (cmd.minutes <= 0 && !cmd.finishCurrentSong) {
+            playbackSettingsManager.setSleepTimerRemainingSec(0)
+            if (::player.isInitialized) {
+                player.pauseAtEndOfMediaItems = false
+            }
+            playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
+            playbackSettingsManager.setSleepTimerVolumeGain(1f)
+            syncPlayerVolumeNow()
+            return
+        }
+
+        val fadeDurationMs = 10_000L
+
+        fun canFadeNow(): Boolean =
+            playbackSettingsManager.fadeOutOnSleepTimer.value &&
+                !isDirectUsbSessionActive() &&
+                !dspProcessor.dopPassthroughActive
+
+        suspend fun awaitPauseBeforeRestore() {
+            if (playbackSettingsManager.sleepTimerVolumeGain.value >= 0.99f) return
+            repeat(6) {
+                delay(50L)
+                if (!::player.isInitialized || !player.isPlaying) return
+            }
+        }
+
+        suspend fun runFinishCurrentTrackLoop() {
+            player.pauseAtEndOfMediaItems = true
+            playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = true) }
+            val activeMediaId = player.currentMediaItem?.mediaId
+            val activeIndex = player.currentMediaItemIndex
+            var lockedFadeWindowMs: Long? = null
+
+            while (true) {
+                val curMediaId = player.currentMediaItem?.mediaId
+                val curIndex = player.currentMediaItemIndex
+                if (activeMediaId == null || curMediaId != activeMediaId || curIndex != activeIndex) {
+                    player.pause()
+                    playbackSettingsManager.setSleepTimerRemainingSec(0)
+                    awaitPauseBeforeRestore()
+                    return
+                }
+                if (!player.playWhenReady || player.playbackState == Player.STATE_ENDED) {
+                    playbackSettingsManager.setSleepTimerRemainingSec(0)
+                    awaitPauseBeforeRestore()
+                    return
+                }
+                val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val remMs = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else 0L
+                playbackSettingsManager.setSleepTimerRemainingSec(
+                    ((remMs + 999L) / 1000L).toInt().coerceAtLeast(0)
+                )
+
+                if (canFadeNow() && dur > 0L && remMs <= fadeDurationMs) {
+                    val windowMs = lockedFadeWindowMs
+                        ?: minOf(fadeDurationMs, remMs.coerceAtLeast(1L), dur).also { lockedFadeWindowMs = it }
+                    val t = (remMs.toFloat() / windowMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                    playbackSettingsManager.setSleepTimerVolumeGain(t * t)
+                } else {
+                    lockedFadeWindowMs = null
+                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                }
+                syncPlayerVolumeNow()
+                delay(50L)
+            }
+        }
+
+        sleepTimerJob = serviceScope.launch {
+            try {
+                if (cmd.minutes <= 0) {
+                    runFinishCurrentTrackLoop()
+                    return@launch
+                }
+
+                val endAtMs = SystemClock.elapsedRealtime() + cmd.minutes * 60_000L
+                while (true) {
+                    val remainingMs = (endAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    playbackSettingsManager.setSleepTimerRemainingSec(((remainingMs + 999L) / 1000L).toInt())
+                    if (remainingMs <= 0L) break
+
+                    if (!cmd.finishCurrentSong && canFadeNow() && remainingMs <= fadeDurationMs) {
+                        val t = (remainingMs.toFloat() / fadeDurationMs.toFloat()).coerceIn(0f, 1f)
+                        playbackSettingsManager.setSleepTimerVolumeGain(t * t)
+                    } else {
+                        playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                    }
+                    syncPlayerVolumeNow()
+                    val step = if (!cmd.finishCurrentSong && remainingMs <= fadeDurationMs) 50L else 250L
+                    delay(step)
+                }
+
+                if (cmd.finishCurrentSong) {
+                    runFinishCurrentTrackLoop()
+                } else {
+                    if (canFadeNow()) {
+                        playbackSettingsManager.setSleepTimerVolumeGain(0f)
+                        syncPlayerVolumeNow()
+                        delay(80L)
+                    }
+                    player.pause()
+                    playbackSettingsManager.setSleepTimerRemainingSec(0)
+                    awaitPauseBeforeRestore()
+                }
+            } finally {
+                if (::player.isInitialized) {
+                    player.pauseAtEndOfMediaItems = false
+                }
+                playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
+                playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                playbackSettingsManager.setSleepTimerRemainingSec(0)
+                syncPlayerVolumeNow()
+            }
+        }
+    }
+
     private fun startCrossfadeLoop() {
         fadeJob = serviceScope.launch {
             while (true) {
-                val cfSec = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
-                    currentSettings.crossfadeSec
-                } else 0
-                if (!isPauseResumeFading) {
-                    val sleepGain = effectiveSleepTimerGain()
-                    val crossfadeGain = if (cfSec > 0 && player.isPlaying) {
-                        val cfMs = cfSec * 1000L
-                        val now = System.currentTimeMillis()
-                        val pos = player.currentPosition.coerceAtLeast(0L)
-                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                        val remaining = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else Long.MAX_VALUE
-
-                        val fadeInVol = if (fadeInUntilMs > now) {
-                            val elapsed = (cfMs - (fadeInUntilMs - now)).coerceIn(0L, cfMs)
-                            (elapsed.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            fadeInUntilMs = 0L
-                            1f
-                        }
-
-                        val fadeOutVol = if (dur > cfMs && remaining < cfMs && player.hasNextMediaItem()) {
-                            (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            1f
-                        }
-
-                        minOf(fadeInVol, fadeOutVol)
-                    } else {
-                        1f
-                    }
-                    val targetVol = (crossfadeGain * sleepGain).coerceIn(0f, 1f)
-                    if (player.volume != targetVol) {
-                        player.volume = targetVol
-                    }
-                }
+                syncPlayerVolumeNow()
                 delay(50L)
             }
         }
@@ -1114,7 +1261,10 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_AND_EXIT) {
+            sleepTimerJob?.cancel()
             fadeJob?.cancel()
+            playbackSettingsManager.setSleepTimerRemainingSec(0)
+            playbackSettingsManager.setSleepTimerVolumeGain(1f)
             abandonPauseModeAudioFocus()
             runCatching {
                 mediaLibrarySession?.player?.let { p ->
@@ -1149,7 +1299,9 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        sleepTimerJob?.cancel()
         fadeJob?.cancel()
+        playbackSettingsManager.setSleepTimerRemainingSec(0)
         playbackSettingsManager.setSleepTimerVolumeGain(1f)
         if (receiverRegistered) {
             runCatching { unregisterReceiver(deviceConnectReceiver) }

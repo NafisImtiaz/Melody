@@ -6,13 +6,17 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-enum class EqFilterType(val label: String) {
-    PEAKING("Bell"),
-    LOW_SHELF("Low Shelf"),
-    HIGH_SHELF("High Shelf"),
-    LOW_CUT("Low Cut"),
-    HIGH_CUT("High Cut"),
-    NOTCH("Notch")
+enum class EqFilterType(val label: String, val shortCode: String) {
+    PEAKING("Bell", "PK"),
+    LOW_SHELF("Low Shelf", "LS"),
+    HIGH_SHELF("High Shelf", "HS"),
+    LOW_CUT("Low Cut", "HP"),
+    HIGH_CUT("High Cut", "LP"),
+    NOTCH("Notch", "NO"),
+    BAND_PASS("Band Pass", "BP");
+
+    val supportsGain: Boolean
+        get() = this == PEAKING || this == LOW_SHELF || this == HIGH_SHELF
 }
 
 data class EqBandConfig(
@@ -121,6 +125,14 @@ class BiquadFilter {
                 rawB0 = 1.0
                 rawB1 = -2.0 * cosW0
                 rawB2 = 1.0
+                rawA0 = 1.0 + alpha
+                rawA1 = -2.0 * cosW0
+                rawA2 = 1.0 - alpha
+            }
+            EqFilterType.BAND_PASS -> {
+                rawB0 = alpha
+                rawB1 = 0.0
+                rawB2 = -alpha
                 rawA0 = 1.0 + alpha
                 rawA1 = -2.0 * cosW0
                 rawA2 = 1.0 - alpha

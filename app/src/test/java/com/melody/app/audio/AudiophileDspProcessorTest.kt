@@ -300,4 +300,157 @@ class AudiophileDspProcessorTest {
             assertThat(l).isWithin(0.005).of(0.2)
         }
     }
+
+    @Test
+    fun parametricEq_sixteenBandsAndBandPassProcessAudio() {
+        val sr = 48000
+        val frames = 2048
+        val sixteenBands = (0 until 16).map { idx ->
+            val freq = when (idx) {
+                15 -> 1000f
+                else -> (40f + idx * 50f)
+            }
+            EqBandConfig(
+                index = idx,
+                frequencyHz = freq,
+                gainDb = if (idx == 15) -12f else 0f,
+                q = 1.41f,
+                type = EqFilterType.PEAKING,
+                enabled = true
+            )
+        }
+
+        val flatProc = AudiophileDspProcessor()
+        flatProc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = DspConfig.defaultParametricBands(),
+                softLimiterEnabled = false
+            )
+        )
+        flatProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        flatProc.flush()
+        flatProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
+        val flatRms = measurePcm16Rms(flatProc.output)
+
+        val peqProc = AudiophileDspProcessor()
+        peqProc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = sixteenBands,
+                softLimiterEnabled = false
+            )
+        )
+        peqProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        peqProc.flush()
+        peqProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
+        val cut16thRms = measurePcm16Rms(peqProc.output)
+
+        // Band 16 (index 15) at -12 dB cuts 1 kHz RMS to ~0.25x
+        assertThat(cut16thRms / flatRms).isLessThan(0.30)
+
+        // Band-Pass at 1 kHz passes 1 kHz near unity and strongly attenuates 100 Hz even at gainDb = 0f
+        val bpProc = AudiophileDspProcessor()
+        bpProc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = listOf(
+                    EqBandConfig(0, 1000f, 0f, 2.0f, EqFilterType.BAND_PASS, true)
+                ),
+                softLimiterEnabled = false
+            )
+        )
+        bpProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        bpProc.flush()
+        bpProc.queueInput(generateStereoFloatSine(1000.0, sr, frames))
+        val bp1kRms = measurePcm16Rms(bpProc.output)
+
+        bpProc.flush()
+        bpProc.queueInput(generateStereoFloatSine(100.0, sr, frames))
+        val bp100Rms = measurePcm16Rms(bpProc.output)
+
+        assertThat(bp1kRms / flatRms).isWithin(0.08).of(1.0)
+        assertThat(bp100Rms / bp1kRms).isLessThan(0.15)
+    }
+
+    @Test
+    fun parametricEq_bypassProducesExactDryPassThrough_andBitPerfectIsInactive() {
+        val sr = 48000
+        val frames = 1024
+        val heavyBands = listOf(
+            EqBandConfig(0, 1000f, -15f, 1.0f, EqFilterType.PEAKING, true),
+            EqBandConfig(1, 1000f, 0f, 2.0f, EqFilterType.NOTCH, true)
+        )
+
+        val dryInput = ByteBuffer.allocate(frames * 2 * 2).order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) {
+            val s = (sin(2.0 * PI * 1000.0 * i / sr) * 0.4 * 32767.0).toInt().toShort()
+            dryInput.putShort(s)
+            dryInput.putShort(s)
+        }
+        dryInput.flip()
+
+        val bypassedProc = AudiophileDspProcessor()
+        bypassedProc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = heavyBands,
+                parametricPreAmpDb = -12f,
+                parametricBypass = true,
+                softLimiterEnabled = false
+            )
+        )
+        assertThat(bypassedProc.isDspBypassed()).isTrue()
+        bypassedProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+        bypassedProc.flush()
+        bypassedProc.queueInput(dryInput.duplicate())
+        val out = bypassedProc.output.duplicate().order(ByteOrder.nativeOrder())
+        val expected = dryInput.duplicate().order(ByteOrder.nativeOrder())
+        assertThat(out.remaining()).isEqualTo(expected.remaining())
+        while (expected.hasRemaining()) {
+            assertThat(out.short).isEqualTo(expected.short)
+        }
+
+        // Bit-Perfect mode completely bypasses processor even with active PEQ bands
+        val bpModeProc = AudiophileDspProcessor()
+        bpModeProc.updateConfig(
+            DspConfig(
+                bitPerfectMode = true,
+                eqEnabled = true,
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = heavyBands,
+                parametricBypass = false
+            )
+        )
+        assertThat(bpModeProc.isDspBypassed()).isTrue()
+        assertThat(bpModeProc.configure(AudioProcessor.AudioFormat(96000, 2, C.ENCODING_PCM_FLOAT)))
+            .isEqualTo(AudioProcessor.AudioFormat.NOT_SET)
+        assertThat(bpModeProc.isActive()).isFalse()
+    }
+
+    @Test
+    fun parametricEq_autoHeadroomIncludesHalfDbSafetyMargin() {
+        val sr = 48000
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = listOf(
+                    EqBandConfig(0, 1000f, 6.0f, 1.41f, EqFilterType.PEAKING, true)
+                ),
+                autoPreAmpEnabled = true,
+                softLimiterEnabled = false
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        // +6.0 dB peak + 0.5 dB safety margin => ~ -6.5 dB headroom
+        assertThat(proc.getAutoHeadroomDbValue().toDouble()).isWithin(0.15).of(-6.5)
+    }
 }

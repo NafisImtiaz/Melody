@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,12 +38,16 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
@@ -68,17 +73,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.melody.app.data.db.AlbumSummary
@@ -128,6 +139,7 @@ fun LibraryPivotScreen(
     albums: List<AlbumSummary>,
     artists: List<ArtistSummary>,
     tracks: List<TrackEntity>,
+    favourites: List<TrackEntity> = emptyList(),
     genres: List<GenreSummary>,
     playlists: List<PlaylistEntity>,
     safFolders: List<SafFolderEntity>,
@@ -175,6 +187,8 @@ fun LibraryPivotScreen(
     onCreatePlaylist: (String, List<Long>) -> Unit = { _, _ -> },
     onRenamePlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (Long) -> Unit = {},
+    onRemoveFavourites: (List<Long>) -> Unit = {},
+    onReorderFavourites: (List<Long>) -> Unit = {},
     playlistTracksFlow: (Long) -> Flow<List<TrackEntity>> = { flowOf(emptyList()) },
     onAddTracksToPlaylist: (Long, List<Long>) -> Unit = { _, _ -> },
     miniPlayer: (@Composable () -> Unit)? = null,
@@ -188,7 +202,7 @@ fun LibraryPivotScreen(
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
     val featherEnabled = effectiveAnimationsEnabled &&
         motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
-    val tabs = remember { listOf("albums", "artists", "tracks", "genres", "playlists", "folders") }
+    val tabs = remember { listOf("favorites", "albums", "artists", "tracks", "genres", "playlists", "folders") }
     val virtualCycles = 2000
     val startCycle = virtualCycles / 2
     val virtualPageCount = tabs.size * virtualCycles
@@ -350,14 +364,14 @@ fun LibraryPivotScreen(
     }
 
     val activeHeaderMap = when (currentLogicalTab) {
-        0 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
-        1 -> artistHeaderIndices
-        2 -> trackHeaderIndices
+        1 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
+        2 -> artistHeaderIndices
+        3 -> trackHeaderIndices
         else -> emptyMap()
     }
     val activeListState = when (currentLogicalTab) {
-        0 -> albumListState
-        1 -> artistListState
+        1 -> albumListState
+        2 -> artistListState
         else -> trackListState
     }
 
@@ -434,12 +448,27 @@ fun LibraryPivotScreen(
         }
     }
 
+    var isFavSelectionMode by remember { mutableStateOf(false) }
+    var selectedFavRemoveIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    LaunchedEffect(currentLogicalTab, favourites.isEmpty()) {
+        if (currentLogicalTab != 0 || favourites.isEmpty()) {
+            isFavSelectionMode = false
+            selectedFavRemoveIds = emptySet()
+        }
+    }
+
+    BackHandler(enabled = currentLogicalTab == 0 && isFavSelectionMode) {
+        selectedFavRemoveIds = emptySet()
+        isFavSelectionMode = false
+    }
+
     BackHandler(enabled = jumpListMounted) {
         dismissJumpList()
     }
 
     androidx.compose.runtime.LaunchedEffect(albumsIsGrid, currentLogicalTab) {
-        if ((currentLogicalTab == 0 && albumsIsGrid) || currentLogicalTab !in 0..2) {
+        if ((currentLogicalTab == 1 && albumsIsGrid) || currentLogicalTab !in 1..3) {
             jumpZoomJob?.cancel()
             jumpZoomProgress.snapTo(0f)
             isJumpListClosing = false
@@ -539,7 +568,41 @@ fun LibraryPivotScreen(
                 }
                 Box(modifier = lagModifier) {
                 when (wrapPanoramaPageIndex(page, tabs.size)) {
-                    0 -> AlbumsPane(
+                    0 -> FavoritesPane(
+                        favourites = favourites,
+                        isSelectionMode = isFavSelectionMode,
+                        selectedIds = selectedFavRemoveIds,
+                        animationsEnabled = featherEnabled,
+                        onToggleSelect = { id ->
+                            selectedFavRemoveIds = if (id in selectedFavRemoveIds) {
+                                selectedFavRemoveIds - id
+                            } else {
+                                selectedFavRemoveIds + id
+                            }
+                        },
+                        onReorderFavourites = onReorderFavourites,
+                        onPlay = { list, idx -> onTapTrack(list, idx) },
+                        trackContextActions = { tr ->
+                            listOf(
+                                MetroMenuOption("play next") {
+                                    onPlayNext(listOf(tr))
+                                    actionFeedback = "playing next: ${tr.title.lowercase()}"
+                                },
+                                MetroMenuOption("add to queue") {
+                                    onAddToQueue(listOf(tr))
+                                    actionFeedback = "added to queue: ${tr.title.lowercase()}"
+                                },
+                                MetroMenuOption("add to playlist") {
+                                    tracksPendingPlaylist = listOf(tr)
+                                },
+                                MetroMenuOption("remove from favorites") {
+                                    onRemoveFavourites(listOf(tr.id))
+                                    actionFeedback = "removed from favorites"
+                                }
+                            )
+                        }
+                    )
+                    1 -> AlbumsPane(
                         albums = sortedAlbums,
                         isGrid = albumsIsGrid,
                         gridColumns = albumGridColumns,
@@ -570,7 +633,7 @@ fun LibraryPivotScreen(
                         onPickSafFolder = onPickSafFolder,
                         onRescan = onRescanLibrary
                     )
-                    1 -> ArtistsPane(
+                    2 -> ArtistsPane(
                         artists = sortedArtists,
                         listState = artistListState,
                         showAlphabetHeaders = artistsAlphabetical,
@@ -600,7 +663,7 @@ fun LibraryPivotScreen(
                         onPickSafFolder = onPickSafFolder,
                         onRescan = onRescanLibrary
                     )
-                    2 -> TracksPane(
+                    3 -> TracksPane(
                         tracks = sortedTracks,
                         listState = trackListState,
                         showAlphabetHeaders = tracksAlphabetical,
@@ -634,7 +697,7 @@ fun LibraryPivotScreen(
                         onPickSafFolder = onPickSafFolder,
                         onRescan = onRescanLibrary
                     )
-                    3 -> GenresPane(
+                    4 -> GenresPane(
                         genres = sortedGenres,
                         animationsEnabled = featherEnabled,
                         genreContextActions = { genre ->
@@ -660,7 +723,7 @@ fun LibraryPivotScreen(
                     ) { genre ->
                         onOpenGenre(genre.genre)
                     }
-                    4 -> PlaylistsPane(
+                    5 -> PlaylistsPane(
                         playlists = sortedPlaylists,
                         tracks = tracks,
                         animationsEnabled = featherEnabled,
@@ -695,7 +758,7 @@ fun LibraryPivotScreen(
                         onDeletePlaylist = onDeletePlaylist,
                         onAddTracksToPlaylist = onAddTracksToPlaylist
                     )
-                    5 -> FoldersPane(
+                    6 -> FoldersPane(
                         safFolders = safFolders,
                         tracks = tracks,
                         animationsEnabled = featherEnabled,
@@ -735,11 +798,15 @@ fun LibraryPivotScreen(
                 currentLogicalTab,
                 albumsIsGrid,
                 sortedTracks,
+                favourites,
+                isFavSelectionMode,
+                selectedFavRemoveIds,
                 isSortSheetOpen,
                 onOpenSortSheet,
                 onOpenSearch,
                 onPickSafFolder,
-                onRescanLibrary
+                onRescanLibrary,
+                onRemoveFavourites
             ) {
                 val searchAction = MetroAppBarAction(
                     icon = Icons.Default.Search,
@@ -760,7 +827,52 @@ fun LibraryPivotScreen(
                     }
                 )
                 when (currentLogicalTab) {
-                    0 -> listOf(
+                    0 -> if (isFavSelectionMode) {
+                        listOf(
+                            MetroAppBarAction(
+                                icon = Icons.Default.Delete,
+                                label = "remove",
+                                active = selectedFavRemoveIds.isNotEmpty(),
+                                onClick = {
+                                    if (selectedFavRemoveIds.isNotEmpty()) {
+                                        onRemoveFavourites(selectedFavRemoveIds.toList())
+                                    }
+                                    selectedFavRemoveIds = emptySet()
+                                    isFavSelectionMode = false
+                                }
+                            ),
+                            MetroAppBarAction(
+                                icon = Icons.Default.Close,
+                                label = "cancel",
+                                onClick = {
+                                    selectedFavRemoveIds = emptySet()
+                                    isFavSelectionMode = false
+                                }
+                            )
+                        )
+                    } else {
+                        listOf(
+                            MetroAppBarAction(
+                                icon = Icons.AutoMirrored.Filled.PlaylistAddCheck,
+                                label = "select",
+                                onClick = {
+                                    if (favourites.isNotEmpty()) {
+                                        selectedFavRemoveIds = emptySet()
+                                        isFavSelectionMode = true
+                                    }
+                                }
+                            ),
+                            MetroAppBarAction(
+                                icon = Icons.Default.Shuffle,
+                                label = "shuffle",
+                                onClick = {
+                                    if (favourites.isNotEmpty()) onPlayTracks(favourites.shuffled(), 0)
+                                }
+                            ),
+                            searchAction
+                        )
+                    }
+                    1 -> listOf(
                         MetroAppBarAction(
                             icon = if (albumsIsGrid) Icons.Default.ViewList else Icons.Default.GridView,
                             label = if (albumsIsGrid) "list" else "grid",
@@ -769,10 +881,10 @@ fun LibraryPivotScreen(
                         searchAction,
                         sortAction
                     )
-                    1 -> listOf(shuffleAction, searchAction, sortAction)
                     2 -> listOf(shuffleAction, searchAction, sortAction)
                     3 -> listOf(shuffleAction, searchAction, sortAction)
-                    4 -> listOf(
+                    4 -> listOf(shuffleAction, searchAction, sortAction)
+                    5 -> listOf(
                         MetroAppBarAction(
                             icon = Icons.Default.Add,
                             label = "new",
@@ -796,14 +908,24 @@ fun LibraryPivotScreen(
                     )
                 }
             }
-            val secondaryActions = remember(onOpenQueue, onOpenEqualizer, onPickSafFolder, onRescanLibrary, onOpenSettings) {
-                listOf(
-                    MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue),
-                    MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer),
-                    MetroAppBarAction(Icons.Default.CreateNewFolder, "add music folder", onPickSafFolder),
-                    MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescanLibrary),
-                    MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
-                )
+            val secondaryActions = remember(
+                currentLogicalTab,
+                isFavSelectionMode,
+                onOpenQueue,
+                onOpenEqualizer,
+                onRescanLibrary,
+                onOpenSettings
+            ) {
+                if (currentLogicalTab == 0 && isFavSelectionMode) {
+                    emptyList()
+                } else {
+                    listOf(
+                        MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue),
+                        MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer),
+                        MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescanLibrary),
+                        MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
+                    )
+                }
             }
 
             val feedbackFadeMs = motionConfig.scaleDuration(180)
@@ -956,6 +1078,184 @@ private fun EmptyLibraryFolderPrompt(
                     color = colors.onBackground,
                     maxLines = 1
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesPane(
+    favourites: List<TrackEntity>,
+    isSelectionMode: Boolean,
+    selectedIds: Set<Long>,
+    animationsEnabled: Boolean,
+    onToggleSelect: (Long) -> Unit,
+    onReorderFavourites: (List<Long>) -> Unit,
+    onPlay: (List<TrackEntity>, Int) -> Unit,
+    trackContextActions: (TrackEntity) -> List<MetroMenuOption>
+) {
+    val colors = LocalMetroColors.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val reorderController = rememberTrackReorderController(
+        tracks = favourites,
+        headerItemCount = 0,
+        listState = listState,
+        onCommitOrder = onReorderFavourites
+    )
+    val displayTracks = reorderController.orderedTracks
+
+    if (displayTracks.isEmpty()) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 32.dp)
+        ) {
+            Text(
+                text = "no favourite tracks yet\ntap the heart icon in now playing",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onBackgroundMuted,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        itemsIndexed(
+            items = displayTracks,
+            key = { _, t -> t.id },
+            contentType = { _, _ -> "favorite_track" }
+        ) { idx, track ->
+            val isChecked = track.id in selectedIds
+            val isDragged = reorderController.draggedTrackId == track.id
+            val rowContent: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(colors.surfaceElevated)
+                    ) {
+                        if (track.albumArtUri != null) {
+                            val thumbReq = remember(track.albumArtUri, context) {
+                                ImageRequest.Builder(context)
+                                    .data(track.albumArtUri)
+                                    .size(160)
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = thumbReq,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.LibraryMusic,
+                                contentDescription = null,
+                                tint = colors.onBackgroundMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${track.artist} · ${track.format}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = formatDurationMs(track.durationMs),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onBackgroundMuted
+                    )
+                    if (isSelectionMode && !reorderController.isDragging) {
+                        Spacer(Modifier.width(12.dp))
+                        MetroSquareCheckbox(checked = isChecked)
+                    }
+                }
+            }
+            val rowInteractionModifier = if (isSelectionMode) {
+                Modifier
+                    .pointerInput(track.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                reorderController.startDrag(track.id)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                reorderController.dragBy(dragAmount.y) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            onDragEnd = { reorderController.finishDrag() },
+                            onDragCancel = { reorderController.finishDrag() }
+                        )
+                    }
+                    .clickable {
+                        if (!reorderController.isDragging) {
+                            onToggleSelect(track.id)
+                        }
+                    }
+            } else {
+                Modifier
+                    .metroContextMenuAnchor(
+                        actions = { trackContextActions(track) },
+                        anchorContent = rowContent
+                    )
+                    .metroTilt(onClick = { onPlay(displayTracks, idx) })
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (!isDragged) Modifier.animateItem() else Modifier)
+                    .zIndex(if (isDragged) 1f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragged) reorderController.dragOffsetY else 0f
+                        val scale = if (isDragged) 1.02f else 1f
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .then(
+                        if (isDragged) {
+                            Modifier
+                                .background(colors.surfaceElevated, RectangleShape)
+                                .border(1.dp, colors.accent, RectangleShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .metroListEntrance(idx, animationsEnabled)
+                    .then(rowInteractionModifier)
+            ) {
+                rowContent()
             }
         }
     }

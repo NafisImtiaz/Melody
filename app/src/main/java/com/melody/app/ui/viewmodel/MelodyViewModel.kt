@@ -56,6 +56,7 @@ import com.melody.app.audio.DsdTargetPcmRate
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
 import com.melody.app.audio.EqFilterType
+import com.melody.app.audio.EqMode
 import com.melody.app.audio.HeadsetButtonBehavior
 import com.melody.app.audio.MelodyPlaybackService
 import com.melody.app.audio.NotificationActionStyle
@@ -71,6 +72,7 @@ import com.melody.app.data.GitHubRateLimitException
 import com.melody.app.data.LibraryRepository
 import com.melody.app.data.ReleaseInfo
 import com.melody.app.data.parser.EqTextSerializer
+import com.melody.app.data.parser.ParametricEqPreset
 import com.melody.app.data.parser.M3uSerializer
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.screens.AlbumSortOption
@@ -161,6 +163,11 @@ private val KEY_EQ_BANDS_JSON = stringPreferencesKey("eq_bands_serialized")
 private val KEY_EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
 private val KEY_EQ_AUTO_PREAMP = booleanPreferencesKey("eq_auto_preamp")
 private val KEY_ACTIVE_EQ_PRESET = stringPreferencesKey("active_eq_preset_name")
+private val KEY_EQ_MODE = stringPreferencesKey("eq_mode")
+private val KEY_PEQ_BANDS_JSON = stringPreferencesKey("peq_bands_json")
+private val KEY_PEQ_PREAMP_DB = floatPreferencesKey("peq_preamp_db")
+private val KEY_PEQ_ACTIVE_PRESET = stringPreferencesKey("peq_active_preset")
+private val KEY_PEQ_SAVED_PRESETS_JSON = stringPreferencesKey("peq_saved_presets_json")
 private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("crossfeed_enabled")
 private val KEY_CROSSFEED_LEVEL = floatPreferencesKey("crossfeed_level")
 private val KEY_STEREO_BALANCE = floatPreferencesKey("stereo_balance")
@@ -257,6 +264,68 @@ data class DeviceDspProfile(
     val crossfeedEnabled: Boolean,
     val crossfeedLevel: Float,
     val balance: Float
+)
+
+val BUILT_IN_PARAMETRIC_PRESETS: List<ParametricEqPreset> = listOf(
+    ParametricEqPreset(
+        id = "builtin_harman_v",
+        name = "harman / v-shape",
+        preAmpDb = 0f,
+        bands = listOf(
+            EqBandConfig(0, 60f, 4.5f, 0.71f, EqFilterType.LOW_SHELF, true),
+            EqBandConfig(1, 220f, -1.5f, 1.00f, EqFilterType.PEAKING, true),
+            EqBandConfig(2, 1000f, -0.5f, 0.80f, EqFilterType.PEAKING, true),
+            EqBandConfig(3, 3200f, 3.0f, 1.40f, EqFilterType.PEAKING, true),
+            EqBandConfig(4, 10000f, 2.5f, 0.71f, EqFilterType.HIGH_SHELF, true)
+        ),
+        isBuiltIn = true
+    ),
+    ParametricEqPreset(
+        id = "builtin_flat",
+        name = "flat",
+        preAmpDb = 0f,
+        bands = DspConfig.defaultParametricBands(),
+        isBuiltIn = true
+    ),
+    ParametricEqPreset(
+        id = "builtin_bass_boost",
+        name = "bass boost",
+        preAmpDb = 0f,
+        bands = listOf(
+            EqBandConfig(0, 55f, 6.0f, 0.71f, EqFilterType.LOW_SHELF, true),
+            EqBandConfig(1, 120f, 2.5f, 1.20f, EqFilterType.PEAKING, true),
+            EqBandConfig(2, 350f, -1.5f, 1.00f, EqFilterType.PEAKING, true),
+            EqBandConfig(3, 2500f, 0.5f, 1.00f, EqFilterType.PEAKING, true),
+            EqBandConfig(4, 10000f, 0.5f, 0.71f, EqFilterType.HIGH_SHELF, true)
+        ),
+        isBuiltIn = true
+    ),
+    ParametricEqPreset(
+        id = "builtin_vocal",
+        name = "vocal",
+        preAmpDb = 0f,
+        bands = listOf(
+            EqBandConfig(0, 80f, 0.0f, 0.71f, EqFilterType.LOW_CUT, true),
+            EqBandConfig(1, 250f, -2.0f, 1.10f, EqFilterType.PEAKING, true),
+            EqBandConfig(2, 1200f, 2.5f, 1.20f, EqFilterType.PEAKING, true),
+            EqBandConfig(3, 3000f, 3.5f, 1.40f, EqFilterType.PEAKING, true),
+            EqBandConfig(4, 9000f, -1.0f, 0.71f, EqFilterType.HIGH_SHELF, true)
+        ),
+        isBuiltIn = true
+    ),
+    ParametricEqPreset(
+        id = "builtin_bright_air",
+        name = "bright / air",
+        preAmpDb = 0f,
+        bands = listOf(
+            EqBandConfig(0, 60f, -1.0f, 0.71f, EqFilterType.LOW_SHELF, true),
+            EqBandConfig(1, 500f, -0.5f, 0.90f, EqFilterType.PEAKING, true),
+            EqBandConfig(2, 3500f, 2.0f, 1.20f, EqFilterType.PEAKING, true),
+            EqBandConfig(3, 8000f, 3.5f, 1.50f, EqFilterType.PEAKING, true),
+            EqBandConfig(4, 13000f, 4.5f, 0.71f, EqFilterType.HIGH_SHELF, true)
+        ),
+        isBuiltIn = true
+    )
 )
 
 @Immutable
@@ -499,6 +568,14 @@ class MelodyViewModel @Inject constructor(
     private val _activePresetName = MutableStateFlow<String?>("Flat")
     val activePresetName: StateFlow<String?> = _activePresetName.asStateFlow()
 
+    private val _userParametricPresets = MutableStateFlow<List<ParametricEqPreset>>(emptyList())
+    val parametricPresets: StateFlow<List<ParametricEqPreset>> = _userParametricPresets
+        .map { userList -> BUILT_IN_PARAMETRIC_PRESETS + userList }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BUILT_IN_PARAMETRIC_PRESETS)
+
+    private val _activeParametricPresetName = MutableStateFlow<String?>("flat")
+    val activeParametricPresetName: StateFlow<String?> = _activeParametricPresetName.asStateFlow()
+
     private val _dspBannerMessage = MutableStateFlow<String?>(null)
     val dspBannerMessage: StateFlow<String?> = _dspBannerMessage.asStateFlow()
 
@@ -640,9 +717,26 @@ class MelodyViewModel @Inject constructor(
         val directUsbVolPercent = (prefs[KEY_DIRECT_USB_VOLUME_PERCENT]
             ?: DirectUsbVolumeMath.DEFAULT_SAFE_PERCENT).coerceIn(0, 100)
         val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
+        val eqMode = prefs[KEY_EQ_MODE]?.let { raw ->
+            runCatching { EqMode.valueOf(raw) }.getOrNull()
+        } ?: EqMode.GRAPHIC
         val savedBands = prefs[KEY_EQ_BANDS_JSON]?.let { deserializeBands(it) }?.takeIf { it.size == 10 }
             ?: DspConfig.defaultEqBands()
         val preAmpDb = (prefs[KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f)
+        val savedPeqBands = prefs[KEY_PEQ_BANDS_JSON]
+            ?.let { deserializeParametricBandsJson(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: DspConfig.defaultParametricBands()
+        val peqPreAmpDb = (prefs[KEY_PEQ_PREAMP_DB] ?: 0f).coerceIn(-18f, 6f)
+        val savedPeqActivePreset = if (prefs.contains(KEY_PEQ_ACTIVE_PRESET)) {
+            prefs[KEY_PEQ_ACTIVE_PRESET]?.takeIf { it.isNotBlank() }
+        } else {
+            "flat"
+        }
+        _activeParametricPresetName.value = savedPeqActivePreset
+        _userParametricPresets.value = prefs[KEY_PEQ_SAVED_PRESETS_JSON]
+            ?.let { deserializeParametricPresetsJson(it) }
+            ?: emptyList()
         val autoPreAmp = prefs[KEY_EQ_AUTO_PREAMP] ?: true
         val monoDownmix = prefs[KEY_MONO_DOWNMIX] ?: false
         val savedActivePreset = if (prefs.contains(KEY_ACTIVE_EQ_PRESET)) {
@@ -712,6 +806,7 @@ class MelodyViewModel @Inject constructor(
         _notificationActionStyle.value = notifStyle
         _defaultSleepTimer.value = defaultSleep
         _fadeOutOnSleepTimer.value = fadeSleep
+        playbackSettingsManager.setFadeOutOnSleepTimer(fadeSleep)
         _sleepTimerFinishCurrentSong.value = finishCurrentSong
         _includeSettingsInBackup.value = includeSettingsBackup
         _fadeOnPauseResume.value = fadePauseResume
@@ -787,8 +882,12 @@ class MelodyViewModel @Inject constructor(
             _dspConfig.value.copy(
                 bitPerfectMode = bitPerfect,
                 eqEnabled = eqEnabled,
+                eqMode = eqMode,
                 bands = savedBands,
                 preAmpDb = preAmpDb,
+                parametricBands = savedPeqBands,
+                parametricPreAmpDb = peqPreAmpDb,
+                parametricBypass = false,
                 autoPreAmpEnabled = autoPreAmp,
                 crossfeedEnabled = crossfeedEnabled,
                 crossfeedLevel = crossfeedLevel,
@@ -957,6 +1056,7 @@ class MelodyViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, BitPerfectOutputMode.OFF)
 
     val spectrumBars: StateFlow<FloatArray> = dspProcessor.spectrumFlow
+    val autoHeadroomDb: StateFlow<Float> = dspProcessor.autoHeadroomDbFlow
     val outputDevice: StateFlow<ActiveOutputDevice> = usbDacManager.outputDevice
 
     // Playback State
@@ -966,8 +1066,7 @@ class MelodyViewModel @Inject constructor(
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
-    private val _sleepTimerRemainingSec = MutableStateFlow(0)
-    val sleepTimerRemainingSec: StateFlow<Int> = _sleepTimerRemainingSec.asStateFlow()
+    val sleepTimerRemainingSec: StateFlow<Int> = playbackSettingsManager.sleepTimerRemainingSec
 
     val audioInspectionState: StateFlow<AudioInspectionState> = combine(
         combine(usbDacManager.telemetry, playbackSettingsManager.streamTelemetry) { u, s -> u to s },
@@ -981,7 +1080,6 @@ class MelodyViewModel @Inject constructor(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
-    private var sleepTimerJob: Job? = null
     private var restoredOnce = false
     @Volatile
     private var uiForegroundActive = true
@@ -1793,6 +1891,13 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<Long>) {
+        if (orderedTrackIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.reorderPlaylistTracks(playlistId, orderedTrackIds)
+        }
+    }
+
     fun setPlaylistArtFromUri(playlistId: Long, sourceUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val artDir = File(context.filesDir, "playlist_art").apply { mkdirs() }
@@ -1823,105 +1928,10 @@ class MelodyViewModel @Inject constructor(
         minutes: Int,
         finishCurrentSong: Boolean = _sleepTimerFinishCurrentSong.value
     ) {
-        sleepTimerJob?.cancel()
-        if (minutes == 0 && !finishCurrentSong) {
-            _sleepTimerRemainingSec.value = 0
-            playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
-            playbackSettingsManager.setSleepTimerVolumeGain(1f)
-            return
+        if (minutes > 0 || finishCurrentSong) {
+            ensureMediaControllerConnected()
         }
-        val fadeDurationMs = 10_000L
-
-        suspend fun awaitPauseBeforeRestore() {
-            if (playbackSettingsManager.sleepTimerVolumeGain.value >= 0.99f) return
-            repeat(6) {
-                delay(50L)
-                if (mediaController?.isPlaying != true) return
-            }
-        }
-
-        suspend fun runFinishCurrentTrackLoop() {
-            playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = true) }
-            val activeTrackId = _playback.value.currentTrack?.id
-            while (true) {
-                val ctrl = mediaController
-                val curTrackId = _playback.value.currentTrack?.id
-                if (activeTrackId == null || (curTrackId != null && curTrackId != activeTrackId)) {
-                    ctrl?.pause()
-                    _sleepTimerRemainingSec.value = 0
-                    awaitPauseBeforeRestore()
-                    return
-                }
-                if (ctrl != null && (!ctrl.playWhenReady || ctrl.playbackState == Player.STATE_ENDED)) {
-                    _sleepTimerRemainingSec.value = 0
-                    awaitPauseBeforeRestore()
-                    return
-                }
-                val dur = (ctrl?.duration?.takeIf { it > 0L } ?: _playback.value.durationMs).coerceAtLeast(0L)
-                val pos = (ctrl?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
-                val remMs = (dur - pos).coerceAtLeast(0L)
-                _sleepTimerRemainingSec.value = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(0)
-
-                val canFade = _fadeOutOnSleepTimer.value && !isDirectUsbActive()
-                if (canFade && dur > 0L && remMs <= fadeDurationMs) {
-                    val effectiveWindow = minOf(fadeDurationMs, dur).coerceAtLeast(1L)
-                    val t = (remMs.toFloat() / effectiveWindow.toFloat()).coerceIn(0f, 1f)
-                    playbackSettingsManager.setSleepTimerVolumeGain(t * t)
-                } else {
-                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
-                }
-                delay(50L)
-            }
-        }
-
-        if (minutes <= 0) {
-            // Immediate end-of-current-track mode
-            sleepTimerJob = viewModelScope.launch {
-                try {
-                    runFinishCurrentTrackLoop()
-                } finally {
-                    playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
-                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
-                }
-            }
-            return
-        }
-
-        sleepTimerJob = viewModelScope.launch {
-            try {
-                var remainingMs = minutes * 60_000L
-                while (remainingMs > 0L) {
-                    _sleepTimerRemainingSec.value = ((remainingMs + 999L) / 1000L).toInt()
-                    val canFade = !finishCurrentSong &&
-                        _fadeOutOnSleepTimer.value &&
-                        !isDirectUsbActive()
-                    if (canFade && remainingMs <= fadeDurationMs) {
-                        val t = (remainingMs.toFloat() / fadeDurationMs.toFloat()).coerceIn(0f, 1f)
-                        playbackSettingsManager.setSleepTimerVolumeGain(t * t)
-                    } else {
-                        playbackSettingsManager.setSleepTimerVolumeGain(1f)
-                    }
-                    val step = if (!finishCurrentSong && remainingMs <= fadeDurationMs) 50L else 500L
-                    delay(step)
-                    remainingMs = (remainingMs - step).coerceAtLeast(0L)
-                }
-
-                if (finishCurrentSong) {
-                    runFinishCurrentTrackLoop()
-                } else {
-                    if (_fadeOutOnSleepTimer.value && !isDirectUsbActive()) {
-                        playbackSettingsManager.setSleepTimerVolumeGain(0f)
-                        delay(60L)
-                    }
-                    mediaController?.pause()
-                    _sleepTimerRemainingSec.value = 0
-                    awaitPauseBeforeRestore()
-                }
-            } finally {
-                playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
-                playbackSettingsManager.setSleepTimerVolumeGain(1f)
-            }
-        }
+        playbackSettingsManager.requestSleepTimer(minutes, finishCurrentSong)
     }
 
     fun toggleFavourite(track: TrackEntity) {
@@ -1932,6 +1942,26 @@ class MelodyViewModel @Inject constructor(
                     currentTrack = track.copy(isFavourite = !track.isFavourite)
                 )
             }
+        }
+    }
+
+    fun removeFavourites(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.removeFavourites(trackIds)
+            val current = _playback.value.currentTrack
+            if (current != null && current.id in trackIds && current.isFavourite) {
+                _playback.value = _playback.value.copy(
+                    currentTrack = current.copy(isFavourite = false, favouriteOrder = 0)
+                )
+            }
+        }
+    }
+
+    fun reorderFavourites(orderedTrackIds: List<Long>) {
+        if (orderedTrackIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.reorderFavourites(orderedTrackIds)
         }
     }
 
@@ -2067,8 +2097,11 @@ class MelodyViewModel @Inject constructor(
             }
         }
         if (prev.eqEnabled != newConfig.eqEnabled ||
+            prev.eqMode != newConfig.eqMode ||
             prev.bands != newConfig.bands ||
             prev.preAmpDb != newConfig.preAmpDb ||
+            prev.parametricBands != newConfig.parametricBands ||
+            prev.parametricPreAmpDb != newConfig.parametricPreAmpDb ||
             prev.autoPreAmpEnabled != newConfig.autoPreAmpEnabled ||
             prev.crossfeedEnabled != newConfig.crossfeedEnabled ||
             prev.crossfeedLevel != newConfig.crossfeedLevel ||
@@ -2080,8 +2113,11 @@ class MelodyViewModel @Inject constructor(
                 delay(200L)
                 context.playbackDataStore.edit { prefs ->
                     prefs[KEY_EQ_ENABLED] = newConfig.eqEnabled
+                    prefs[KEY_EQ_MODE] = newConfig.eqMode.name
                     prefs[KEY_EQ_BANDS_JSON] = serializeBands(newConfig.bands)
                     prefs[KEY_EQ_PREAMP_DB] = newConfig.preAmpDb
+                    prefs[KEY_PEQ_BANDS_JSON] = serializeParametricBandsJson(newConfig.parametricBands)
+                    prefs[KEY_PEQ_PREAMP_DB] = newConfig.parametricPreAmpDb
                     prefs[KEY_EQ_AUTO_PREAMP] = newConfig.autoPreAmpEnabled
                     prefs[KEY_CROSSFEED_ENABLED] = newConfig.crossfeedEnabled
                     prefs[KEY_CROSSFEED_LEVEL] = newConfig.crossfeedLevel
@@ -2106,7 +2142,7 @@ class MelodyViewModel @Inject constructor(
         val updated = _dspConfig.value.bands.map {
             if (it.index == index) it.copy(gainDb = gainDb.coerceIn(-12f, 12f)) else it
         }
-        updateDspConfig(_dspConfig.value.copy(bands = updated))
+        updateDspConfig(_dspConfig.value.copy(eqMode = EqMode.GRAPHIC, bands = updated))
     }
 
     fun setEqBandFrequency(index: Int, freqHz: Float) {
@@ -2143,7 +2179,7 @@ class MelodyViewModel @Inject constructor(
 
     fun setPreAmpDb(db: Float) {
         setActivePresetName(null)
-        updateDspConfig(_dspConfig.value.copy(preAmpDb = db.coerceIn(-12f, 12f)))
+        updateDspConfig(_dspConfig.value.copy(eqMode = EqMode.GRAPHIC, preAmpDb = db.coerceIn(-12f, 12f)))
     }
 
     fun setAutoPreAmpEnabled(enabled: Boolean) {
@@ -2175,7 +2211,7 @@ class MelodyViewModel @Inject constructor(
             band.copy(gainDb = g, enabled = true, type = EqFilterType.PEAKING)
         }
         setActivePresetName(name)
-        updateDspConfig(_dspConfig.value.copy(eqEnabled = true, bands = updated))
+        updateDspConfig(_dspConfig.value.copy(eqEnabled = true, eqMode = EqMode.GRAPHIC, bands = updated))
     }
 
     fun deleteEqPreset(preset: EqPresetEntity) {
@@ -2192,6 +2228,7 @@ class MelodyViewModel @Inject constructor(
         setActivePresetName("Flat")
         updateDspConfig(
             _dspConfig.value.copy(
+                eqMode = EqMode.GRAPHIC,
                 bands = DspConfig.defaultEqBands(),
                 preAmpDb = 0f
             )
@@ -2238,6 +2275,7 @@ class MelodyViewModel @Inject constructor(
             updateDspConfig(
                 _dspConfig.value.copy(
                     eqEnabled = true,
+                    eqMode = EqMode.GRAPHIC,
                     bands = bands,
                     preAmpDb = preset.preAmpDb.coerceIn(-12f, 12f),
                     crossfeedEnabled = preset.crossfeedEnabled,
@@ -2267,6 +2305,7 @@ class MelodyViewModel @Inject constructor(
                 updateDspConfig(
                     _dspConfig.value.copy(
                         eqEnabled = true,
+                        eqMode = EqMode.GRAPHIC,
                         preAmpDb = imported.preAmpDb.coerceIn(-12f, 12f),
                         bands = updatedBands
                     )
@@ -2298,6 +2337,250 @@ class MelodyViewModel @Inject constructor(
             }
             result.onSuccess {
                 onResult("eq exported")
+            }.onFailure { err ->
+                val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "write error"
+                onResult("export failed: $msg")
+            }
+        }
+    }
+
+    private fun setActiveParametricPresetName(name: String?) {
+        _activeParametricPresetName.value = name
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { prefs ->
+                prefs[KEY_PEQ_ACTIVE_PRESET] = name.orEmpty()
+            }
+        }
+    }
+
+    private fun persistUserParametricPresets(list: List<ParametricEqPreset>) {
+        _userParametricPresets.value = list
+        val serialized = serializeParametricPresetsJson(list)
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { prefs ->
+                prefs[KEY_PEQ_SAVED_PRESETS_JSON] = serialized
+            }
+        }
+    }
+
+    fun setEqMode(mode: EqMode) {
+        val cur = _dspConfig.value
+        if (cur.eqMode == mode && cur.eqEnabled) return
+        updateDspConfig(
+            cur.copy(
+                eqMode = mode,
+                eqEnabled = true
+            )
+        )
+    }
+
+    fun setParametricBypass(bypass: Boolean) {
+        updateDspConfig(_dspConfig.value.copy(parametricBypass = bypass))
+    }
+
+    fun setParametricPreAmpDb(db: Float) {
+        setActiveParametricPresetName(null)
+        updateDspConfig(
+            _dspConfig.value.copy(
+                eqMode = EqMode.PARAMETRIC,
+                eqEnabled = true,
+                parametricPreAmpDb = db.coerceIn(-18f, 6f)
+            )
+        )
+    }
+
+    fun addParametricBand(): Int {
+        val cur = _dspConfig.value
+        val existing = cur.parametricBands
+        if (existing.size >= DspConfig.MAX_EQ_BANDS) return -1
+
+        val candidateFreqs = floatArrayOf(
+            40f, 80f, 125f, 180f, 350f, 500f, 750f, 1500f,
+            2000f, 3000f, 5000f, 6500f, 8000f, 12000f, 14000f, 16000f
+        )
+        val chosenFreq = candidateFreqs.maxByOrNull { cand ->
+            val logC = kotlin.math.ln(cand.toDouble())
+            existing.minOfOrNull { kotlin.math.abs(logC - kotlin.math.ln(it.frequencyHz.coerceIn(20f, 20000f).toDouble())) }
+                ?: Double.MAX_VALUE
+        } ?: 1000f
+
+        val newIdx = existing.size
+        val updated = existing + EqBandConfig(
+            index = newIdx,
+            frequencyHz = chosenFreq,
+            gainDb = 0f,
+            q = 1.0f,
+            type = EqFilterType.PEAKING,
+            enabled = true
+        )
+        setActiveParametricPresetName(null)
+        updateDspConfig(
+            cur.copy(
+                eqMode = EqMode.PARAMETRIC,
+                eqEnabled = true,
+                parametricBands = updated
+            )
+        )
+        return newIdx
+    }
+
+    fun removeParametricBand(index: Int) {
+        val cur = _dspConfig.value
+        if (cur.parametricBands.size <= 1 || index !in cur.parametricBands.indices) return
+        val updated = cur.parametricBands
+            .filterIndexed { i, _ -> i != index }
+            .mapIndexed { newIdx, band -> band.copy(index = newIdx) }
+        setActiveParametricPresetName(null)
+        updateDspConfig(
+            cur.copy(
+                eqMode = EqMode.PARAMETRIC,
+                eqEnabled = true,
+                parametricBands = updated
+            )
+        )
+    }
+
+    fun updateParametricBand(index: Int, transform: (EqBandConfig) -> EqBandConfig) {
+        val cur = _dspConfig.value
+        if (index !in cur.parametricBands.indices) return
+        val updated = cur.parametricBands.mapIndexed { idx, band ->
+            if (idx == index) {
+                val next = transform(band)
+                next.copy(
+                    index = idx,
+                    frequencyHz = next.frequencyHz.coerceIn(20f, 20000f),
+                    gainDb = if (next.type.supportsGain) next.gainDb.coerceIn(-15f, 15f) else 0f,
+                    q = next.q.coerceIn(0.1f, 18.0f)
+                )
+            } else {
+                band
+            }
+        }
+        setActiveParametricPresetName(null)
+        updateDspConfig(
+            cur.copy(
+                eqMode = EqMode.PARAMETRIC,
+                eqEnabled = true,
+                parametricBands = updated
+            )
+        )
+    }
+
+    fun resetParametricEq() {
+        setActiveParametricPresetName("flat")
+        updateDspConfig(
+            _dspConfig.value.copy(
+                eqMode = EqMode.PARAMETRIC,
+                parametricBands = DspConfig.defaultParametricBands(),
+                parametricPreAmpDb = 0f,
+                parametricBypass = false
+            )
+        )
+    }
+
+    fun applyParametricPreset(preset: ParametricEqPreset) {
+        val sanitized = preset.bands
+            .take(DspConfig.MAX_EQ_BANDS)
+            .mapIndexed { idx, b ->
+                b.copy(
+                    index = idx,
+                    frequencyHz = b.frequencyHz.coerceIn(20f, 20000f),
+                    gainDb = if (b.type.supportsGain) b.gainDb.coerceIn(-15f, 15f) else 0f,
+                    q = b.q.coerceIn(0.1f, 18.0f)
+                )
+            }
+            .ifEmpty { DspConfig.defaultParametricBands() }
+        setActiveParametricPresetName(preset.name)
+        updateDspConfig(
+            _dspConfig.value.copy(
+                eqMode = EqMode.PARAMETRIC,
+                eqEnabled = true,
+                parametricBands = sanitized,
+                parametricPreAmpDb = preset.preAmpDb.coerceIn(-18f, 6f),
+                parametricBypass = false
+            )
+        )
+    }
+
+    fun saveParametricPreset(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val cfg = _dspConfig.value
+        val existingList = _userParametricPresets.value
+        val existingMatch = existingList.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }
+        val entry = ParametricEqPreset(
+            id = existingMatch?.id ?: "user_${System.currentTimeMillis()}",
+            name = trimmed,
+            preAmpDb = cfg.parametricPreAmpDb.coerceIn(-18f, 6f),
+            bands = cfg.parametricBands.take(DspConfig.MAX_EQ_BANDS).mapIndexed { idx, b -> b.copy(index = idx) },
+            isBuiltIn = false
+        )
+        val nextList = if (existingMatch != null) {
+            existingList.map { if (it.id == existingMatch.id) entry else it }
+        } else {
+            existingList + entry
+        }
+        persistUserParametricPresets(nextList)
+        setActiveParametricPresetName(trimmed)
+    }
+
+    fun deleteParametricPreset(presetId: String) {
+        val target = _userParametricPresets.value.firstOrNull { it.id == presetId && !it.isBuiltIn } ?: return
+        val wasActive = _activeParametricPresetName.value == target.name
+        persistUserParametricPresets(_userParametricPresets.value.filterNot { it.id == presetId })
+        if (wasActive) {
+            setActiveParametricPresetName(null)
+        }
+    }
+
+    fun importParametricEqFromUri(uri: Uri, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: throw IllegalStateException("unable to open file")
+                    EqTextSerializer.parseParametricFromText(raw).getOrThrow()
+                }
+            }
+            result.onSuccess { imported ->
+                setActiveParametricPresetName("imported")
+                updateDspConfig(
+                    _dspConfig.value.copy(
+                        eqMode = EqMode.PARAMETRIC,
+                        eqEnabled = true,
+                        parametricBypass = false,
+                        parametricPreAmpDb = imported.preAmpDb.coerceIn(-18f, 6f),
+                        parametricBands = imported.bands
+                    )
+                )
+                onResult("imported ${imported.bands.size} peq bands")
+            }.onFailure { err ->
+                val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "invalid autoeq file"
+                onResult("import failed: $msg")
+            }
+        }
+    }
+
+    fun exportParametricEqToUri(uri: Uri, onResult: (String) -> Unit) {
+        val cfg = _dspConfig.value
+        val activeName = _activeParametricPresetName.value
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = EqTextSerializer.exportParametricToText(
+                        presetName = activeName,
+                        preAmpDb = cfg.parametricPreAmpDb,
+                        bands = cfg.parametricBands
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(text.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: throw IllegalStateException("unable to write file")
+                }
+            }
+            result.onSuccess {
+                onResult("parametric eq exported")
             }.onFailure { err ->
                 val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "write error"
                 onResult("export failed: $msg")
@@ -2382,6 +2665,82 @@ class MelodyViewModel @Inject constructor(
                 enabled = parts.getOrNull(4)?.let { it != "0" } ?: true
             )
         }
+
+    private fun serializeParametricBandsJson(bands: List<EqBandConfig>): String {
+        val arr = JSONArray()
+        bands.take(DspConfig.MAX_EQ_BANDS).forEachIndexed { idx, band ->
+            arr.put(
+                JSONObject().apply {
+                    put("index", idx)
+                    put("frequencyHz", band.frequencyHz.toDouble())
+                    put("gainDb", band.gainDb.toDouble())
+                    put("q", band.q.toDouble())
+                    put("type", band.type.name)
+                    put("enabled", band.enabled)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun deserializeParametricBandsJson(raw: String): List<EqBandConfig> = runCatching {
+        val arr = JSONArray(raw)
+        val out = ArrayList<EqBandConfig>(arr.length().coerceAtMost(DspConfig.MAX_EQ_BANDS))
+        for (i in 0 until minOf(arr.length(), DspConfig.MAX_EQ_BANDS)) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val type = runCatching { EqFilterType.valueOf(obj.optString("type", "PEAKING")) }
+                .getOrDefault(EqFilterType.PEAKING)
+            out.add(
+                EqBandConfig(
+                    index = out.size,
+                    frequencyHz = obj.optDouble("frequencyHz", 1000.0).toFloat().coerceIn(20f, 20000f),
+                    gainDb = if (type.supportsGain) obj.optDouble("gainDb", 0.0).toFloat().coerceIn(-15f, 15f) else 0f,
+                    q = obj.optDouble("q", 1.0).toFloat().coerceIn(0.1f, 18.0f),
+                    type = type,
+                    enabled = obj.optBoolean("enabled", true)
+                )
+            )
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    private fun serializeParametricPresetsJson(presets: List<ParametricEqPreset>): String {
+        val arr = JSONArray()
+        presets.filterNot { it.isBuiltIn }.forEach { preset ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", preset.id)
+                    put("name", preset.name)
+                    put("preAmpDb", preset.preAmpDb.toDouble())
+                    put("bands", JSONArray(serializeParametricBandsJson(preset.bands)))
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun deserializeParametricPresetsJson(raw: String): List<ParametricEqPreset> = runCatching {
+        val arr = JSONArray(raw)
+        val out = ArrayList<ParametricEqPreset>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val name = obj.optString("name").trim()
+            if (name.isEmpty()) continue
+            val bandsRaw = obj.optJSONArray("bands")?.toString() ?: continue
+            val bands = deserializeParametricBandsJson(bandsRaw)
+            if (bands.isEmpty()) continue
+            out.add(
+                ParametricEqPreset(
+                    id = obj.optString("id").takeIf { it.isNotBlank() } ?: "user_$i",
+                    name = name,
+                    preAmpDb = obj.optDouble("preAmpDb", 0.0).toFloat().coerceIn(-18f, 6f),
+                    bands = bands,
+                    isBuiltIn = false
+                )
+            )
+        }
+        out
+    }.getOrDefault(emptyList())
 
     private fun serializeDeviceProfilesJson(profiles: Map<String, DeviceDspProfile>): String {
         val arr = JSONArray()
@@ -2774,9 +3133,7 @@ class MelodyViewModel @Inject constructor(
 
     fun setFadeOutOnSleepTimer(enabled: Boolean) {
         _fadeOutOnSleepTimer.value = enabled
-        if (!enabled) {
-            playbackSettingsManager.setSleepTimerVolumeGain(1f)
-        }
+        playbackSettingsManager.setFadeOutOnSleepTimer(enabled)
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_FADE_OUT_ON_SLEEP_TIMER] = enabled }
         }
@@ -3356,8 +3713,13 @@ class MelodyViewModel @Inject constructor(
         put("showUpNextPreview", _showUpNextPreview.value)
         val dsp = _dspConfig.value
         put("eqEnabled", dsp.eqEnabled)
+        put("eqMode", dsp.eqMode.name)
         put("eqBands", serializeBands(dsp.bands))
         put("eqPreAmpDb", dsp.preAmpDb.toDouble())
+        put("peqBandsJson", serializeParametricBandsJson(dsp.parametricBands))
+        put("peqPreAmpDb", dsp.parametricPreAmpDb.toDouble())
+        _activeParametricPresetName.value?.let { put("peqActivePreset", it) }
+        put("peqSavedPresetsJson", serializeParametricPresetsJson(_userParametricPresets.value))
         put("eqAutoPreAmp", dsp.autoPreAmpEnabled)
         _activePresetName.value?.let { put("activePresetName", it) }
         put("crossfeedEnabled", dsp.crossfeedEnabled)
@@ -3417,11 +3779,30 @@ class MelodyViewModel @Inject constructor(
             ?.let { deserializeBands(it) }
             ?.takeIf { it.size == 10 }
             ?: cur.bands
+        val restoredEqMode = obj.optString("eqMode").takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { EqMode.valueOf(raw) }.getOrNull() }
+            ?: cur.eqMode
+        val restoredPeqBands = obj.optString("peqBandsJson").takeIf { it.isNotBlank() }
+            ?.let { deserializeParametricBandsJson(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: cur.parametricBands
+        obj.optString("peqActivePreset").takeIf { obj.has("peqActivePreset") }?.let { name ->
+            setActiveParametricPresetName(name.takeIf { it.isNotBlank() })
+        }
+        obj.optString("peqSavedPresetsJson").takeIf { it.isNotBlank() }?.let { raw ->
+            val parsed = deserializeParametricPresetsJson(raw)
+            if (parsed.isNotEmpty()) {
+                persistUserParametricPresets(parsed)
+            }
+        }
         updateDspConfig(
             cur.copy(
                 eqEnabled = obj.optBoolean("eqEnabled", cur.eqEnabled),
+                eqMode = restoredEqMode,
                 bands = restoredBands,
                 preAmpDb = obj.optDouble("eqPreAmpDb", cur.preAmpDb.toDouble()).toFloat().coerceIn(-12f, 12f),
+                parametricBands = restoredPeqBands,
+                parametricPreAmpDb = obj.optDouble("peqPreAmpDb", cur.parametricPreAmpDb.toDouble()).toFloat().coerceIn(-18f, 6f),
                 autoPreAmpEnabled = obj.optBoolean("eqAutoPreAmp", cur.autoPreAmpEnabled),
                 crossfeedEnabled = obj.optBoolean("crossfeedEnabled", cur.crossfeedEnabled),
                 crossfeedLevel = obj.optDouble("crossfeedLevel", cur.crossfeedLevel.toDouble()).toFloat().coerceIn(0f, 0.75f),
@@ -3880,8 +4261,6 @@ class MelodyViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        sleepTimerJob?.cancel()
-        playbackSettingsManager.setSleepTimerVolumeGain(1f)
         mediaStoreDebounceJob?.cancel()
         mediaStoreObserver?.let { observer ->
             runCatching { context.contentResolver.unregisterContentObserver(observer) }
