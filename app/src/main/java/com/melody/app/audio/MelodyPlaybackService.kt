@@ -207,7 +207,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 COMMAND_TOGGLE_SHUFFLE -> {
-                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    sessionPlayer.shuffleModeEnabled = !sessionPlayer.shuffleModeEnabled
                     refreshNotificationCustomLayout()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -619,6 +619,9 @@ class MelodyPlaybackService : MediaLibraryService() {
                 } else {
                     false
                 }
+            },
+            onShuffleModeChanged = {
+                refreshNotificationCustomLayout()
             }
         )
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
@@ -817,7 +820,11 @@ class MelodyPlaybackService : MediaLibraryService() {
             )
             NotificationActionStyle.INCLUDE_SHUFFLE_REPEAT -> listOf(
                 CommandButton.Builder(
-                    if (player.shuffleModeEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
+                    if (::sessionPlayer.isInitialized && sessionPlayer.shuffleModeEnabled) {
+                        CommandButton.ICON_SHUFFLE_ON
+                    } else {
+                        CommandButton.ICON_SHUFFLE_OFF
+                    }
                 )
                     .setDisplayName("Shuffle")
                     .setSessionCommand(SessionCommand(COMMAND_TOGGLE_SHUFFLE, android.os.Bundle.EMPTY))
@@ -1164,13 +1171,11 @@ class MelodyPlaybackService : MediaLibraryService() {
             player.pauseAtEndOfMediaItems = true
             playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = true) }
             val activeMediaId = player.currentMediaItem?.mediaId
-            val activeIndex = player.currentMediaItemIndex
             var lockedFadeWindowMs: Long? = null
 
             while (true) {
                 val curMediaId = player.currentMediaItem?.mediaId
-                val curIndex = player.currentMediaItemIndex
-                if (activeMediaId == null || curMediaId != activeMediaId || curIndex != activeIndex) {
+                if (activeMediaId == null || curMediaId != activeMediaId) {
                     player.pause()
                     playbackSettingsManager.setSleepTimerRemainingSec(0)
                     awaitPauseBeforeRestore()

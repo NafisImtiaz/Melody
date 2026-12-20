@@ -32,6 +32,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
@@ -1299,8 +1300,13 @@ class MelodyViewModel @Inject constructor(
                     )
                 }
 
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    syncQueueFromPlayer(controller)
+                }
+
                 override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                     _playback.value = _playback.value.copy(shuffleEnabled = shuffleModeEnabled)
+                    syncQueueFromPlayer(controller)
                 }
 
                 override fun onRepeatModeChanged(repeatMode: Int) {
@@ -1548,8 +1554,35 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    private fun syncQueueFromPlayer(ctrl: MediaController) {
+        val count = ctrl.mediaItemCount
+        if (count == 0) return
+        val cur = _playback.value
+        val lookup = HashMap<Long, TrackEntity>(allTracks.value.size + cur.queue.size)
+        allTracks.value.forEach { lookup[it.id] = it }
+        cur.queue.forEach { lookup[it.id] = it }
+        val resolved = ArrayList<TrackEntity>(count)
+        for (i in 0 until count) {
+            val id = ctrl.getMediaItemAt(i).mediaId.toLongOrNull() ?: return
+            val track = lookup[id] ?: return
+            resolved.add(track)
+        }
+        val rawIdx = ctrl.currentMediaItemIndex
+        val safeIdx = if (rawIdx in resolved.indices) rawIdx else cur.currentIndex.coerceIn(0, resolved.lastIndex)
+        val currentTrack = resolved.getOrNull(safeIdx)
+        if (resolved != cur.queue || safeIdx != cur.currentIndex || currentTrack?.id != cur.currentTrack?.id) {
+            _playback.value = cur.copy(
+                queue = resolved,
+                currentIndex = safeIdx,
+                currentTrack = currentTrack ?: cur.currentTrack,
+                durationMs = currentTrack?.durationMs ?: cur.durationMs
+            )
+        }
+    }
+
     private fun syncCurrentTrackFromPlayer() {
         val ctrl = mediaController ?: return
+        syncQueueFromPlayer(ctrl)
         val idx = ctrl.currentMediaItemIndex
         val q = _playback.value.queue
         val track = q.getOrNull(idx)
@@ -1685,9 +1718,10 @@ class MelodyViewModel @Inject constructor(
     fun playTracks(tracks: List<TrackEntity>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        val shuffleActive = mediaController?.shuffleModeEnabled == true
         _playback.value = _playback.value.copy(
             queue = tracks,
-            currentIndex = safeIdx,
+            currentIndex = if (shuffleActive) 0 else safeIdx,
             currentTrack = tracks[safeIdx],
             durationMs = tracks[safeIdx].durationMs
         )
@@ -1843,7 +1877,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun saveQueueAsPlaylist(name: String) {
-        val ids = _playback.value.queue.map { it.id }
+        val ids = _playback.value.queue.map { it.id }.distinct()
         if (ids.isEmpty() || name.isBlank()) return
         viewModelScope.launch { repository.createPlaylist(name.trim(), ids) }
     }

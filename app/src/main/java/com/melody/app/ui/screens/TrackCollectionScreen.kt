@@ -1123,9 +1123,10 @@ fun PlaylistDetailScreen(
                             }
                         }
                     } else {
+                        val landscapeItemKeys = buildUniqueTrackKeys(landscapeReorder.orderedTracks)
                         itemsIndexed(
                             items = landscapeReorder.orderedTracks,
-                            key = { _, t -> t.id },
+                            key = { idx, _ -> landscapeItemKeys[idx] },
                             contentType = { _, _ -> "playlist_track" }
                         ) { idx, track ->
                             val isChecked = track.id in selectedRemoveIds
@@ -1343,9 +1344,10 @@ fun PlaylistDetailScreen(
                         }
                     }
                 } else {
+                    val portraitItemKeys = buildUniqueTrackKeys(portraitReorder.orderedTracks)
                     itemsIndexed(
                         items = portraitReorder.orderedTracks,
-                        key = { _, t -> t.id },
+                        key = { idx, _ -> portraitItemKeys[idx] },
                         contentType = { _, _ -> "playlist_track" }
                     ) { idx, track ->
                         val isChecked = track.id in selectedRemoveIds
@@ -1696,6 +1698,15 @@ internal fun MetroSquareCheckbox(
                 modifier = Modifier.size(15.dp)
             )
         }
+    }
+}
+
+internal fun buildUniqueTrackKeys(tracks: List<TrackEntity>): List<String> {
+    val seen = HashMap<Long, Int>(tracks.size)
+    return tracks.map { track ->
+        val occ = seen.getOrDefault(track.id, 0)
+        seen[track.id] = occ + 1
+        "${track.id}_$occ"
     }
 }
 

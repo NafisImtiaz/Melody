@@ -170,8 +170,9 @@ class LibraryRepository @Inject constructor(
 
     suspend fun createPlaylist(name: String, initialTrackIds: List<Long> = emptyList()): Long {
         val id = dao.insertPlaylist(PlaylistEntity(name = name))
-        initialTrackIds.forEach { trackId ->
-            dao.addTrackToPlaylist(id, trackId)
+        val uniqueIds = initialTrackIds.distinct()
+        if (uniqueIds.isNotEmpty()) {
+            dao.addTracksToPlaylist(id, uniqueIds)
         }
         return id
     }
@@ -330,13 +331,14 @@ class LibraryRepository @Inject constructor(
                     }
                 }
                 val existing = existingPlaylists[name.lowercase()]
+                val uniqueTrackIds = trackIds.distinct()
                 if (existing == null) {
                     val newId = dao.insertPlaylist(PlaylistEntity(name = name, coverArtUri = coverUri))
-                    if (trackIds.isNotEmpty()) dao.addTracksToPlaylist(newId, trackIds)
+                    if (uniqueTrackIds.isNotEmpty()) dao.addTracksToPlaylist(newId, uniqueTrackIds)
                     playlistsRestored++
-                } else if (trackIds.isNotEmpty()) {
+                } else if (uniqueTrackIds.isNotEmpty()) {
                     val existingIds = dao.observePlaylistTracks(existing.id).first().map { it.id }.toSet()
-                    val missing = trackIds.filter { it !in existingIds }
+                    val missing = uniqueTrackIds.filter { it !in existingIds }
                     if (missing.isNotEmpty()) {
                         dao.addTracksToPlaylist(existing.id, missing)
                         playlistsRestored++

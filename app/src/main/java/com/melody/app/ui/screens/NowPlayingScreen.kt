@@ -210,19 +210,23 @@ fun NowPlayingScreen(
     val currentShowLyrics by rememberUpdatedState(showLyrics)
 
     var lastSyncedQueueIndex by remember { mutableIntStateOf(safeIndex) }
+    var lastSyncedTrackId by remember { mutableStateOf(track?.id) }
     var programmaticTargetPage by remember { mutableIntStateOf(-1) }
 
-    LaunchedEffect(safeIndex, queue.size) {
+    LaunchedEffect(safeIndex, queue.size, track?.id) {
         if (queue.isEmpty()) {
             lastSyncedQueueIndex = 0
+            lastSyncedTrackId = null
             programmaticTargetPage = -1
             return@LaunchedEffect
         }
+        val currentTrackId = track?.id
+        val sameTrackShifted = currentTrackId != null && currentTrackId == lastSyncedTrackId
         if (!pagerState.isScrollInProgress && pagerState.currentPage != safeIndex) {
             programmaticTargetPage = safeIndex
             try {
                 val animMs = motionConfig.scaleDuration(360, isPage = false)
-                if (animationsActive && animMs > 0) {
+                if (!sameTrackShifted && animationsActive && animMs > 0) {
                     pagerState.animateScrollToPage(
                         page = safeIndex,
                         animationSpec = tween(durationMillis = animMs, easing = MetroTurnstileEaseOut)
@@ -232,12 +236,14 @@ fun NowPlayingScreen(
                 }
             } finally {
                 lastSyncedQueueIndex = safeIndex
+                lastSyncedTrackId = currentTrackId
                 if (kotlin.coroutines.coroutineContext.isActive) {
                     programmaticTargetPage = -1
                 }
             }
         } else {
             lastSyncedQueueIndex = safeIndex
+            lastSyncedTrackId = currentTrackId
             programmaticTargetPage = -1
         }
     }

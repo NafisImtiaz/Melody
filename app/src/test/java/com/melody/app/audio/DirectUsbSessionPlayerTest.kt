@@ -6,6 +6,7 @@ import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.audio.AudioSink
@@ -184,5 +185,119 @@ class DirectUsbSessionPlayerTest {
         assertThat(sink.handleBuffer(frame2, 1000L, 1)).isTrue()
         assertThat(delegate.handledBuffers).hasSize(2)
         assertThat(delegate.handledBuffers[1].size).isEqualTo(8)
+    }
+
+    @Test
+    fun directUsbSessionPlayer_shuffleReordersQueueAndRestoresOrder() {
+        val items = mutableListOf<MediaItem>()
+        var currentIndex = 0
+        var underlyingShuffle = false
+
+        val fakePlayer = Proxy.newProxyInstance(
+            Player::class.java.classLoader,
+            arrayOf(Player::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getAvailableCommands" -> Player.Commands.EMPTY
+                "getShuffleModeEnabled" -> underlyingShuffle
+                "setShuffleModeEnabled" -> {
+                    underlyingShuffle = args[0] as Boolean
+                    Unit
+                }
+                "getMediaItemCount" -> items.size
+                "getCurrentMediaItemIndex" -> currentIndex
+                "getMediaItemAt" -> items[args[0] as Int]
+                "setMediaItems" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val newItems = args[0] as List<MediaItem>
+                    items.clear()
+                    items.addAll(newItems)
+                    currentIndex = when (args.size) {
+                        3 -> (args[1] as Int).coerceIn(0, (items.size - 1).coerceAtLeast(0))
+                        else -> 0
+                    }
+                    Unit
+                }
+                "removeMediaItems" -> {
+                    val from = args[0] as Int
+                    val to = args[1] as Int
+                    val currentItem = items.getOrNull(currentIndex)
+                    items.subList(from, to).clear()
+                    currentIndex = when {
+                        currentIndex in from until to -> currentIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+                        currentIndex >= to -> currentIndex - (to - from)
+                        else -> currentIndex
+                    }
+                    if (currentItem != null && items.getOrNull(currentIndex) !== currentItem) {
+                        val found = items.indexOfFirst { it === currentItem }
+                        if (found >= 0) currentIndex = found
+                    }
+                    Unit
+                }
+                "addMediaItems" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val added = args[1] as List<MediaItem>
+                    val idx = args[0] as Int
+                    items.addAll(idx, added)
+                    if (idx <= currentIndex) {
+                        currentIndex += added.size
+                    }
+                    Unit
+                }
+                "addListener", "removeListener" -> Unit
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Float.TYPE -> 0f
+                    java.lang.Double.TYPE -> 0.0
+                    else -> null
+                }
+            }
+        } as Player
+
+        val notifiedStates = mutableListOf<Boolean>()
+        val callbackStates = mutableListOf<Boolean>()
+        val sessionPlayer = DirectUsbSessionPlayer(
+            wrappedPlayer = fakePlayer,
+            directUsbVolumeController = DirectUsbVolumeController(),
+            isDirectUsbActiveProvider = { false },
+            onShuffleModeChanged = { callbackStates += it },
+            shuffleCoordinator = QueueShuffleCoordinator(random = kotlin.random.Random(42))
+        )
+        sessionPlayer.addListener(object : Player.Listener {
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                notifiedStates += shuffleModeEnabled
+            }
+        })
+
+        val original = (1..5).map { MediaItem.Builder().setMediaId(it.toString()).build() }
+        sessionPlayer.setMediaItems(original.toMutableList(), 2, 0L)
+        assertThat(items.map { it.mediaId }).containsExactly("1", "2", "3", "4", "5").inOrder()
+        assertThat(currentIndex).isEqualTo(2)
+
+        sessionPlayer.shuffleModeEnabled = true
+        assertThat(sessionPlayer.shuffleModeEnabled).isTrue()
+        assertThat(underlyingShuffle).isFalse()
+        assertThat(items.map { it.mediaId }.first()).isEqualTo("3")
+        assertThat(items.map { it.mediaId }).containsExactly("1", "2", "3", "4", "5")
+        assertThat(currentIndex).isEqualTo(0)
+        assertThat(notifiedStates).containsExactly(true)
+        assertThat(callbackStates).containsExactly(true)
+
+        // Setting a new queue while shuffle is active puts the chosen start item first and shuffles the rest.
+        val nextAlbum = (10..14).map { MediaItem.Builder().setMediaId(it.toString()).build() }
+        sessionPlayer.setMediaItems(nextAlbum.toMutableList(), 3, 0L)
+        assertThat(items.map { it.mediaId }.first()).isEqualTo("13")
+        assertThat(items.map { it.mediaId }).containsExactly("10", "11", "12", "13", "14")
+        assertThat(currentIndex).isEqualTo(0)
+
+        // Turning shuffle off restores the original order while keeping "13" playing at its original index.
+        sessionPlayer.shuffleModeEnabled = false
+        assertThat(sessionPlayer.shuffleModeEnabled).isFalse()
+        assertThat(items.map { it.mediaId }).containsExactly("10", "11", "12", "13", "14").inOrder()
+        assertThat(currentIndex).isEqualTo(3)
+        assertThat(notifiedStates).containsExactly(true, false).inOrder()
+        assertThat(callbackStates).containsExactly(true, false).inOrder()
     }
 }

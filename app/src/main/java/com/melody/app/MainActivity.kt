@@ -917,6 +917,12 @@ class MainActivity : ComponentActivity() {
                                         val playlist = remember(playlists, screen.playlistId) {
                                             playlists.find { it.id == screen.playlistId }
                                         }
+                                        var playlistEverLoaded by remember(screen.playlistId) { mutableStateOf(false) }
+                                        LaunchedEffect(playlist != null) {
+                                            if (playlist != null) {
+                                                playlistEverLoaded = true
+                                            }
+                                        }
                                         val playlistTracks by remember(screen.playlistId) {
                                             vm.playlistTracks(screen.playlistId)
                                         }.collectAsState(initial = emptyList())
@@ -949,7 +955,15 @@ class MainActivity : ComponentActivity() {
                                                 miniPlayer = miniPlayerSlot
                                             )
                                         } else {
-                                            LaunchedEffect(screen.playlistId) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(metroColors.background)
+                                            )
+                                            LaunchedEffect(screen.playlistId, playlistEverLoaded) {
+                                                if (!playlistEverLoaded) {
+                                                    delay(500L)
+                                                }
                                                 navigateBack()
                                             }
                                         }
@@ -1322,7 +1336,7 @@ class MainActivity : ComponentActivity() {
                                             queue = playback.queue,
                                             currentIndex = playback.currentIndex,
                                             onBack = ::navigateBack,
-                                            onPlayAt = { idx -> vm.playTracks(playback.queue, idx) },
+                                            onPlayAt = vm::skipToQueueIndex,
                                             onRemoveAt = vm::removeFromQueue,
                                             onMoveItem = vm::moveQueueItem,
                                             onUndoRemove = vm::insertQueueItem,
@@ -1759,7 +1773,7 @@ class MainActivity : ComponentActivity() {
                                 queue = playback.queue,
                                 currentIndex = playback.currentIndex,
                                 onDismiss = { showQueueSheet = false },
-                                onPlayAt = { idx -> vm.playTracks(playback.queue, idx) },
+                                onPlayAt = vm::skipToQueueIndex,
                                 onRemoveAt = vm::removeFromQueue,
                                 onMoveItem = vm::moveQueueItem,
                                 onUndoRemove = vm::insertQueueItem,

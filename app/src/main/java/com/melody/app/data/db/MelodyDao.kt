@@ -224,21 +224,27 @@ interface MelodyDao {
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun nextPlaylistPosition(playlistId: Long): Int
 
+    @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getPlaylistTrackIds(playlistId: Long): List<Long>
+
     @Transaction
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long) {
+        if (trackId in getPlaylistTrackIds(playlistId)) return
         val pos = nextPlaylistPosition(playlistId)
         insertPlaylistTracks(listOf(PlaylistTrackCrossRef(playlistId, trackId, pos)))
     }
 
     @Transaction
     suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        val existingIds = getPlaylistTrackIds(playlistId).toHashSet()
+        val toInsert = trackIds.distinct().filter { it !in existingIds }
+        if (toInsert.isEmpty()) return
         var pos = nextPlaylistPosition(playlistId)
-        val refs = trackIds.map { trackId ->
+        val refs = toInsert.map { trackId ->
             PlaylistTrackCrossRef(playlistId, trackId, pos++)
         }
-        if (refs.isNotEmpty()) {
-            insertPlaylistTracks(refs)
-        }
+        insertPlaylistTracks(refs)
     }
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
@@ -250,9 +256,10 @@ interface MelodyDao {
     @Transaction
     suspend fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<Long>) {
         clearPlaylistTracks(playlistId)
-        if (orderedTrackIds.isNotEmpty()) {
+        val uniqueIds = orderedTrackIds.distinct()
+        if (uniqueIds.isNotEmpty()) {
             insertPlaylistTracks(
-                orderedTrackIds.mapIndexed { idx, trackId ->
+                uniqueIds.mapIndexed { idx, trackId ->
                     PlaylistTrackCrossRef(playlistId, trackId, idx)
                 }
             )
