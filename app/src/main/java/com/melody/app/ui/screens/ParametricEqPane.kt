@@ -485,6 +485,7 @@ private fun ParametricResponseGraph(
             ) {
                 val w = size.width
                 val h = size.height
+                if (w <= 20f || h <= 24f) return@Canvas
                 val midY = h / 2f
 
                 // Horizontal dB gridlines (+15, +10, +5, 0, -5, -10, -15)

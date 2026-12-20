@@ -104,10 +104,14 @@ class MelodyPlaybackService : MediaLibraryService() {
     private var fadeInUntilMs = 0L
     private var fadeJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var sleepTimerSeq = 0L
     private var lastHandledSleepTimerCmdId = 0L
     private var pauseResumeFadeJob: Job? = null
     private var pauseResumeFadeSeq = 0L
     private var isPauseResumeFading = false
+    private val dsdStateLock = Any()
+    private val activeDopExtractors = HashSet<Any>()
+    private val activeDsdPcmExtractors = HashSet<Any>()
     private var headsetClickCount = 0
     private var headsetClickJob: Job? = null
     private var currentTrackIsFavourite = false
@@ -399,23 +403,27 @@ class MelodyPlaybackService : MediaLibraryService() {
                 else -> usbDacManager.configureBitPerfectDopMixer(dopRate)
             }
         }
-        val onDopStateChanged: (Boolean) -> Unit = { active ->
-            dspProcessor.dopPassthroughActive = active
-            if (active) {
-                fadeInUntilMs = 0L
-                serviceScope.launch { player.volume = 1f }
-            } else {
-                usbDacManager.clearPreferredDopMixer()
-            }
-        }
-        val onDsdPcmConversionChanged: (Boolean) -> Unit = { active ->
-            playbackSettingsManager.updateStreamTelemetry { it.copy(isDsdPcmConverted = active) }
-        }
         val dsfExtractorsFactory = object : ExtractorsFactory {
-            private fun createDsdExtractors(): Array<Extractor> = arrayOf(
-                DsfExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged, onDsdPcmConversionChanged),
-                DffExtractor(qualityProvider, targetRateProvider, dopActivator, onDopStateChanged, onDsdPcmConversionChanged)
-            )
+            private fun createDsdExtractors(): Array<Extractor> {
+                val dsfOwner = Any()
+                val dffOwner = Any()
+                return arrayOf(
+                    DsfExtractor(
+                        qualityProvider = qualityProvider,
+                        targetRateProvider = targetRateProvider,
+                        dopActivator = dopActivator,
+                        onDopStateChanged = { active -> updateDopExtractorState(dsfOwner, active) },
+                        onDsdPcmConversionChanged = { active -> updateDsdPcmExtractorState(dsfOwner, active) }
+                    ),
+                    DffExtractor(
+                        qualityProvider = qualityProvider,
+                        targetRateProvider = targetRateProvider,
+                        dopActivator = dopActivator,
+                        onDopStateChanged = { active -> updateDopExtractorState(dffOwner, active) },
+                        onDsdPcmConversionChanged = { active -> updateDsdPcmExtractorState(dffOwner, active) }
+                    )
+                )
+            }
 
             override fun createExtractors(): Array<Extractor> =
                 createDsdExtractors() + defaultExtractorsFactory.createExtractors()
@@ -636,6 +644,39 @@ class MelodyPlaybackService : MediaLibraryService() {
         observeDirectUsbVolumeChanges()
         observeUsbRouteChanges()
         startCrossfadeLoop()
+    }
+
+    private fun updateDopExtractorState(owner: Any, active: Boolean) {
+        val wasActive: Boolean
+        val isNowActive: Boolean
+        synchronized(dsdStateLock) {
+            wasActive = activeDopExtractors.isNotEmpty()
+            if (active) {
+                activeDopExtractors.add(owner)
+            } else {
+                activeDopExtractors.remove(owner)
+            }
+            isNowActive = activeDopExtractors.isNotEmpty()
+        }
+        dspProcessor.dopPassthroughActive = isNowActive
+        if (isNowActive) {
+            fadeInUntilMs = 0L
+            serviceScope.launch { player.volume = 1f }
+        } else if (wasActive) {
+            usbDacManager.clearPreferredDopMixer()
+        }
+    }
+
+    private fun updateDsdPcmExtractorState(owner: Any, active: Boolean) {
+        val isNowActive = synchronized(dsdStateLock) {
+            if (active) {
+                activeDsdPcmExtractors.add(owner)
+            } else {
+                activeDsdPcmExtractors.remove(owner)
+            }
+            activeDsdPcmExtractors.isNotEmpty()
+        }
+        playbackSettingsManager.updateStreamTelemetry { it.copy(isDsdPcmConverted = isNowActive) }
     }
 
     private fun registerDeviceConnectReceiver() {
@@ -1140,6 +1181,7 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     private fun handleSleepTimerCommand(cmd: SleepTimerCommand) {
+        val timerToken = ++sleepTimerSeq
         sleepTimerJob?.cancel()
         if (cmd.minutes <= 0 && !cmd.finishCurrentSong) {
             playbackSettingsManager.setSleepTimerRemainingSec(0)
@@ -1244,13 +1286,15 @@ class MelodyPlaybackService : MediaLibraryService() {
                     awaitPauseBeforeRestore()
                 }
             } finally {
-                if (::player.isInitialized) {
-                    player.pauseAtEndOfMediaItems = false
+                if (sleepTimerSeq == timerToken) {
+                    if (::player.isInitialized) {
+                        player.pauseAtEndOfMediaItems = false
+                    }
+                    playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
+                    playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                    playbackSettingsManager.setSleepTimerRemainingSec(0)
+                    syncPlayerVolumeNow()
                 }
-                playbackSettingsManager.update { it.copy(pauseAtEndOfCurrentTrack = false) }
-                playbackSettingsManager.setSleepTimerVolumeGain(1f)
-                playbackSettingsManager.setSleepTimerRemainingSec(0)
-                syncPlayerVolumeNow()
             }
         }
     }
@@ -1266,6 +1310,7 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_AND_EXIT) {
+            sleepTimerSeq++
             sleepTimerJob?.cancel()
             fadeJob?.cancel()
             playbackSettingsManager.setSleepTimerRemainingSec(0)
@@ -1304,6 +1349,7 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        sleepTimerSeq++
         sleepTimerJob?.cancel()
         fadeJob?.cancel()
         playbackSettingsManager.setSleepTimerRemainingSec(0)

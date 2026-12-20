@@ -111,11 +111,27 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     private var currentMasterGain: Double = 1.0
 
-    // Crossfeed state (first-order 700Hz LP + circular delay ~300us)
-    private var crossfeedDelayBufferL = DoubleArray(64)
-    private var crossfeedDelayBufferR = DoubleArray(64)
-    private var crossfeedWriteIdx = 0
-    private var crossfeedDelaySamples = 14
+    // Crossfeed state (first-order 700Hz LP + circular delay ~300us).
+    // Delay buffer resizing is confined to the audio thread (onConfigure/onFlush) via an
+    // immutable-size holder so UI-thread updateConfig() calls can never race queueInput().
+    private class CrossfeedDelayState(
+        val delaySamples: Int,
+        val bufferL: DoubleArray = DoubleArray(delaySamples),
+        val bufferR: DoubleArray = DoubleArray(delaySamples)
+    ) {
+        var writeIdx: Int = 0
+
+        fun reset() {
+            bufferL.fill(0.0)
+            bufferR.fill(0.0)
+            writeIdx = 0
+        }
+    }
+
+    @Volatile
+    private var crossfeedState = CrossfeedDelayState(14)
+
+    @Volatile
     private var crossfeedLpCoeff = 0.1
     private var crossfeedLpStateL = 0.0
     private var crossfeedLpStateR = 0.0
@@ -269,14 +285,16 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         _autoHeadroomDbFlow.value = autoHeadroomDb.toFloat()
         gainSmoothingCoeff = 1.0 - exp(-1.0 / (0.010 * sr.toDouble()))
 
-        // Crossfeed: ~300 microseconds delay, 700Hz low-pass
-        crossfeedDelaySamples = ((0.00030 * sr).toInt()).coerceIn(4, 128)
-        if (crossfeedDelayBufferL.size != crossfeedDelaySamples) {
-            crossfeedDelayBufferL = DoubleArray(crossfeedDelaySamples)
-            crossfeedDelayBufferR = DoubleArray(crossfeedDelaySamples)
-            crossfeedWriteIdx = 0
-        }
+        // Crossfeed 700Hz low-pass coefficient (delay buffer is resized only on the audio thread)
         crossfeedLpCoeff = 1.0 - exp(-2.0 * PI * 700.0 / sr)
+    }
+
+    private fun reconfigureCrossfeedDelayOnAudioThread(sampleRateHz: Int) {
+        val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
+        val delaySamples = ((0.00030 * sr).toInt()).coerceIn(4, 128)
+        if (crossfeedState.delaySamples != delaySamples) {
+            crossfeedState = CrossfeedDelayState(delaySamples)
+        }
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -297,6 +315,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             outEncoding
         )
         reconfigureFilters(inputAudioFormat.sampleRate)
+        reconfigureCrossfeedDelayOnAudioThread(inputAudioFormat.sampleRate)
         return outFormat
     }
 
@@ -430,14 +449,17 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             }
 
             if (cfLevel > 0.0 && channels >= 2) {
-                val delayedL = crossfeedDelayBufferL[crossfeedWriteIdx]
-                val delayedR = crossfeedDelayBufferR[crossfeedWriteIdx]
-                crossfeedDelayBufferL[crossfeedWriteIdx] = l
-                crossfeedDelayBufferR[crossfeedWriteIdx] = r
-                crossfeedWriteIdx = (crossfeedWriteIdx + 1) % crossfeedDelaySamples
+                val cfState = crossfeedState
+                val writeIdx = cfState.writeIdx
+                val delayedL = cfState.bufferL[writeIdx]
+                val delayedR = cfState.bufferR[writeIdx]
+                cfState.bufferL[writeIdx] = l
+                cfState.bufferR[writeIdx] = r
+                cfState.writeIdx = (writeIdx + 1) % cfState.delaySamples
 
-                crossfeedLpStateL += crossfeedLpCoeff * (delayedL - crossfeedLpStateL)
-                crossfeedLpStateR += crossfeedLpCoeff * (delayedR - crossfeedLpStateR)
+                val lpCoeff = crossfeedLpCoeff
+                crossfeedLpStateL += lpCoeff * (delayedL - crossfeedLpStateL)
+                crossfeedLpStateR += lpCoeff * (delayedR - crossfeedLpStateR)
 
                 val direct = 1.0 - (cfLevel * 0.25)
                 val newL = l * direct + crossfeedLpStateR * cfLevel
@@ -569,10 +591,10 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     override fun onFlush() {
         reconfigureFilters(inputAudioFormat.sampleRate)
+        reconfigureCrossfeedDelayOnAudioThread(inputAudioFormat.sampleRate)
         currentMasterGain = computeTargetMasterGain(config)
         filters.forEach { it.reset() }
-        crossfeedDelayBufferL.fill(0.0)
-        crossfeedDelayBufferR.fill(0.0)
+        crossfeedState.reset()
         crossfeedLpStateL = 0.0
         crossfeedLpStateR = 0.0
     }

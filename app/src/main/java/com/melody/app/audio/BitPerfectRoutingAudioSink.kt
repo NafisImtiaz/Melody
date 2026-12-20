@@ -52,6 +52,7 @@ class BitPerfectRoutingAudioSink(
     private var directPlaying = false
 
     private var startMediaTimeUs = C.TIME_UNSET
+    private var startMediaTimeFramesBaseline = 0L
     private var submittedPcmFrames = 0L
     private var lastRawPlaybackHeadPosition = 0L
     private var rawPlaybackHeadWrapCount = 0L
@@ -281,6 +282,7 @@ class BitPerfectRoutingAudioSink(
         directOutputFrameSizeBytes = frameSize
         directIsDop = isDop
         startMediaTimeUs = C.TIME_UNSET
+        startMediaTimeFramesBaseline = 0L
         submittedPcmFrames = 0L
         lastRawPlaybackHeadPosition = 0L
         rawPlaybackHeadWrapCount = 0L
@@ -309,6 +311,7 @@ class BitPerfectRoutingAudioSink(
         val track = directTrack ?: return false
         if (startMediaTimeUs == C.TIME_UNSET) {
             startMediaTimeUs = presentationTimeUs
+            startMediaTimeFramesBaseline = submittedPcmFrames
         }
         if (directPlaying && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
             track.play()
@@ -349,6 +352,12 @@ class BitPerfectRoutingAudioSink(
 
         return if (!toWrite.hasRemaining()) {
             pendingBuffer = null
+            if (directHandledEndOfStream &&
+                track.state == AudioTrack.STATE_INITIALIZED &&
+                track.playState == AudioTrack.PLAYSTATE_PLAYING
+            ) {
+                track.stop()
+            }
             true
         } else {
             false
@@ -379,8 +388,9 @@ class BitPerfectRoutingAudioSink(
             return AudioSink.CURRENT_POSITION_NOT_SET
         }
         val playedFrames = getPlayedFrames(track)
-        val playedUs = (playedFrames * C.MICROS_PER_SECOND) / directSampleRateHz.toLong()
-        return startMediaTimeUs + playedUs
+        val deltaFrames = playedFrames - startMediaTimeFramesBaseline
+        val playedUs = (deltaFrames * C.MICROS_PER_SECOND) / directSampleRateHz.toLong()
+        return (startMediaTimeUs + playedUs).coerceAtLeast(0L)
     }
 
     private fun getPlayedFrames(track: AudioTrack): Long {
@@ -569,6 +579,7 @@ class BitPerfectRoutingAudioSink(
         if (useDirectMode) {
             pendingBuffer = null
             startMediaTimeUs = C.TIME_UNSET
+            startMediaTimeFramesBaseline = 0L
             submittedPcmFrames = 0L
             lastRawPlaybackHeadPosition = 0L
             rawPlaybackHeadWrapCount = 0L
@@ -617,6 +628,7 @@ class BitPerfectRoutingAudioSink(
         directOutputFrameSizeBytes = 0
         directIsDop = false
         startMediaTimeUs = C.TIME_UNSET
+        startMediaTimeFramesBaseline = 0L
         submittedPcmFrames = 0L
         lastRawPlaybackHeadPosition = 0L
         rawPlaybackHeadWrapCount = 0L

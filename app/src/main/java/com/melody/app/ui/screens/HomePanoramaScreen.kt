@@ -281,7 +281,8 @@ fun HomePanoramaScreen(
     onEntranceComplete: () -> Unit = {},
     showUpdateIcon: Boolean = false,
     onOpenUpdateWindow: () -> Unit = {},
-    scanProgress: ScanProgress = ScanProgress()
+    scanProgress: ScanProgress = ScanProgress(),
+    hiddenCollectionItems: Set<String> = emptySet()
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -493,7 +494,7 @@ fun HomePanoramaScreen(
     val secondaryActions = remember(currentLogicalPage, onOpenQueue, onOpenEqualizer, onRescan, onOpenSettings) {
         buildList {
             add(MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue))
-            add(MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer))
+            add(MetroAppBarAction(Icons.Default.Equalizer, "DSP + EQ", onOpenEqualizer))
             if (currentLogicalPage != 1) {
                 add(MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescan))
             }
@@ -604,7 +605,9 @@ fun HomePanoramaScreen(
                         // Pane 1: Collection List Hub (WP8.1 Music style)
                         1 -> PanoramaCollectionPane(
                             animationsEnabled = featherEnabled,
+                            hiddenCollectionItems = hiddenCollectionItems,
                             onOpenHistory = onOpenHistory,
+                            onOpenMostPlayed = onOpenMostPlayed,
                             onOpenFavourites = onOpenFavourites,
                             onOpenLibraryTab = onOpenLibraryTab
                         )
@@ -871,19 +874,10 @@ private fun PanoramaNowPlayingPane(
                         }
 
                         if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = formatHomeDuration(positionMs),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onBackgroundMuted
-                                )
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Canvas(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .height(22.dp)
                                         .pointerInput(durationMs) {
                                             detectTapGestures { offset ->
@@ -925,11 +919,21 @@ private fun PanoramaNowPlayingPane(
                                         style = Stroke(width = thumbStroke)
                                     )
                                 }
-                                Text(
-                                    text = formatHomeDuration(durationMs),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onBackgroundMuted
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = formatHomeDuration(positionMs),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onBackgroundMuted
+                                    )
+                                    Text(
+                                        text = formatHomeDuration(durationMs),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onBackgroundMuted
+                                    )
+                                }
                             }
                         } else {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1431,21 +1435,14 @@ private fun PanoramaNowPlayingPane(
             } else 0f
 
             if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp, end = 56.dp)
                 ) {
-                    Text(
-                        text = formatHomeDuration(positionMs),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onBackgroundMuted
-                    )
                     Canvas(
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(26.dp)
                             .pointerInput(durationMs) {
                                 detectTapGestures { offset ->
@@ -1487,11 +1484,21 @@ private fun PanoramaNowPlayingPane(
                             style = Stroke(width = thumbStroke)
                         )
                     }
-                    Text(
-                        text = formatHomeDuration(durationMs),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onBackgroundMuted
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = formatHomeDuration(positionMs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                        Text(
+                            text = formatHomeDuration(durationMs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
                 }
             } else {
                 Column(
@@ -1768,64 +1775,80 @@ private fun formatHomeDuration(ms: Long): String {
 @Composable
 private fun PanoramaCollectionPane(
     animationsEnabled: Boolean,
+    hiddenCollectionItems: Set<String> = emptySet(),
     onOpenHistory: () -> Unit,
+    onOpenMostPlayed: () -> Unit,
     onOpenFavourites: () -> Unit,
     onOpenLibraryTab: (Int) -> Unit
 ) {
     val colors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
-    val items = remember {
-        listOf(
-            "recently played" to -2,
-            "favorites" to 0,
-            "albums" to 1,
-            "artists" to 2,
-            "tracks" to 3,
-            "genres" to 4,
-            "playlists" to 5,
-            "folders" to 6
-        )
-    }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 4.dp else 8.dp),
-        contentPadding = if (isCompactLandscape) PaddingValues(bottom = 64.dp) else PaddingValues(0.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 4.dp else 8.dp)
-    ) {
-        if (!isCompactLandscape) {
-            item {
-                Text(
-                    text = "collection",
-                    style = MaterialTheme.typography.displayMedium,
-                    color = colors.onBackground,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
+    val items = remember(hiddenCollectionItems) {
+        buildList {
+            if (com.melody.app.ui.metro.HomeCollectionOptionalItem.RECENTLY_PLAYED.key !in hiddenCollectionItems) {
+                add("recently played" to -2)
+            }
+            if (com.melody.app.ui.metro.HomeCollectionOptionalItem.MOST_PLAYED.key !in hiddenCollectionItems) {
+                add("most played" to -3)
+            }
+            if (com.melody.app.ui.metro.HomeCollectionOptionalItem.FAVORITES.key !in hiddenCollectionItems) {
+                add("favorites" to 0)
+            }
+            add("albums" to 1)
+            add("artists" to 2)
+            add("tracks" to 3)
+            add("genres" to 4)
+            add("playlists" to 5)
+            if (com.melody.app.ui.metro.HomeCollectionOptionalItem.FOLDERS.key !in hiddenCollectionItems) {
+                add("folders" to 6)
             }
         }
+    }
 
-        itemsIndexed(
-            items = items,
-            key = { _, item -> item.first },
-            contentType = { _, _ -> "collection_item" }
-        ) { idx, (label, tabIndex) ->
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 4.dp else 8.dp)
+    ) {
+        if (!isCompactLandscape) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.headlineMedium,
+                text = "collection",
+                style = MaterialTheme.typography.displayMedium,
                 color = colors.onBackground,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .metroListEntrance(idx, animationsEnabled)
-                    .metroTilt {
-                        when (tabIndex) {
-                            -2 -> onOpenHistory()
-                            -1 -> onOpenFavourites()
-                            else -> onOpenLibraryTab(tabIndex)
-                        }
-                    }
-                    .padding(vertical = if (isCompactLandscape) 8.dp else 12.dp)
+                modifier = Modifier.padding(bottom = 12.dp)
             )
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = if (isCompactLandscape) 68.dp else 88.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 4.dp else 8.dp)
+        ) {
+            itemsIndexed(
+                items = items,
+                key = { _, item -> item.first },
+                contentType = { _, _ -> "collection_item" }
+            ) { idx, (label, tabIndex) ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.onBackground,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .metroListEntrance(idx, animationsEnabled)
+                        .metroTilt {
+                            when (tabIndex) {
+                                -2 -> onOpenHistory()
+                                -3 -> onOpenMostPlayed()
+                                -1 -> onOpenFavourites()
+                                else -> onOpenLibraryTab(tabIndex)
+                            }
+                        }
+                        .padding(vertical = if (isCompactLandscape) 8.dp else 12.dp)
+                )
+            }
         }
     }
 }

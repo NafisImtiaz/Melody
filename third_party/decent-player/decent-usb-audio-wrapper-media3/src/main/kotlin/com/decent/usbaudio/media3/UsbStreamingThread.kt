@@ -4,10 +4,11 @@ import android.os.Process
 import android.util.Log
 import androidx.media3.common.C
 import com.decent.usbaudio.UsbAudioStream
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -88,8 +89,10 @@ class UsbStreamingThread(
         class RawBuffer(val data: ByteArray, val encoding: Int) : AudioBuffer(data.size.toLong())
     }
 
-    private val audioQueue = ArrayBlockingQueue<AudioBuffer>(QUEUE_CAPACITY)
-    private val queuedBytes = AtomicLong(0L)
+    private val queueLock = ReentrantLock()
+    private val notEmpty = queueLock.newCondition()
+    private val audioQueue = ArrayDeque<AudioBuffer>(QUEUE_CAPACITY)
+    private var queuedBytesCount: Long = 0L
     private val writingInFlight = AtomicBoolean(false)
 
     @Volatile
@@ -99,7 +102,7 @@ class UsbStreamingThread(
     private var paused = startPaused
 
     @Volatile
-    private var currentSmoothedGain = digitalGainProvider()
+    private var currentSmoothedGain = if (isDopActiveProvider()) 1.0 else digitalGainProvider()
 
     private var thread: Thread? = null
     private var dropCount = 0
@@ -114,13 +117,9 @@ class UsbStreamingThread(
                     Thread.sleep(10)
                     continue
                 }
-                val buf = audioQueue.poll(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                if (buf == null) {
-                    continue
-                }
+                val buf = pollNextBuffer() ?: continue
                 writingInFlight.set(true)
                 try {
-                    queuedBytes.addAndGet(-buf.byteCount)
                     when (buf) {
                         is AudioBuffer.FloatBuffer -> writeFloatChunked(buf.data)
                         is AudioBuffer.RawBuffer -> writeRawChunked(buf.data, buf.encoding)
@@ -136,6 +135,21 @@ class UsbStreamingThread(
         }
     }
 
+    private fun pollNextBuffer(): AudioBuffer? = queueLock.withLock {
+        if (audioQueue.isEmpty() && running && !paused) {
+            try {
+                notEmpty.await(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return@withLock null
+            }
+        }
+        if (!running || paused) return@withLock null
+        val buf = audioQueue.pollFirst() ?: return@withLock null
+        queuedBytesCount = (queuedBytesCount - buf.byteCount).coerceAtLeast(0L)
+        buf
+    }
+
     private fun writeFloatChunked(data: FloatArray) {
         val ch = channelCount.coerceAtLeast(1)
         val chunkFrames = (sampleRateHz / 100).coerceAtLeast(64)
@@ -143,21 +157,27 @@ class UsbStreamingThread(
         var offset = 0
         while (offset < data.size && running) {
             val len = minOf(chunkSamples, data.size - offset)
-            val targetGain = if (isDopActiveProvider()) 1.0 else digitalGainProvider()
-            if (targetGain == 1.0 && abs(currentSmoothedGain - 1.0) < 1e-6) {
+            if (isDopActiveProvider()) {
                 currentSmoothedGain = 1.0
                 val chunk = if (offset == 0 && len == data.size) data else data.copyOfRange(offset, offset + len)
                 writer.writeFloat(chunk)
             } else {
-                val alpha = 1.0 - exp(-1.0 / (sampleRateHz.coerceAtLeast(8000) * 0.005 * ch))
-                var gain = currentSmoothedGain
-                val scaled = FloatArray(len)
-                for (i in 0 until len) {
-                    gain += (targetGain - gain) * alpha
-                    scaled[i] = (data[offset + i].toDouble() * gain).coerceIn(-1.0, 1.0).toFloat()
+                val targetGain = digitalGainProvider()
+                if (targetGain == 1.0 && abs(currentSmoothedGain - 1.0) < 1e-6) {
+                    currentSmoothedGain = 1.0
+                    val chunk = if (offset == 0 && len == data.size) data else data.copyOfRange(offset, offset + len)
+                    writer.writeFloat(chunk)
+                } else {
+                    val alpha = 1.0 - exp(-1.0 / (sampleRateHz.coerceAtLeast(8000) * 0.005 * ch))
+                    var gain = currentSmoothedGain
+                    val scaled = FloatArray(len)
+                    for (i in 0 until len) {
+                        gain += (targetGain - gain) * alpha
+                        scaled[i] = (data[offset + i].toDouble() * gain).coerceIn(-1.0, 1.0).toFloat()
+                    }
+                    currentSmoothedGain = gain
+                    writer.writeFloat(scaled)
                 }
-                currentSmoothedGain = gain
-                writer.writeFloat(scaled)
             }
             offset += len
         }
@@ -172,15 +192,21 @@ class UsbStreamingThread(
         var offset = 0
         while (offset < data.size && running) {
             val len = minOf(chunkBytes, data.size - offset)
-            val targetGain = if (isDopActiveProvider()) 1.0 else digitalGainProvider()
-            if (targetGain == 1.0 && abs(currentSmoothedGain - 1.0) < 1e-6) {
+            if (isDopActiveProvider()) {
                 currentSmoothedGain = 1.0
                 val chunk = if (offset == 0 && len == data.size) data else data.copyOfRange(offset, offset + len)
                 writer.writeRaw(chunk, encoding)
             } else {
-                val alpha = 1.0 - exp(-1.0 / (sampleRateHz.coerceAtLeast(8000) * 0.005 * ch))
-                val scaled = scaleRawChunk(data, offset, len, encoding, targetGain, alpha)
-                writer.writeRaw(scaled, encoding)
+                val targetGain = digitalGainProvider()
+                if (targetGain == 1.0 && abs(currentSmoothedGain - 1.0) < 1e-6) {
+                    currentSmoothedGain = 1.0
+                    val chunk = if (offset == 0 && len == data.size) data else data.copyOfRange(offset, offset + len)
+                    writer.writeRaw(chunk, encoding)
+                } else {
+                    val alpha = 1.0 - exp(-1.0 / (sampleRateHz.coerceAtLeast(8000) * 0.005 * ch))
+                    val scaled = scaleRawChunk(data, offset, len, encoding, targetGain, alpha)
+                    writer.writeRaw(scaled, encoding)
+                }
             }
             offset += len
         }
@@ -252,62 +278,70 @@ class UsbStreamingThread(
         return out
     }
 
+    private fun enqueueBuffer(buf: AudioBuffer, label: String) {
+        var droppedNumber = 0
+        queueLock.withLock {
+            if (audioQueue.size >= QUEUE_CAPACITY) {
+                val evicted = audioQueue.pollFirst()
+                if (evicted != null) {
+                    queuedBytesCount = (queuedBytesCount - evicted.byteCount).coerceAtLeast(0L)
+                }
+                dropCount++
+                droppedNumber = dropCount
+            }
+            audioQueue.addLast(buf)
+            queuedBytesCount += buf.byteCount
+            notEmpty.signal()
+        }
+        if (droppedNumber > 0 && (droppedNumber <= 3 || droppedNumber % 100 == 0)) {
+            runCatching { Log.w(TAG, "Queue full, dropped $label #$droppedNumber") }
+        }
+    }
+
     /** Enqueue float PCM (FFmpeg path). Non-blocking, drop-oldest on full. */
     fun enqueue(floatBuf: FloatArray) {
-        val buf = AudioBuffer.FloatBuffer(floatBuf)
-        if (audioQueue.offer(buf)) {
-            queuedBytes.addAndGet(buf.byteCount)
-        } else {
-            val evicted = audioQueue.poll()
-            if (evicted != null) queuedBytes.addAndGet(-evicted.byteCount)
-            if (audioQueue.offer(buf)) queuedBytes.addAndGet(buf.byteCount)
-            dropCount++
-            if (dropCount <= 3 || dropCount % 100 == 0) {
-                runCatching { Log.w(TAG, "Queue full, dropped buffer #$dropCount") }
-            }
-        }
+        enqueueBuffer(AudioBuffer.FloatBuffer(floatBuf), "buffer")
     }
 
     /** Enqueue raw integer PCM (libFLAC path). Non-blocking, drop-oldest on full. */
     fun enqueueRaw(rawBytes: ByteArray, encoding: Int) {
-        val buf = AudioBuffer.RawBuffer(rawBytes, encoding)
-        if (audioQueue.offer(buf)) {
-            queuedBytes.addAndGet(buf.byteCount)
-        } else {
-            val evicted = audioQueue.poll()
-            if (evicted != null) queuedBytes.addAndGet(-evicted.byteCount)
-            if (audioQueue.offer(buf)) queuedBytes.addAndGet(buf.byteCount)
-            dropCount++
-            if (dropCount <= 3 || dropCount % 100 == 0) {
-                runCatching { Log.w(TAG, "Queue full, dropped raw buffer #$dropCount") }
-            }
-        }
+        enqueueBuffer(AudioBuffer.RawBuffer(rawBytes, encoding), "raw buffer")
     }
 
     fun pauseStreaming() { paused = true }
-    fun resumeStreaming() { paused = false }
+    fun resumeStreaming() {
+        paused = false
+        queueLock.withLock { notEmpty.signal() }
+    }
 
-    fun bufferedBytes(): Long = queuedBytes.get().coerceAtLeast(0L)
+    fun bufferedBytes(): Long = queueLock.withLock { queuedBytesCount.coerceAtLeast(0L) }
 
     fun isQueueFull(bytesPerSecond: Long): Boolean {
         val capBytes = computeTargetRingBufferBytes(bytesPerSecond)
-        return bufferedBytes() >= capBytes || audioQueue.remainingCapacity() <= 1
+        return queueLock.withLock {
+            queuedBytesCount >= capBytes || (QUEUE_CAPACITY - audioQueue.size) <= 1
+        }
     }
 
-    fun hasPendingData(): Boolean = !audioQueue.isEmpty() || writingInFlight.get()
+    fun hasPendingData(): Boolean = queueLock.withLock { audioQueue.isNotEmpty() } || writingInFlight.get()
 
-    fun queueSize(): Int = audioQueue.size
+    fun queueSize(): Int = queueLock.withLock { audioQueue.size }
 
     fun flush() {
-        audioQueue.clear()
-        queuedBytes.set(0L)
-        currentSmoothedGain = digitalGainProvider()
+        queueLock.withLock {
+            audioQueue.clear()
+            queuedBytesCount = 0L
+        }
+        currentSmoothedGain = if (isDopActiveProvider()) 1.0 else digitalGainProvider()
     }
 
     fun stop() {
         running = false
-        audioQueue.clear()
-        queuedBytes.set(0L)
+        queueLock.withLock {
+            audioQueue.clear()
+            queuedBytesCount = 0L
+            notEmpty.signalAll()
+        }
         thread?.join(2000)
         thread = null
     }

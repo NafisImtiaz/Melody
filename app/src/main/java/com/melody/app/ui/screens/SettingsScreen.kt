@@ -110,7 +110,7 @@ import kotlin.math.roundToInt
 enum class SettingsCategory(val title: String) {
     APPEARANCE("appearance"),
     TRUESOURCE("TrueSource"),
-    DSD("dsd"),
+    DSD("DSD"),
     AUDIO_PLAYBACK("audio & playback"),
     CONTROLS_GESTURES("controls & gestures"),
     LIBRARY("library"),
@@ -140,7 +140,8 @@ fun SettingsHubScreen(
     excludedFoldersCount: Int = 0,
     localLyrics: Boolean = true,
     artworkCacheSizeBytes: Long = 0L,
-    onOpenCategory: (SettingsCategory) -> Unit
+    onOpenCategory: (SettingsCategory) -> Unit,
+    onOpenEqualizer: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
@@ -194,6 +195,7 @@ fun SettingsHubScreen(
                 items = categories,
                 key = { _, category -> category.name }
             ) { idx, category ->
+                val entranceIndex = if (idx >= 3) idx + 2 else idx + 1
                 val subtitle = when (category) {
                     SettingsCategory.APPEARANCE ->
                         "${themeMode.label.lowercase()} · $activeAccentLabel · ${animationType.label}"
@@ -217,25 +219,60 @@ fun SettingsHubScreen(
                         "melody v${BuildConfig.VERSION_NAME} · diagnostics & licenses"
                 }
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .metroListEntrance(index = idx + 1)
-                        .metroTilt(onClick = { onOpenCategory(category) })
-                        .padding(vertical = 4.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 12.dp else 20.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = category.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.onBackground
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onBackgroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(index = entranceIndex)
+                            .metroTilt(onClick = { onOpenCategory(category) })
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = category.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.onBackground
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onBackgroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (category == SettingsCategory.DSD) {
+                        val dspSubtitle = if (dspConfig.bitPerfectMode) {
+                            "bypassed while TrueSource is active"
+                        } else {
+                            val eqLabel = if (dspConfig.eqEnabled) "eq on (${dspConfig.eqMode.name.lowercase()})" else "eq off"
+                            "$eqLabel · preamp ${String.format("%+.1f dB", dspConfig.preAmpDb)}"
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .metroListEntrance(index = 4)
+                                .metroTilt(onClick = onOpenEqualizer)
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "DSP + EQ",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.onBackground
+                            )
+                            Text(
+                                text = dspSubtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -261,6 +298,7 @@ data class SettingsCategoryState(
     val albumGridColumns: Int = 2,
     val showRemainingTime: Boolean = false,
     val showUpNextPreview: Boolean = true,
+    val hiddenCollectionItems: Set<String> = emptySet(),
     val outputDevice: ActiveOutputDevice,
     val isBitExact: Boolean = false,
     val isDirectUsbActive: Boolean = false,
@@ -325,6 +363,7 @@ class SettingsCategoryCallbacks(
     val onSetAlbumGridColumns: (Int) -> Unit = {},
     val onSetShowRemainingTime: (Boolean) -> Unit = {},
     val onSetShowUpNextPreview: (Boolean) -> Unit = {},
+    val onOpenCollectionListSheet: () -> Unit = {},
     val onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     val onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
     val onUpdateDspConfig: (DspConfig) -> Unit = {},
@@ -400,6 +439,7 @@ fun SettingsCategoryScreen(
     val albumGridColumns = state.albumGridColumns
     val showRemainingTime = state.showRemainingTime
     val showUpNextPreview = state.showUpNextPreview
+    val hiddenCollectionItems = state.hiddenCollectionItems
     val outputDevice = state.outputDevice
     val isBitExact = state.isBitExact
     val isDirectUsbActive = state.isDirectUsbActive
@@ -823,6 +863,21 @@ fun SettingsCategoryScreen(
                                 subtitle = "Display a subtle next-track hint on Now Playing",
                                 checked = showUpNextPreview,
                                 onCheckedChange = onSetShowUpNextPreview
+                            )
+
+                            val hiddenCount = remember(hiddenCollectionItems) {
+                                com.melody.app.ui.metro.HomeCollectionOptionalItem.entries.count { it.key in hiddenCollectionItems }
+                            }
+                            val collectionSummary = if (hiddenCount == 0) {
+                                "all shown"
+                            } else {
+                                "$hiddenCount hidden"
+                            }
+                            MetroActionSelectorBox(
+                                label = "collection list",
+                                valueLabel = collectionSummary,
+                                subtitle = "Show or hide recently played, most played, favorites, and folders on Home",
+                                onClick = callbacks.onOpenCollectionListSheet
                             )
                         }
                     }
@@ -1908,6 +1963,63 @@ private fun MetroAccentSelectorBox(
                 text = activeLabel,
                 style = MaterialTheme.typography.titleMedium,
                 color = if (isPressed) colors.onAccent else colors.onBackground
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetroActionSelectorBox(
+    label: String,
+    valueLabel: String,
+    subtitle: String? = null,
+    onClick: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = metroSettingTitleStyle(), color = colors.onBackground)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onBackgroundMuted
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .border(2.dp, colors.onBackground)
+                .background(if (isPressed) colors.accent else colors.background)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+                .padding(horizontal = 14.dp)
+        ) {
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isPressed) colors.onAccent else colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "customize",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isPressed) colors.onAccent else colors.onBackgroundMuted,
+                maxLines = 1
             )
         }
     }

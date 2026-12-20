@@ -20,7 +20,7 @@ interface MelodyDao {
     @Query("SELECT * FROM tracks ORDER BY dateAddedSec DESC LIMIT 40")
     fun observeRecentlyAdded(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC LIMIT 40")
+    @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC, lastPlayedAtMs DESC LIMIT 20")
     fun observeMostPlayed(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks WHERE lastPlayedAtMs > 0 ORDER BY lastPlayedAtMs DESC LIMIT 20")

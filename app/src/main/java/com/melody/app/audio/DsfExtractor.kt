@@ -47,6 +47,7 @@ class DsfExtractor(
     private var durationUs = C.TIME_UNSET
 
     private var useDop = false
+    private var dsdPcmConversionActive = false
     private var decimator: DsdToPcmDecimator? = null
     private var dopPacker: DsdDopPacker? = null
     private var channelOffsets = IntArray(0)
@@ -194,7 +195,10 @@ class DsfExtractor(
             useDop = false
             onDopStateChanged(false)
         }
-        onDsdPcmConversionChanged(false)
+        if (dsdPcmConversionActive) {
+            dsdPcmConversionActive = false
+            onDsdPcmConversionChanged(false)
+        }
     }
 
     private fun parseHeader(input: ExtractorInput) {
@@ -230,7 +234,7 @@ class DsfExtractor(
             throw ParserException.createForMalformedContainer("Unsupported DSF channel count: $chCount", null)
         }
         val sr = readLittleEndianInt(header, fmtOffset + 28)
-        if (sr <= 0) {
+        if (sr < MIN_DSD_SAMPLE_RATE_HZ || sr > MAX_DSD_SAMPLE_RATE_HZ) {
             throw ParserException.createForMalformedContainer("Invalid DSF sample rate: $sr", null)
         }
         val bitsPerSample = readLittleEndianInt(header, fmtOffset + 32)
@@ -244,8 +248,12 @@ class DsfExtractor(
             throw ParserException.createForMalformedContainer("Invalid DSF sample count: $samplesPerCh", null)
         }
         val blockSize = readLittleEndianInt(header, fmtOffset + 44)
-        if (blockSize <= 0) {
+        if (blockSize <= 0 || blockSize > MAX_BLOCK_SIZE_BYTES) {
             throw ParserException.createForMalformedContainer("Invalid DSF block size: $blockSize", null)
+        }
+        val frameBytesLong = blockSize.toLong() * chCount.toLong()
+        if (frameBytesLong <= 0L || frameBytesLong > MAX_FRAME_BYTES) {
+            throw ParserException.createForMalformedContainer("Invalid DSF frame size: $frameBytesLong", null)
         }
 
         // 3. data chunk header (12 bytes starting at offset 80)
@@ -254,24 +262,29 @@ class DsfExtractor(
             throw ParserException.createForMalformedContainer("Invalid DSF header: missing 'data' chunk", null)
         }
         val dataChunkSize = readLittleEndianLong(header, dataHeaderOffset + 4)
+        if (dataChunkSize < 12L) {
+            throw ParserException.createForMalformedContainer("Invalid DSF data chunk size: $dataChunkSize", null)
+        }
 
         channelCount = chCount
         sampleRateHz = sr
         sampleCountPerChannel = samplesPerCh
         blockSizePerChannel = blockSize
-        frameBytes = blockSize * chCount
+        frameBytes = frameBytesLong.toInt()
         samplesPerBlock = blockSize.toLong() * 8L
         dataStartPosition = input.position
         audioDataBytes = (dataChunkSize - 12L).coerceAtLeast(0L)
-        durationUs = (samplesPerCh * 1_000_000L) / sr.toLong()
+        val srLong = sr.toLong()
+        durationUs = (samplesPerCh / srLong) * 1_000_000L + ((samplesPerCh % srLong) * 1_000_000L) / srLong
 
         frameBuffer = ByteArray(frameBytes)
         channelOffsets = IntArray(chCount) { it * blockSize }
 
         val dopRate = DsdDopPacker.dopPcmSampleRate(sr)
-        useDop = dopActivator(dopRate)
+        useDop = dopRate > 0 && dopActivator(dopRate)
+        dsdPcmConversionActive = !useDop
         onDopStateChanged(useDop)
-        onDsdPcmConversionChanged(!useDop)
+        onDsdPcmConversionChanged(dsdPcmConversionActive)
 
         if (useDop) {
             dopPacker = DsdDopPacker(lsbFirst = lsbFirst)
@@ -344,6 +357,10 @@ class DsfExtractor(
         private const val DSD_CHUNK_SIZE = 28L
         private const val FMT_CHUNK_SIZE = 52L
         private const val TOTAL_HEADER_BYTES = 92 // 28 + 52 + 12
+        private const val MIN_DSD_SAMPLE_RATE_HZ = 64
+        private const val MAX_DSD_SAMPLE_RATE_HZ = 100_000_000
+        private const val MAX_BLOCK_SIZE_BYTES = 4 * 1024 * 1024
+        private const val MAX_FRAME_BYTES = 16 * 1024 * 1024L
 
         private fun matchesFourCc(buf: ByteArray, offset: Int, tag: String): Boolean {
             if (offset + 4 > buf.size) return false

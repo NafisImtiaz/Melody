@@ -64,7 +64,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -124,7 +123,6 @@ import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -921,7 +919,7 @@ fun LibraryPivotScreen(
                 } else {
                     listOf(
                         MetroAppBarAction(Icons.Default.QueueMusic, "queue", onOpenQueue),
-                        MetroAppBarAction(Icons.Default.Equalizer, "dsp & eq", onOpenEqualizer),
+                        MetroAppBarAction(Icons.Default.Equalizer, "DSP + EQ", onOpenEqualizer),
                         MetroAppBarAction(Icons.Default.Refresh, "rescan library", onRescanLibrary),
                         MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
                     )
@@ -1976,35 +1974,29 @@ private fun FoldersPane(
     onRescan: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
-    val folders by produceState(
-        initialValue = emptyList<FolderRowModel>(),
-        key1 = tracks,
-        key2 = safFolders
-    ) {
-        value = withContext(Dispatchers.Default) {
-            val grouped = tracks.groupBy { it.folderPath }
-            val matchedSafUris = mutableSetOf<String>()
-            val rows = grouped.map { (rawPath, folderTracks) ->
-                val matchedSaf = safFolders.firstOrNull { saf ->
-                    val root = saf.displayName.trim('/')
-                    root.isNotEmpty() && (rawPath == root || rawPath.startsWith("$root/") || rawPath == saf.treeUri)
-                }
-                if (matchedSaf != null) matchedSafUris.add(matchedSaf.treeUri)
-                parseFolderDisplayInfo(rawPath, folderTracks, matchedSaf)
-            }.toMutableList()
-
-            safFolders.forEach { saf ->
-                if (saf.treeUri !in matchedSafUris) {
-                    val rootName = saf.displayName.trim('/').ifBlank { "External" }
-                    rows.add(parseFolderDisplayInfo(rootName, emptyList(), saf))
-                }
+    val folders = remember(tracks, safFolders) {
+        val grouped = tracks.groupBy { it.folderPath }
+        val matchedSafUris = mutableSetOf<String>()
+        val rows = grouped.map { (rawPath, folderTracks) ->
+            val matchedSaf = safFolders.firstOrNull { saf ->
+                val root = saf.displayName.trim('/')
+                root.isNotEmpty() && (rawPath == root || rawPath.startsWith("$root/") || rawPath == saf.treeUri)
             }
+            if (matchedSaf != null) matchedSafUris.add(matchedSaf.treeUri)
+            parseFolderDisplayInfo(rawPath, folderTracks, matchedSaf)
+        }.toMutableList()
 
-            rows.sortedWith(
-                compareBy<FolderRowModel> { it.leafName.lowercase() }
-                    .thenBy { it.parentLabel.lowercase() }
-            )
+        safFolders.forEach { saf ->
+            if (saf.treeUri !in matchedSafUris) {
+                val rootName = saf.displayName.trim('/').ifBlank { "External" }
+                rows.add(parseFolderDisplayInfo(rootName, emptyList(), saf))
+            }
         }
+
+        rows.sortedWith(
+            compareBy<FolderRowModel> { it.leafName.lowercase() }
+                .thenBy { it.parentLabel.lowercase() }
+        )
     }
 
     if (folders.isEmpty()) {

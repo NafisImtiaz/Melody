@@ -1,6 +1,7 @@
 package com.melody.app.audio
 
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -128,7 +129,8 @@ internal class DirectUsbSessionPlayer(
         val startIdx = if (resetPosition) 0 else super.getCurrentMediaItemIndex()
         val order = shuffleCoordinator.onSetItems(mediaItems.size, startIdx)
         if (order != null) {
-            super.setMediaItems(order.map { mediaItems[it] }.toMutableList(), resetPosition)
+            val startPositionMs = if (resetPosition) C.TIME_UNSET else super.getCurrentPosition()
+            super.setMediaItems(order.map { mediaItems[it] }.toMutableList(), 0, startPositionMs)
         } else {
             super.setMediaItems(mediaItems, resetPosition)
         }

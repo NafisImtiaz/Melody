@@ -204,6 +204,7 @@ private val KEY_HIDE_CUE_BACKING_FILES = booleanPreferencesKey("hide_cue_backing
 private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
 private val KEY_SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time")
 private val KEY_SHOW_UP_NEXT_PREVIEW = booleanPreferencesKey("show_up_next_preview")
+private val KEY_HIDDEN_COLLECTION_ITEMS = stringPreferencesKey("hidden_collection_items")
 private val KEY_AUTO_SCAN_ON_STARTUP = booleanPreferencesKey("auto_scan_on_startup")
 private val KEY_ALBUM_ART_PRIORITY = stringPreferencesKey("album_art_priority")
 private val KEY_SPLIT_MULTI_ARTIST = booleanPreferencesKey("split_multi_artist")
@@ -506,6 +507,9 @@ class MelodyViewModel @Inject constructor(
     private val _showUpNextPreview = MutableStateFlow(true)
     val showUpNextPreview: StateFlow<Boolean> = _showUpNextPreview.asStateFlow()
 
+    private val _hiddenCollectionItems = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenCollectionItems: StateFlow<Set<String>> = _hiddenCollectionItems.asStateFlow()
+
     // Library & Diagnostics Settings
     private val _autoScanOnStartup = MutableStateFlow(true)
     val autoScanOnStartup: StateFlow<Boolean> = _autoScanOnStartup.asStateFlow()
@@ -800,6 +804,12 @@ class MelodyViewModel @Inject constructor(
         val albumCols = (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 2).coerceIn(2, 3)
         val remainingTime = prefs[KEY_SHOW_REMAINING_TIME] ?: false
         val upNextPreview = prefs[KEY_SHOW_UP_NEXT_PREVIEW] ?: true
+        val hiddenCollection = prefs[KEY_HIDDEN_COLLECTION_ITEMS]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it in com.melody.app.ui.metro.HomeCollectionOptionalItem.validKeys }
+            ?.toSet()
+            ?: emptySet()
 
         _nowPlayingArtworkGestures.value = artworkGestures
         _hapticFeedback.value = haptics
@@ -819,6 +829,7 @@ class MelodyViewModel @Inject constructor(
         _albumGridColumns.value = albumCols
         _showRemainingTime.value = remainingTime
         _showUpNextPreview.value = upNextPreview
+        _hiddenCollectionItems.value = hiddenCollection
 
         _autoScanOnStartup.value = prefs[KEY_AUTO_SCAN_ON_STARTUP] ?: true
         prefs[KEY_ALBUM_ART_PRIORITY]?.let { raw ->
@@ -3255,6 +3266,29 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun setCollectionItemVisible(itemKey: String, visible: Boolean) {
+        if (itemKey !in com.melody.app.ui.metro.HomeCollectionOptionalItem.validKeys) return
+        val updated = _hiddenCollectionItems.value.toMutableSet().apply {
+            if (visible) remove(itemKey) else add(itemKey)
+        }.toSet()
+        _hiddenCollectionItems.value = updated
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit {
+                it[KEY_HIDDEN_COLLECTION_ITEMS] = updated.sorted().joinToString(",")
+            }
+        }
+    }
+
+    fun setHiddenCollectionItems(hiddenKeys: Set<String>) {
+        val sanitized = hiddenKeys.filter { it in com.melody.app.ui.metro.HomeCollectionOptionalItem.validKeys }.toSet()
+        _hiddenCollectionItems.value = sanitized
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit {
+                it[KEY_HIDDEN_COLLECTION_ITEMS] = sanitized.sorted().joinToString(",")
+            }
+        }
+    }
+
     fun setSoftLimiterEnabled(enabled: Boolean) {
         _softLimiterEnabled.value = enabled
         updateDspConfig(_dspConfig.value.copy(softLimiterEnabled = enabled))
@@ -3745,6 +3779,7 @@ class MelodyViewModel @Inject constructor(
         put("albumGridColumns", _albumGridColumns.value)
         put("showRemainingTime", _showRemainingTime.value)
         put("showUpNextPreview", _showUpNextPreview.value)
+        put("hiddenCollectionItems", _hiddenCollectionItems.value.sorted().joinToString(","))
         val dsp = _dspConfig.value
         put("eqEnabled", dsp.eqEnabled)
         put("eqMode", dsp.eqMode.name)
@@ -3807,6 +3842,14 @@ class MelodyViewModel @Inject constructor(
         if (obj.has("albumGridColumns")) setAlbumGridColumns(obj.optInt("albumGridColumns", 2))
         if (obj.has("showRemainingTime")) setShowRemainingTime(obj.optBoolean("showRemainingTime", false))
         if (obj.has("showUpNextPreview")) setShowUpNextPreview(obj.optBoolean("showUpNextPreview", true))
+        if (obj.has("hiddenCollectionItems")) {
+            val parsedHidden = obj.optString("hiddenCollectionItems")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            setHiddenCollectionItems(parsedHidden)
+        }
 
         val cur = _dspConfig.value
         val restoredBands = obj.optString("eqBands").takeIf { it.isNotBlank() }

@@ -45,6 +45,7 @@ class DffExtractor(
     private var frameAlignBytes = 1
 
     private var useDop = false
+    private var dsdPcmConversionActive = false
     private var decimator: DsdToPcmDecimator? = null
     private var dopPacker: DsdDopPacker? = null
     private var interleavedBuffer = ByteArray(0)
@@ -176,7 +177,10 @@ class DffExtractor(
             useDop = false
             onDopStateChanged(false)
         }
-        onDsdPcmConversionChanged(false)
+        if (dsdPcmConversionActive) {
+            dsdPcmConversionActive = false
+            onDsdPcmConversionChanged(false)
+        }
     }
 
     private fun parseHeader(input: ExtractorInput) {
@@ -186,6 +190,9 @@ class DffExtractor(
             throw ParserException.createForMalformedContainer("Invalid DFF header: missing FRM8/DSD", null)
         }
         val frm8Size = readBigEndianLong(frm8, 4)
+        if (frm8Size < 4L || frm8Size > Long.MAX_VALUE - 12L) {
+            throw ParserException.createForMalformedContainer("Invalid DFF FRM8 size: $frm8Size", null)
+        }
         val containerEnd = 12L + frm8Size
 
         var parsedSr = 0
@@ -203,16 +210,21 @@ class DffExtractor(
             }
             when {
                 matchesFourCc(chunkHeader, 0, "PROP") -> {
-                    val propData = ByteArray(chunkSize.toInt().coerceAtLeast(4))
+                    if (chunkSize < 4L || chunkSize > MAX_PROP_CHUNK_BYTES) {
+                        throw ParserException.createForMalformedContainer("Invalid DFF PROP chunk size: $chunkSize", null)
+                    }
+                    val propData = ByteArray(chunkSize.toInt())
                     input.readFully(propData, 0, propData.size)
-                    if (propData.size < 4 || !matchesFourCc(propData, 0, "SND ")) {
+                    if (!matchesFourCc(propData, 0, "SND ")) {
                         throw ParserException.createForMalformedContainer("Invalid DFF PROP chunk: missing SND", null)
                     }
                     var p = 4
                     while (p + 12 <= propData.size) {
-                        val subSize = readBigEndianLong(propData, p + 4).toInt().coerceAtLeast(0)
+                        val subSizeLong = readBigEndianLong(propData, p + 4)
                         val bodyStart = p + 12
-                        if (bodyStart + subSize > propData.size) break
+                        val available = (propData.size - bodyStart).toLong()
+                        if (subSizeLong < 0L || subSizeLong > available) break
+                        val subSize = subSizeLong.toInt()
                         when {
                             matchesFourCc(propData, p, "FS  ") && subSize >= 4 -> {
                                 parsedSr = readBigEndianInt(propData, bodyStart)
@@ -224,8 +236,10 @@ class DffExtractor(
                                 compressionTag = String(propData, bodyStart, 4, Charsets.US_ASCII)
                             }
                         }
-                        val paddedSub = if ((subSize and 1) != 0) subSize + 1 else subSize
-                        p = bodyStart + paddedSub
+                        val paddedSubLong = if ((subSizeLong and 1L) != 0L) subSizeLong + 1L else subSizeLong
+                        val nextP = bodyStart.toLong() + paddedSubLong
+                        if (nextP > propData.size.toLong()) break
+                        p = nextP.toInt()
                     }
                     if ((chunkSize and 1L) != 0L) input.skipFully(1)
                 }
@@ -236,9 +250,12 @@ class DffExtractor(
                     break
                 }
                 else -> {
-                    val skipBytes = if ((chunkSize and 1L) != 0L) chunkSize + 1L else chunkSize
-                    if (skipBytes > 0L) {
-                        input.skipFully(skipBytes.toInt())
+                    val pad = if ((chunkSize and 1L) != 0L && chunkSize < Long.MAX_VALUE) 1L else 0L
+                    var remainingSkip = chunkSize + pad
+                    while (remainingSkip > 0L) {
+                        val step = minOf(remainingSkip, Int.MAX_VALUE.toLong()).toInt()
+                        input.skipFully(step)
+                        remainingSkip -= step.toLong()
                     }
                 }
             }
@@ -250,7 +267,7 @@ class DffExtractor(
         if (compressionTag != "DSD ") {
             throw ParserException.createForMalformedContainer("DST-compressed DFF is not supported ($compressionTag)", null)
         }
-        if (parsedCh !in 1..6 || parsedSr <= 0) {
+        if (parsedCh !in 1..6 || parsedSr < MIN_DSD_SAMPLE_RATE_HZ || parsedSr > MAX_DSD_SAMPLE_RATE_HZ) {
             throw ParserException.createForMalformedContainer("Invalid DFF stream params: ch=$parsedCh sr=$parsedSr", null)
         }
 
@@ -258,12 +275,14 @@ class DffExtractor(
         sampleRateHz = parsedSr
         audioDataBytes = dsdDataSize
         sampleCountPerChannel = (dsdDataSize / parsedCh.toLong()) * 8L
-        durationUs = (sampleCountPerChannel * 1_000_000L) / parsedSr.toLong()
+        val srLong = parsedSr.toLong()
+        durationUs = (sampleCountPerChannel / srLong) * 1_000_000L + ((sampleCountPerChannel % srLong) * 1_000_000L) / srLong
 
         val dopRate = DsdDopPacker.dopPcmSampleRate(parsedSr)
-        useDop = dopActivator(dopRate)
+        useDop = dopRate > 0 && dopActivator(dopRate)
+        dsdPcmConversionActive = !useDop
         onDopStateChanged(useDop)
-        onDsdPcmConversionChanged(!useDop)
+        onDsdPcmConversionChanged(dsdPcmConversionActive)
 
         interleavedBuffer = ByteArray(BLOCK_BYTES_PER_CHANNEL * parsedCh)
         planarBuffer = ByteArray(BLOCK_BYTES_PER_CHANNEL * parsedCh)
@@ -342,6 +361,9 @@ class DffExtractor(
 
     companion object {
         private const val BLOCK_BYTES_PER_CHANNEL = 4096
+        private const val MAX_PROP_CHUNK_BYTES = 1024L * 1024L
+        private const val MIN_DSD_SAMPLE_RATE_HZ = 64
+        private const val MAX_DSD_SAMPLE_RATE_HZ = 100_000_000
 
         private fun matchesFourCc(buf: ByteArray, offset: Int, tag: String): Boolean {
             if (offset + 4 > buf.size) return false

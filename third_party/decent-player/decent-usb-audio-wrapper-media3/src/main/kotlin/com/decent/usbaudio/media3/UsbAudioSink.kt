@@ -69,6 +69,7 @@ class UsbAudioSink(
     }
 
     /** Source file bit depth (16, 24, 32). Auto-detected from NativeAudioEngine. */
+    @Volatile
     private var trackBitDepth: Int = 0
 
     /** True when the native engine is running. Read by [NativeEngineAwareLoadControl]
@@ -78,77 +79,100 @@ class UsbAudioSink(
     var isNativeEngineActive: Boolean = false
         private set
 
+    /** Monotonic counter incremented on track transitions to guard stale main-looper posts. */
+    @Volatile
+    private var currentTrackGeneration: Long = 0L
 
     /** File path of the current track. Set internally by [PlayerIntegrationListener]
      *  from the MediaItem URI. When non-null and pointing to a FLAC file, the native
      *  audio engine is used. For HTTP URIs, this is null (ExoPlayer pipeline fallback). */
+    @Volatile
     private var currentTrackPath: String? = null
 
     /** Clean up a finished native engine and apply deferred USB config.
      *  @return true if an engine was cleaned up (caller should restart playback). */
     private fun cleanupFinishedEngine(): Boolean {
-        val engine = nativeEngine
-        if (engine != null && !engine.isRunning) {
-            engine.destroy()
-            nativeEngine = null
-            isNativeEngineActive = false
-            activeEnginePath = null
-            windowOffsetUs = -1L
-            usbStartMediaTimeNeedsInit = true
-            Log.i(TAG, "cleanupFinishedEngine: old engine cleared")
-
-            // Apply deferred USB reconfiguration (cross-rate transition)
-            if (hasDeferredConfig) {
-                Log.i(TAG, "cleanupFinishedEngine: applying deferred config rate=$deferredRate")
-                configureUsbBitPerfect(deferredRate, deferredChannels, deferredEncoding)
-                hasDeferredConfig = false
+        var finishedEngine: NativeAudioEngine? = null
+        var applyDeferred = false
+        var dRate = 0
+        var dCh = 0
+        var dEnc = 0
+        synchronized(engineLock) {
+            val engine = nativeEngine
+            if (engine != null && !engine.isRunning) {
+                finishedEngine = engine
+                nativeEngine = null
+                isNativeEngineActive = false
+                activeEnginePath = null
+                windowOffsetUs = -1L
+                usbStartMediaTimeNeedsInit = true
+                if (hasDeferredConfig) {
+                    applyDeferred = true
+                    dRate = deferredRate
+                    dCh = deferredChannels
+                    dEnc = deferredEncoding
+                    hasDeferredConfig = false
+                }
             }
-            return true
         }
-        return false
+        val toDestroy = finishedEngine ?: return false
+        toDestroy.destroy()
+        Log.i(TAG, "cleanupFinishedEngine: old engine cleared")
+
+        // Apply deferred USB reconfiguration outside engineLock (blocking USB I/O)
+        if (applyDeferred) {
+            Log.i(TAG, "cleanupFinishedEngine: applying deferred config rate=$dRate")
+            configureUsbBitPerfect(dRate, dCh, dEnc)
+        }
+        return true
     }
 
     /** Creates a native engine if the USB stream is ready and no engine exists.
      *  Replaces the streaming thread fallback if one was set up due to rate mismatch. */
     private fun createEngineIfNeeded() {
-        if (nativeEngine?.isRunning == true) return  // already running
         val stream = usbAudioStream
-        if (stream != null && stream.isAlive) {
-            // Clean up dead engine if exists
-            val old = nativeEngine
-            if (old != null && !old.isRunning) {
-                old.destroy()
+        if (stream == null || !stream.isAlive) return
+
+        var deadEngine: NativeAudioEngine? = null
+        val shouldStart = synchronized(engineLock) {
+            val current = nativeEngine
+            if (current?.isRunning == true) return@synchronized false
+            if (current != null) {
+                deadEngine = current
                 nativeEngine = null
+                isNativeEngineActive = false
                 activeEnginePath = null
             }
-            if (nativeEngine == null) {
-                windowOffsetUs = -1L
-                usbStartMediaTimeNeedsInit = true
-                startNativeEngineIfFlac(stream)
-                // Engine starts paused with engineNeedsInitialSeek = true.
-                // Temporarily unblock LoadControl so ExoPlayer sends at least one
-                // handleBuffer — needed to capture presentationTimeUs and seek.
-                // Without this, the LoadControl blocks immediately and the engine
-                // stays paused forever (HTTP→local transition race).
-                if (nativeEngine != null) {
-                    isNativeEngineActive = false
-                }
-                Log.i(TAG, "createEngineIfNeeded: engine=${nativeEngine != null}")
-            }
+            windowOffsetUs = -1L
+            usbStartMediaTimeNeedsInit = true
+            true
         }
+        deadEngine?.destroy()
+        if (!shouldStart) return
+
+        startNativeEngineIfFlac(stream)
+        // Engine starts paused with engineNeedsInitialSeek = true.
+        // Temporarily unblock LoadControl so ExoPlayer sends at least one
+        // handleBuffer — needed to capture presentationTimeUs and seek.
+        // Without this, the LoadControl blocks immediately and the engine
+        // stays paused forever (HTTP→local transition race).
+        if (nativeEngine != null) {
+            isNativeEngineActive = false
+        }
+        Log.i(TAG, "createEngineIfNeeded: engine=${nativeEngine != null}")
     }
 
-    private var usbAudioStream: UsbAudioStream? = null
+    @Volatile private var usbAudioStream: UsbAudioStream? = null
     private val usbAudioDevice = UsbAudioDevice.getInstance(context)
-    private var usbStreamingThread: UsbStreamingThread? = null
-    private var nativeEngine: NativeAudioEngine? = null
+    @Volatile private var usbStreamingThread: UsbStreamingThread? = null
+    @Volatile private var nativeEngine: NativeAudioEngine? = null
     private val engineLock = Any()
 
-    private var currentEncoding: Int = C.ENCODING_PCM_16BIT
-    private var currentInputSampleRate: Int = 0
-    private var currentSampleRate: Int = 0
-    private var currentChannelCount: Int = 0
-    private var pcmResampler: SincPcmResampler? = null
+    @Volatile private var currentEncoding: Int = C.ENCODING_PCM_16BIT
+    @Volatile private var currentInputSampleRate: Int = 0
+    @Volatile private var currentSampleRate: Int = 0
+    @Volatile private var currentChannelCount: Int = 0
+    @Volatile private var pcmResampler: SincPcmResampler? = null
     private var pendingVolume: Float = 1f
     private var delegateMuted: Boolean = false
     private var handleBufferCallCount: Long = 0
@@ -158,21 +182,21 @@ class UsbAudioSink(
      * after each flush/init. Maps framesWritten=0 to the correct song position.
      * DefaultAudioSink calls this startMediaTimeUs internally.
      */
-    private var usbStartMediaTimeUs: Long = 0L
-    private var usbStartFramesBaseline: Long = 0L
-    private var usbStartMediaTimeNeedsInit: Boolean = true
-    private var handledEndOfStream: Boolean = false
+    @Volatile private var usbStartMediaTimeUs: Long = 0L
+    @Volatile private var usbStartFramesBaseline: Long = 0L
+    @Volatile private var usbStartMediaTimeNeedsInit: Boolean = true
+    @Volatile private var handledEndOfStream: Boolean = false
 
     /** ExoPlayer's window offset, captured once per track. Never reset by flush.
      *  Used to convert between ExoPlayer timeline and FLAC absolute position. */
-    private var windowOffsetUs: Long = -1L
+    @Volatile private var windowOffsetUs: Long = -1L
 
     /** True when the engine was just created and needs its first seek from handleBuffer.
      *  Prevents play() from resuming the engine before the correct position is known. */
-    private var engineNeedsInitialSeek: Boolean = false
+    @Volatile private var engineNeedsInitialSeek: Boolean = false
 
     /** Path of the file the current native engine is decoding. Used to detect track changes. */
-    private var activeEnginePath: String? = null
+    @Volatile private var activeEnginePath: String? = null
 
 
     /** Max queue entries before returning false for backpressure (paces ExoPlayer).
@@ -180,13 +204,13 @@ class UsbAudioSink(
     private val QUEUE_BACKPRESSURE_THRESHOLD = 192
 
     /** Tracks ExoPlayer's play/pause state so seek-while-paused doesn't auto-resume. */
-    private var isPlaying = false
+    @Volatile private var isPlaying = false
 
     /** Deferred USB reconfiguration — applied after engine finishes playing. */
-    private var deferredRate: Int = 0
-    private var deferredChannels: Int = 0
-    private var deferredEncoding: Int = 0
-    private var hasDeferredConfig: Boolean = false
+    @Volatile private var deferredRate: Int = 0
+    @Volatile private var deferredChannels: Int = 0
+    @Volatile private var deferredEncoding: Int = 0
+    @Volatile private var hasDeferredConfig: Boolean = false
 
 
     private fun currentBytesPerSecond(): Long {
@@ -208,34 +232,44 @@ class UsbAudioSink(
         // If native engine is still playing the SAME track AND the rate didn't change,
         // don't touch it. This happens when ExoPlayer pre-buffers the next track ~10s
         // before EOF. But if the track or rate changed, destroy and reconfigure.
-        if (nativeEngine?.isRunning == true) {
-            val trackChanged = currentTrackPath != activeEnginePath
-            if (!trackChanged) {
-                // Same track, ExoPlayer pre-buffering — defer reconfiguration
-                if (inputFormat.sampleRate != currentSampleRate || inputFormat.channelCount != currentChannelCount) {
-                    deferredRate = inputFormat.sampleRate
-                    deferredChannels = inputFormat.channelCount
-                    deferredEncoding = enc
-                    hasDeferredConfig = true
-                    Log.i(TAG, "configure: engine running, pre-buffer — deferred rate=${inputFormat.sampleRate}")
+        var oldEngine: NativeAudioEngine? = null
+        var keepRunningEngine = false
+        synchronized(engineLock) {
+            val runningEngine = nativeEngine
+            if (runningEngine?.isRunning == true) {
+                val trackChanged = currentTrackPath != activeEnginePath
+                if (!trackChanged) {
+                    if (inputFormat.sampleRate != currentSampleRate || inputFormat.channelCount != currentChannelCount) {
+                        deferredRate = inputFormat.sampleRate
+                        deferredChannels = inputFormat.channelCount
+                        deferredEncoding = enc
+                        hasDeferredConfig = true
+                        Log.i(TAG, "configure: engine running, pre-buffer — deferred rate=${inputFormat.sampleRate}")
+                    } else {
+                        Log.i(TAG, "configure: engine running, same rate — keeping alive")
+                    }
+                    keepRunningEngine = true
                 } else {
-                    Log.i(TAG, "configure: engine running, same rate — keeping alive")
+                    Log.i(TAG, "configure: track changed, destroying engine")
                 }
-                super.configure(inputFormat, specifiedBufferSize, outputChannels)
-                muteDelegateIfNeeded()
-                return
             }
-            // Track changed (manual skip) — destroy engine and proceed
-            Log.i(TAG, "configure: track changed, destroying engine")
+            if (!keepRunningEngine && runningEngine != null) {
+                oldEngine = runningEngine
+                nativeEngine = null
+                isNativeEngineActive = false
+                activeEnginePath = null
+                currentTrackGeneration++
+            }
         }
-        // Track changed or engine finished — destroy old engine
-        val oldEngine = nativeEngine
+        if (keepRunningEngine) {
+            super.configure(inputFormat, specifiedBufferSize, outputChannels)
+            muteDelegateIfNeeded()
+            return
+        }
+        // Track changed or engine finished — destroy old engine outside engineLock
         if (oldEngine != null) {
-            oldEngine.stop()
-            oldEngine.destroy()
-            nativeEngine = null
-            isNativeEngineActive = false
-            activeEnginePath = null
+            oldEngine!!.stop()
+            oldEngine!!.destroy()
             Log.i(TAG, "configure: destroyed old engine")
         }
 
@@ -252,16 +286,23 @@ class UsbAudioSink(
         if (isDirectUsbEnabled() && sr != null && ch != null) {
             val device = usbAudioDevice.findUsbAudioDevice()
             if (device != null && usbAudioDevice.hasPermission(device)) {
-                configureUsbBitPerfect(sr, ch, enc)
-                windowOffsetUs = -1L
-                usbStartMediaTimeNeedsInit = true
-                if (config.forceRouteToSpeaker) forceMediaToSpeaker()
-                super.configure(inputFormat, specifiedBufferSize, outputChannels)
-                muteDelegateIfNeeded()
-                Log.i(TAG, "Delegate configured (muted, routed to speaker)")
-                return
+                if (configureUsbBitPerfect(sr, ch, enc)) {
+                    windowOffsetUs = -1L
+                    usbStartMediaTimeNeedsInit = true
+                    if (config.forceRouteToSpeaker) forceMediaToSpeaker()
+                    super.configure(inputFormat, specifiedBufferSize, outputChannels)
+                    muteDelegateIfNeeded()
+                    Log.i(TAG, "Delegate configured (muted, routed to speaker)")
+                    return
+                } else {
+                    Log.w(TAG, "USB bit-perfect configuration failed — falling back to delegate")
+                    clearForcedRouting()
+                    unmuteDelegateIfNeeded()
+                }
             } else if (device != null) {
                 Log.w(TAG, "USB DAC found but no permission")
+                clearForcedRouting()
+                unmuteDelegateIfNeeded()
             }
         }
 
@@ -332,13 +373,22 @@ class UsbAudioSink(
                 // Engine finished playing — clean up for next track.
                 // Lazy creation at the top of handleBuffer will create a new engine
                 // with the correct currentTrackPath on the next call.
-                Log.i(TAG, "Native engine finished — cleaning up for next track")
-                engine.destroy()
-                nativeEngine = null
-                isNativeEngineActive = false
-                activeEnginePath = null
-                windowOffsetUs = -1L
-                usbStartMediaTimeNeedsInit = true
+                val claimed = synchronized(engineLock) {
+                    if (nativeEngine === engine) {
+                        nativeEngine = null
+                        isNativeEngineActive = false
+                        activeEnginePath = null
+                        windowOffsetUs = -1L
+                        usbStartMediaTimeNeedsInit = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (claimed) {
+                    Log.i(TAG, "Native engine finished — cleaning up for next track")
+                    engine.destroy()
+                }
                 // Return true for this buffer — next handleBuffer will create new engine
                 buffer.position(buffer.limit())
                 return true
@@ -397,11 +447,13 @@ class UsbAudioSink(
 
     private var posLogCount = 0L
 
+    @Volatile
     private var engineEndNotified = false
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         if (isDirectUsbEnabled()) {
-            val streamAlive = usbAudioStream?.isAlive == true
+            val stream = usbAudioStream
+            val streamAlive = stream?.isAlive == true
             val engine = nativeEngine
             val engineCreated = engine?.isCreated == true
 
@@ -415,14 +467,20 @@ class UsbAudioSink(
             // LoadControl blocked loading, so we skip externally via the Player ref.
             if (engine != null && !engine.isRunning && !engineEndNotified) {
                 engineEndNotified = true
-                Log.i(TAG, "Engine finished — advancing to next track")
+                val expectedGeneration = currentTrackGeneration
+                Log.i(TAG, "Engine finished — advancing to next track (gen=$expectedGeneration)")
                 val p = attachedPlayer
                 if (p != null) {
                     Handler(Looper.getMainLooper()).post {
-                        if (p.hasNextMediaItem()) {
-                            p.seekToNextMediaItem()
-                        } else {
-                            p.pause()
+                        if (attachedPlayer === p &&
+                            currentTrackGeneration == expectedGeneration &&
+                            nativeEngine === engine
+                        ) {
+                            if (p.hasNextMediaItem()) {
+                                p.seekToNextMediaItem()
+                            } else {
+                                p.pause()
+                            }
                         }
                     }
                 }
@@ -436,7 +494,7 @@ class UsbAudioSink(
             // ExoPlayer pipeline fallback: relative framesWritten (minus pre-roll/prior baseline) + startMediaTime
             if (streamAlive) {
                 if (usbStartMediaTimeNeedsInit) return AudioSink.CURRENT_POSITION_NOT_SET
-                val frames = ((usbAudioStream?.framesWritten ?: 0L) - usbStartFramesBaseline).coerceAtLeast(0L)
+                val frames = ((stream?.framesWritten ?: 0L) - usbStartFramesBaseline).coerceAtLeast(0L)
                 return if (currentSampleRate > 0) {
                     usbStartMediaTimeUs + frames * C.MICROS_PER_SECOND / currentSampleRate
                 } else AudioSink.CURRENT_POSITION_NOT_SET
@@ -530,15 +588,15 @@ class UsbAudioSink(
 
     // ── USB bit-perfect configuration ───────────────────────────────
 
-    private fun configureUsbBitPerfect(inputSampleRate: Int, channelCount: Int, encoding: Int) {
+    private fun configureUsbBitPerfect(inputSampleRate: Int, channelCount: Int, encoding: Int): Boolean {
         // NOTE: engine is NOT destroyed here. configure() returns early if engine
         // is still running. If we reach here, the engine is already dead or null.
 
-        val usbDevice = usbAudioDevice.findUsbAudioDevice() ?: return
+        val usbDevice = usbAudioDevice.findUsbAudioDevice() ?: return false
         var deviceInfo = usbAudioDevice.openDevice(usbDevice)
         if (deviceInfo == null) {
             Log.e(TAG, "Failed to open USB device")
-            return
+            return false
         }
 
         val targetRate = DirectUsbRateSelector.selectTargetRate(
@@ -567,7 +625,7 @@ class UsbAudioSink(
             && usbAudioStream?.isAlive == true) {
             Log.d(TAG, "USB stream cached for rate=$targetRate ch=$channelCount — reusing")
             // Engine will be created lazily in handleBuffer when currentTrackPath is set
-            return
+            return true
         }
 
         if (usbAudioStream != null) releaseUsbStream()
@@ -593,7 +651,7 @@ class UsbAudioSink(
         if (!stream.isReady) {
             Log.e(TAG, "USB stream creation failed")
             stream.release()
-            return
+            return false
         }
 
         // ─── xHCI-verified transition sequence (from USB protocol analysis) ───
@@ -614,7 +672,7 @@ class UsbAudioSink(
             deviceInfo = usbAudioDevice.openDevice(usbDevice)
             if (deviceInfo == null) {
                 Log.e(TAG, "Failed to reopen USB device")
-                return
+                return false
             }
             stream = UsbAudioStream(
                 fd = deviceInfo.fd,
@@ -629,7 +687,7 @@ class UsbAudioSink(
             if (!stream.isReady) {
                 Log.e(TAG, "USB stream recreation failed after reopen")
                 stream.release()
-                return
+                return false
             }
             Log.i(TAG, "Device reopened with fresh fd=${deviceInfo.fd}")
         }
@@ -656,7 +714,7 @@ class UsbAudioSink(
         if (!stream.start()) {
             Log.e(TAG, "USB stream start failed")
             stream.release()
-            return
+            return false
         }
 
         // Write ~240ms silent pre-roll on fresh stream/clock-switch only when actively playing,
@@ -671,9 +729,11 @@ class UsbAudioSink(
             }
         }
 
-        usbAudioStream = stream
-        currentSampleRate = targetRate
-        currentChannelCount = channelCount
+        synchronized(engineLock) {
+            usbAudioStream = stream
+            currentSampleRate = targetRate
+            currentChannelCount = channelCount
+        }
         muteDelegateIfNeeded()
         onDirectUsbStateChanged?.invoke(true, targetRate, channelCount, bitDepth)
 
@@ -684,26 +744,33 @@ class UsbAudioSink(
 
         Log.i(TAG, "USB bit-perfect stream ACTIVE: rate=$targetRate ch=$channelCount " +
                 "bits=$bitDepth device=${deviceInfo.deviceName}")
+        return true
     }
 
     /** Try to start a native FLAC engine. Falls back to ExoPlayer streaming thread. */
-    @Synchronized
     private fun startNativeEngineIfFlac(stream: UsbAudioStream) {
-        if (nativeEngine != null) return  // already created (synchronized method)
-
-        // Stop existing streaming thread (mutually exclusive with native engine)
-        usbStreamingThread?.stop()
-        usbStreamingThread = null
+        val oldThread = synchronized(engineLock) {
+            if (nativeEngine != null || usbAudioStream !== stream) return
+            val t = usbStreamingThread
+            usbStreamingThread = null
+            t
+        }
+        // Stop existing streaming thread outside engineLock (blocks on join)
+        oldThread?.stop()
 
         val path = currentTrackPath
         if (pcmResampler == null && allowNativeEngine() && path != null && path.lowercase().endsWith(".flac")) {
             val engine = NativeAudioEngine()
+            var started = false
             try {
                 val fd = android.os.ParcelFileDescriptor.open(
                     File(path), android.os.ParcelFileDescriptor.MODE_READ_ONLY
                 )
-                val created = engine.createFromFd(fd.fd, stream.nativeHandle)
-                fd.close()
+                val created = try {
+                    engine.createFromFd(fd.fd, stream.nativeHandle)
+                } finally {
+                    fd.close()
+                }
                 if (created && engine.start()) {
                     // Verify FLAC sample rate matches USB stream — prevents distortion
                     // when ExoPlayer's queue and onMediaItemTransition disagree about
@@ -712,66 +779,101 @@ class UsbAudioSink(
                         Log.w(TAG, "Rate mismatch: FLAC=${engine.getSampleRate()} USB=$currentSampleRate" +
                                 " — falling back to ExoPlayer pipeline")
                         engine.stop()
-                        engine.destroy()
                     } else {
                         // Start paused — will resume in handleBuffer after capturing
                         // the correct seek position from ExoPlayer's presentationTimeUs.
                         engine.pause()
-                        nativeEngine = engine
-                        isNativeEngineActive = true
-                        engineNeedsInitialSeek = true
-                        engineEndNotified = false
-                        activeEnginePath = path
-                        trackBitDepth = engine.getBitsPerSample()
-                        Log.i(TAG, "Native FLAC engine started (paused, awaiting seek) for: ${File(path).name} ${trackBitDepth}-bit")
-                        return
+                        val installed = synchronized(engineLock) {
+                            if (usbAudioStream === stream && nativeEngine == null) {
+                                nativeEngine = engine
+                                isNativeEngineActive = true
+                                engineNeedsInitialSeek = true
+                                engineEndNotified = false
+                                activeEnginePath = path
+                                trackBitDepth = engine.getBitsPerSample()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (installed) {
+                            started = true
+                            Log.i(TAG, "Native FLAC engine started (paused, awaiting seek) for: ${File(path).name} ${trackBitDepth}-bit")
+                            return
+                        } else {
+                            engine.stop()
+                        }
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Native engine failed: ${e.message}")
             }
-            engine.destroy()
+            if (!started) {
+                engine.destroy()
+            }
         }
 
         // Fallback: ExoPlayer pipeline via streaming thread
-        usbStreamingThread = UsbStreamingThread(
+        val newThread = UsbStreamingThread(
             usbStream = stream,
             sampleRateHz = currentSampleRate.coerceAtLeast(8000),
             channelCount = currentChannelCount.coerceAtLeast(1),
             startPaused = !isPlaying,
             digitalGainProvider = digitalGainProvider,
             isDopActiveProvider = isDopActiveProvider
-        ).also { it.start() }
-        Log.i(TAG, "Using ExoPlayer pipeline (non-FLAC or engine failed)")
+        )
+        val installed = synchronized(engineLock) {
+            if (usbAudioStream === stream && nativeEngine == null && usbStreamingThread == null) {
+                usbStreamingThread = newThread
+                true
+            } else {
+                false
+            }
+        }
+        if (installed) {
+            newThread.start()
+            Log.i(TAG, "Using ExoPlayer pipeline (non-FLAC or engine failed)")
+        }
     }
 
     // ── USB stream release ──────────────────────────────────────────
 
     private fun releaseUsbStream() {
-        val stream = usbAudioStream ?: return
-        usbAudioStream = null
+        var stream: UsbAudioStream? = null
+        var engine: NativeAudioEngine? = null
+        var thread: UsbStreamingThread? = null
+        synchronized(engineLock) {
+            stream = usbAudioStream
+            if (stream == null) return
+            usbAudioStream = null
+            engine = nativeEngine
+            nativeEngine = null
+            isNativeEngineActive = false
+            activeEnginePath = null
+            thread = usbStreamingThread
+            usbStreamingThread = null
+            hasDeferredConfig = false
+        }
+        val activeStream = stream ?: return
 
         // Stop USB stream FIRST — sets ctx->running=false, which unblocks
         // submitPcmToUrbs inside the native engine's decode thread.
         // Without this, nativeEngine.stop() deadlocks on pthread_join.
-        stream.stop()
+        activeStream.stop()
 
         // Now safe to stop native engine (decode thread can exit)
-        nativeEngine?.stop()
-        nativeEngine?.destroy()
-        nativeEngine = null
-        isNativeEngineActive = false
+        engine?.stop()
+        engine?.destroy()
 
         // Stop the streaming thread (drains queue, joins thread)
-        usbStreamingThread?.stop()
-        usbStreamingThread = null
+        thread?.stop()
 
         // Drain ALL in-flight URBs — MUST complete before setAlt(0)
-        val drained = stream.drainUrbs()
+        val drained = activeStream.drainUrbs()
         Log.i(TAG, "USB stream drained $drained URBs")
 
         // Release native context
-        stream.release()
+        activeStream.release()
 
         // Keep device connection open between tracks (standard practice)
         clearForcedRouting()
@@ -859,6 +961,8 @@ class UsbAudioSink(
     private inner class PlayerIntegrationListener : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (mediaItem == null) return
+
+            currentTrackGeneration++
 
             // Capture player position BEFORE engine creation. On restore this is
             // the saved position (e.g., 158s). On fresh start this is 0.

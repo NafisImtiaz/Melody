@@ -1621,6 +1621,7 @@ private fun EqResponseGraph(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+                if (w <= 0f || h <= 8f) return@Canvas
                 val midY = h / 2f
 
                 // Horizontal dB gridlines (+12, +6, 0, -6, -12)

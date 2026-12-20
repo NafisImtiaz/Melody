@@ -1248,7 +1248,7 @@ fun NowPlayingScreen(
                 ),
                 MetroAppBarAction(
                     icon = Icons.Default.Equalizer,
-                    label = "dsp & eq",
+                    label = "DSP + EQ",
                     onClick = onOpenEqualizer
                 )
             )
@@ -1373,80 +1373,77 @@ private fun Wp10NowPlayingSeekBar(
     val currentOnSeek by rememberUpdatedState(onSeek)
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 6.dp)
+                .height(28.dp)
+                .pointerInput(duration) {
+                    detectTapGestures { offset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val frac = (offset.x / w).coerceIn(0f, 1f)
+                        currentOnSeek((frac * duration).toLong())
+                    }
+                }
+                .pointerInput(duration) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val frac = (change.position.x / w).coerceIn(0f, 1f)
+                        currentOnSeek((frac * duration).toLong())
+                    }
+                }
+        ) {
+            val trackStroke = 2.dp.toPx()
+            val thumbRadius = 9.dp.toPx()
+            val thumbStroke = 2.dp.toPx()
+            val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+            val centerY = size.height / 2f
+            val thumbX = thumbRadius + usableWidth * fraction
+
+            drawLine(
+                color = colors.onBackground.copy(alpha = 0.22f),
+                start = Offset(thumbRadius, centerY),
+                end = Offset(size.width - thumbRadius, centerY),
+                strokeWidth = trackStroke
+            )
+            drawLine(
+                color = colors.onBackground,
+                start = Offset(thumbRadius, centerY),
+                end = Offset(thumbX, centerY),
+                strokeWidth = trackStroke
+            )
+            drawCircle(
+                color = colors.background,
+                radius = thumbRadius,
+                center = Offset(thumbX, centerY)
+            )
+            drawCircle(
+                color = colors.onBackground,
+                radius = thumbRadius,
+                center = Offset(thumbX, centerY),
+                style = Stroke(width = thumbStroke)
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = formatTime(positionMs),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = colors.onBackgroundMuted
             )
-            Canvas(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp)
-                    .pointerInput(duration) {
-                        detectTapGestures { offset ->
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val frac = (offset.x / w).coerceIn(0f, 1f)
-                            currentOnSeek((frac * duration).toLong())
-                        }
-                    }
-                    .pointerInput(duration) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val frac = (change.position.x / w).coerceIn(0f, 1f)
-                            currentOnSeek((frac * duration).toLong())
-                        }
-                    }
-            ) {
-                val trackStroke = 2.dp.toPx()
-                val thumbRadius = 9.dp.toPx()
-                val thumbStroke = 2.dp.toPx()
-                val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
-                val centerY = size.height / 2f
-                val thumbX = thumbRadius + usableWidth * fraction
-
-                drawLine(
-                    color = colors.onBackground.copy(alpha = 0.22f),
-                    start = Offset(thumbRadius, centerY),
-                    end = Offset(size.width - thumbRadius, centerY),
-                    strokeWidth = trackStroke
-                )
-                drawLine(
-                    color = colors.onBackground,
-                    start = Offset(thumbRadius, centerY),
-                    end = Offset(thumbX, centerY),
-                    strokeWidth = trackStroke
-                )
-                drawCircle(
-                    color = colors.background,
-                    radius = thumbRadius,
-                    center = Offset(thumbX, centerY)
-                )
-                drawCircle(
-                    color = colors.onBackground,
-                    radius = thumbRadius,
-                    center = Offset(thumbX, centerY),
-                    style = Stroke(width = thumbStroke)
+            if (sleepSec > 0) {
+                Text(
+                    text = "sleep ${sleepSec / 60}m",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accent
                 )
             }
             Text(
                 text = rightTimeText,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = colors.onBackgroundMuted
-            )
-        }
-        if (sleepSec > 0) {
-            Text(
-                text = "sleep ${sleepSec / 60}m",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.accent
             )
         }
     }

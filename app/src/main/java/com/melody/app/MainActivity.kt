@@ -95,6 +95,7 @@ import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroCollectionListSheet
 import com.melody.app.ui.metro.MetroSleepTimerSheet
 import com.melody.app.ui.metro.MetroSortSheet
 import com.melody.app.ui.metro.MetroMiniPlayer
@@ -543,6 +544,8 @@ class MainActivity : ComponentActivity() {
                 val onOpenQueue = remember { { showQueueSheet = true } }
                 var showSleepTimerSheet by remember { mutableStateOf(false) }
                 val onOpenSleepTimer = remember { { showSleepTimerSheet = true } }
+                var showCollectionListSheet by remember { mutableStateOf(false) }
+                val onOpenCollectionListSheet = remember { { showCollectionListSheet = true } }
                 var sortSheetTab by remember { mutableStateOf<Int?>(null) }
                 val onOpenSettings = remember { { navigateTo(MelodyRoute.Settings) } }
                 val onExitApp = remember(vm) {
@@ -730,6 +733,7 @@ class MainActivity : ComponentActivity() {
                                         val defaultSleepTimer by vm.defaultSleepTimer.collectAsState()
                                         val fadeOutOnSleepTimer by vm.fadeOutOnSleepTimer.collectAsState()
                                         val sleepTimerFinishCurrentSong by vm.sleepTimerFinishCurrentSong.collectAsState()
+                                        val hiddenCollectionItems by vm.hiddenCollectionItems.collectAsState()
                                         HomePanoramaScreen(
                                             playback = playback,
                                             positionMsFlow = vm.positionMs,
@@ -764,6 +768,7 @@ class MainActivity : ComponentActivity() {
                                             showUpdateIcon = updateState.showHeaderUpdateIcon,
                                             onOpenUpdateWindow = vm::openUpdateOverlay,
                                             scanProgress = scanProgress,
+                                            hiddenCollectionItems = hiddenCollectionItems,
                                             onPlayTracks = onPlayAndOpen,
                                             onTogglePlayPause = vm::togglePlayPause,
                                             onPrevious = vm::skipPrevious,
@@ -1139,12 +1144,34 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.MostPlayed -> {
                                         val mostPlayed by vm.mostPlayed.collectAsState()
+                                        val clearMostPlayedAction = remember(mostPlayed.isNotEmpty()) {
+                                            listOf(
+                                                MetroAppBarAction(
+                                                    icon = Icons.Default.DeleteSweep,
+                                                    label = "clear history",
+                                                    onClick = {
+                                                        if (mostPlayed.isNotEmpty()) {
+                                                            vm.resetPlayCounts {}
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        val mostPlayedSecondaryActions = remember(onOpenQueue, onOpenSleepTimer, onOpenSettings) {
+                                            listOf(
+                                                MetroAppBarAction(Icons.AutoMirrored.Filled.QueueMusic, "queue", onOpenQueue),
+                                                MetroAppBarAction(Icons.Default.Timer, "sleep timer", onOpenSleepTimer),
+                                                MetroAppBarAction(Icons.Default.Settings, "settings", onOpenSettings)
+                                            )
+                                        }
                                         TrackCollectionScreen(
                                             title = "most played",
                                             emptyMessage = "no played tracks yet\nstart listening to build your rotation",
                                             tracks = mostPlayed,
                                             animationsEnabled = animationsEnabled,
                                             showPlayCount = true,
+                                            extraPrimaryActions = clearMostPlayedAction,
+                                            secondaryActions = mostPlayedSecondaryActions,
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onPlayAndOpen(mostPlayed, idx) },
@@ -1386,7 +1413,8 @@ class MainActivity : ComponentActivity() {
                                             artworkCacheSizeBytes = artworkCacheSizeBytes,
                                             onOpenCategory = { category ->
                                                 navigateTo(MelodyRoute.SettingsDetail(category))
-                                            }
+                                            },
+                                            onOpenEqualizer = onOpenEqualizer
                                         )
                                     }
 
@@ -1434,6 +1462,7 @@ class MainActivity : ComponentActivity() {
                                         val hideCueBackingFiles by vm.hideCueBackingFiles.collectAsState()
                                         val includeSettingsInBackup by vm.includeSettingsInBackup.collectAsState()
                                         val artworkCacheSizeBytes by vm.artworkCacheSizeBytes.collectAsState()
+                                        val hiddenCollectionItems by vm.hiddenCollectionItems.collectAsState()
                                         SettingsCategoryScreen(
                                             category = screen.category,
                                             state = SettingsCategoryState(
@@ -1455,6 +1484,7 @@ class MainActivity : ComponentActivity() {
                                                 albumGridColumns = albumGridColumns,
                                                 showRemainingTime = showRemainingTime,
                                                 showUpNextPreview = showUpNextPreview,
+                                                hiddenCollectionItems = hiddenCollectionItems,
                                                 outputDevice = outputDevice,
                                                 isBitExact = audioInspectionState.isBitExact,
                                                 isDirectUsbActive = audioInspectionState.directUsbActive,
@@ -1518,6 +1548,7 @@ class MainActivity : ComponentActivity() {
                                                 onSetAlbumGridColumns = vm::setAlbumGridColumns,
                                                 onSetShowRemainingTime = vm::setShowRemainingTime,
                                                 onSetShowUpNextPreview = vm::setShowUpNextPreview,
+                                                onOpenCollectionListSheet = onOpenCollectionListSheet,
                                                 onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                                 onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                                 onUpdateDspConfig = vm::updateDspConfig,
@@ -1806,6 +1837,15 @@ class MainActivity : ComponentActivity() {
                                 onStartSleepTimer = { mins, finish -> vm.setSleepTimer(mins, finish) },
                                 onCancelSleepTimer = { vm.setSleepTimer(0, finishCurrentSong = false) },
                                 onDismissRequest = { showSleepTimerSheet = false }
+                            )
+                        }
+
+                        if (showCollectionListSheet) {
+                            val hiddenCollectionItems by vm.hiddenCollectionItems.collectAsState()
+                            MetroCollectionListSheet(
+                                hiddenItems = hiddenCollectionItems,
+                                onSetItemVisible = vm::setCollectionItemVisible,
+                                onDismissRequest = { showCollectionListSheet = false }
                             )
                         }
 

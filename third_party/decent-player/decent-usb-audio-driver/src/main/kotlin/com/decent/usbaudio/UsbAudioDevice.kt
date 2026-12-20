@@ -151,13 +151,18 @@ class UsbAudioDevice private constructor(private val context: Context) {
     fun openDevice(device: UsbDevice): UsbAudioDeviceInfo? {
         // Return cached info if already open with valid connection
         val cached = cachedDeviceInfo
-        if (cached != null && connection != null) {
+        if (cached != null && connection != null && currentDevice?.deviceId == device.deviceId) {
             Log.i(TAG, "Device already open, reusing fd=${cached.fd}")
             return cached
         }
-        // Close any stale connection before opening new
-        closeDevice()
-        val conn = usbManager.openDevice(device)
+        // Reuse existing connection after resetAndReopen() on the same device; otherwise close stale connection
+        val conn = if (connection != null && currentDevice?.deviceId == device.deviceId) {
+            Log.i(TAG, "Reusing existing connection fd=${connection?.fileDescriptor} after reset")
+            connection!!
+        } else {
+            closeDevice()
+            usbManager.openDevice(device)
+        }
         if (conn == null) {
             Log.e(TAG, "Failed to open device ${device.productName}")
             return null
@@ -207,7 +212,11 @@ class UsbAudioDevice private constructor(private val context: Context) {
 
         if (streamingInterface == null || endpointOut < 0) {
             Log.e(TAG, "No suitable AudioStreaming interface/endpoint found")
-            conn.close()
+            runCatching { conn.close() }
+            if (connection === conn) {
+                connection = null
+                currentDevice = null
+            }
             return null
         }
 
@@ -230,7 +239,15 @@ class UsbAudioDevice private constructor(private val context: Context) {
                 "(alt=${streamingInterface.alternateSetting}, endpoints=${streamingInterface.endpointCount})")
         if (!claimed) {
             Log.e(TAG, "Failed to claim streaming interface — kernel driver may still be active")
-            conn.close()
+            claimedControlInterface?.let { ctrl ->
+                runCatching { conn.releaseInterface(ctrl) }
+                claimedControlInterface = null
+            }
+            runCatching { conn.close() }
+            if (connection === conn) {
+                connection = null
+                currentDevice = null
+            }
             return null
         }
         claimedInterface = streamingInterface
@@ -546,10 +563,14 @@ class UsbAudioDevice private constructor(private val context: Context) {
     fun closeDevice() {
         cachedDeviceInfo = null
         claimedInterface?.let { iface ->
-            connection?.releaseInterface(iface)
+            runCatching { connection?.releaseInterface(iface) }
             claimedInterface = null
         }
-        connection?.close()
+        claimedControlInterface?.let { iface ->
+            runCatching { connection?.releaseInterface(iface) }
+            claimedControlInterface = null
+        }
+        runCatching { connection?.close() }
         connection = null
         currentDevice = null
         Log.i(TAG, "USB device closed")

@@ -1,6 +1,9 @@
 package com.decent.usbaudio
 
 import android.util.Log
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
 
 /**
  * JNI handle for a direct USB audio output stream.
@@ -46,8 +49,14 @@ class UsbAudioStream(
 
     /** Native UsbAudioContext pointer. Exposed for NativeAudioEngine which
      *  shares the same USB context for direct submitPcmToUrbs calls. */
+    @Volatile
     var nativeHandle: Long = 0L
         private set
+
+    @Volatile
+    private var stopped: Boolean = false
+
+    private val handleLock = ReentrantReadWriteLock()
 
     init {
         nativeHandle = nativeUsbAudioCreate(
@@ -65,11 +74,17 @@ class UsbAudioStream(
 
     /** True when the stream is actively running (after start, before stop/error). */
     val isAlive: Boolean
-        get() = nativeHandle != 0L && nativeIsRunning(nativeHandle)
+        get() = handleLock.read {
+            val h = nativeHandle
+            !stopped && h != 0L && nativeIsRunning(h)
+        }
 
     /** Total frames written to USB since last start(). Used for position tracking. */
     val framesWritten: Long
-        get() = if (nativeHandle != 0L) nativeGetFramesWritten(nativeHandle) else 0L
+        get() = handleLock.read {
+            val h = nativeHandle
+            if (h != 0L) nativeGetFramesWritten(h) else 0L
+        }
 
     /**
      * Select alternate setting on the USB streaming interface.
@@ -78,9 +93,9 @@ class UsbAudioStream(
      * @param altSetting Alternate setting number (1-4 typically)
      * @return True on success
      */
-    fun setAltSetting(altSetting: Int): Boolean {
-        if (nativeHandle == 0L) return false
-        return nativeUsbAudioSetAltSetting(nativeHandle, altSetting)
+    fun setAltSetting(altSetting: Int): Boolean = handleLock.read {
+        val h = nativeHandle
+        if (h == 0L) false else nativeUsbAudioSetAltSetting(h, altSetting)
     }
 
     /**
@@ -91,18 +106,23 @@ class UsbAudioStream(
      *                      (some DACs auto-detect from the data stream).
      * @return True on success
      */
-    fun setSampleRate(sampleRateHz: Int, clockSourceId: Int = 0): Boolean {
-        if (nativeHandle == 0L) return false
-        return nativeUsbAudioSetSampleRate(nativeHandle, sampleRateHz, clockSourceId)
+    fun setSampleRate(sampleRateHz: Int, clockSourceId: Int = 0): Boolean = handleLock.read {
+        val h = nativeHandle
+        if (h == 0L) false else nativeUsbAudioSetSampleRate(h, sampleRateHz, clockSourceId)
     }
 
     /**
      * Start the USB audio stream. The pipeline fills naturally with
      * data from subsequent [write] calls.
      */
-    fun start(): Boolean {
-        if (nativeHandle == 0L) return false
-        return nativeUsbAudioStart(nativeHandle)
+    fun start(): Boolean = handleLock.read {
+        val h = nativeHandle
+        if (h == 0L) {
+            false
+        } else {
+            stopped = false
+            nativeUsbAudioStart(h)
+        }
     }
 
     /**
@@ -116,8 +136,12 @@ class UsbAudioStream(
      * @param pcmBuffer Interleaved float PCM; length = frameCount * channelCount
      */
     fun write(pcmBuffer: FloatArray) {
-        if (nativeHandle == 0L) return
-        nativeUsbAudioWrite(nativeHandle, pcmBuffer)
+        if (stopped) return
+        handleLock.read {
+            val h = nativeHandle
+            if (stopped || h == 0L) return
+            nativeUsbAudioWrite(h, pcmBuffer)
+        }
     }
 
     /**
@@ -131,23 +155,30 @@ class UsbAudioStream(
      * @param encoding  Media3 PCM encoding constant (C.ENCODING_PCM_16BIT, etc.)
      */
     fun writeRaw(pcmBuffer: ByteArray, encoding: Int) {
-        if (nativeHandle == 0L) return
+        if (stopped) return
         val inputBitDepth = when (encoding) {
             2 -> 16   // C.ENCODING_PCM_16BIT
             0x15 -> 24 // C.ENCODING_PCM_24BIT
             0x16 -> 32 // C.ENCODING_PCM_32BIT
             else -> return
         }
-        nativeUsbAudioWriteRaw(nativeHandle, pcmBuffer, inputBitDepth)
+        handleLock.read {
+            val h = nativeHandle
+            if (stopped || h == 0L) return
+            nativeUsbAudioWriteRaw(h, pcmBuffer, inputBitDepth)
+        }
     }
 
     /**
      * Stop accepting new writes. Does NOT drain the pipeline.
      * Call [drainUrbs] after this to wait for all in-flight URBs to complete.
+     * Deliberately lock-free against blocked [write]/[writeRaw] calls so it unblocks them immediately.
      */
     fun stop() {
-        if (nativeHandle == 0L) return
-        nativeUsbAudioStop(nativeHandle)
+        stopped = true
+        val h = nativeHandle
+        if (h == 0L) return
+        nativeUsbAudioStop(h)
     }
 
     /**
@@ -155,8 +186,10 @@ class UsbAudioStream(
      * to prevent packet size jitter and boundary pops after a discontinuity.
      */
     fun flush() {
-        if (nativeHandle == 0L) return
-        nativeFlush(nativeHandle)
+        handleLock.read {
+            val h = nativeHandle
+            if (h != 0L) nativeFlush(h)
+        }
     }
 
     /**
@@ -169,19 +202,41 @@ class UsbAudioStream(
      *
      * @return Number of URBs successfully drained
      */
-    fun drainUrbs(): Int {
-        if (nativeHandle == 0L) return 0
-        return nativeDrainUrbs(nativeHandle)
+    fun drainUrbs(): Int = handleLock.read {
+        val h = nativeHandle
+        if (h == 0L) 0 else nativeDrainUrbs(h)
     }
 
     /**
      * Release all native resources. The instance must not be used after this.
+     * Signals [stop] first and uses a bounded write-lock wait so a wedged USB ioctl
+     * cannot deadlock or ANR the caller while still preventing native Use-After-Free.
      */
     fun release() {
-        if (nativeHandle == 0L) return
-        nativeUsbAudioDestroy(nativeHandle)
-        nativeHandle = 0L
-        Log.i(TAG, "UsbAudioStream released")
+        stop()
+        val writeLock = handleLock.writeLock()
+        val acquired = try {
+            writeLock.tryLock(RELEASE_LOCK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (acquired) {
+            try {
+                val h = nativeHandle
+                if (h == 0L) return
+                nativeHandle = 0L
+                nativeUsbAudioDestroy(h)
+                Log.i(TAG, "UsbAudioStream released")
+            } finally {
+                writeLock.unlock()
+            }
+        } else {
+            // A native write is still wedged inside USB ioctl; zero handle so no new calls enter,
+            // and skip nativeUsbAudioDestroy to avoid both a deadlock and a Use-After-Free crash.
+            nativeHandle = 0L
+            Log.w(TAG, "UsbAudioStream release timed out waiting for active JNI call; skipping native destroy")
+        }
     }
 
     // JNI declarations
@@ -205,6 +260,7 @@ class UsbAudioStream(
 
     companion object {
         private const val TAG = "UsbAudioStream"
+        private const val RELEASE_LOCK_TIMEOUT_MS = 500L
 
         init {
             System.loadLibrary("decent_usb_audio")
