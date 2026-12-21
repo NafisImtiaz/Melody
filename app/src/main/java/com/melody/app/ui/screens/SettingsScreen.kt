@@ -90,7 +90,6 @@ import com.melody.app.ui.metro.MetroAccentsPickerOverlay
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroEyebrowStyle
-import com.melody.app.ui.metro.MetroParallaxStrength
 import com.melody.app.ui.metro.MetroSettingTitleStyle
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroStartupTab
@@ -124,7 +123,7 @@ fun SettingsHubScreen(
     accent: MetroAccent,
     customAccentHex: String? = null,
     savedCustomAccents: List<String> = emptyList(),
-    animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
+    animationType: MetroAnimationType = MetroAnimationType.TURNSTILE,
     outputDevice: ActiveOutputDevice,
     dspConfig: DspConfig,
     bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
@@ -288,8 +287,7 @@ data class SettingsCategoryState(
     val albumGradientEnabled: Boolean = true,
     val artistWatermarkEnabled: Boolean = true,
     val animationsEnabled: Boolean = true,
-    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE_WHOLE_PAGE,
-    val parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.STRONGER,
+    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE,
     val startupTab: MetroStartupTab = MetroStartupTab.NOW_PLAYING,
     val nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     val wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
@@ -354,7 +352,6 @@ class SettingsCategoryCallbacks(
     val onSetAlbumGradientEnabled: (Boolean) -> Unit = {},
     val onSetArtistWatermarkEnabled: (Boolean) -> Unit = {},
     val onSetAnimationType: (MetroAnimationType) -> Unit = {},
-    val onSetParallaxStrength: (MetroParallaxStrength) -> Unit = {},
     val onSetStartupTab: (MetroStartupTab) -> Unit = {},
     val onSetNowPlayingControlStyle: (NowPlayingControlStyle) -> Unit = {},
     val onSetWp10ButtonPlacement: (Wp10ButtonPlacement) -> Unit = {},
@@ -367,6 +364,9 @@ class SettingsCategoryCallbacks(
     val onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     val onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
     val onUpdateDspConfig: (DspConfig) -> Unit = {},
+    val onSetCrossfeedEnabled: (Boolean) -> Unit = {},
+    val onSetCrossfeedLevel: (Float) -> Unit = {},
+    val onSetBalance: (Float) -> Unit = {},
     val onSetAutoSwitchDsp: (Boolean) -> Unit = {},
     val onToggleLinkCurrentDevice: (Boolean) -> Unit = {},
     val onSetGaplessPlayback: (Boolean) -> Unit = {},
@@ -430,7 +430,6 @@ fun SettingsCategoryScreen(
     val artistWatermarkEnabled = state.artistWatermarkEnabled
     val animationsEnabled = state.animationsEnabled
     val animationType = state.animationType
-    val parallaxStrength = state.parallaxStrength
     val startupTab = state.startupTab
     val nowPlayingControlStyle = state.nowPlayingControlStyle
     val wp10ButtonPlacement = state.wp10ButtonPlacement
@@ -493,7 +492,6 @@ fun SettingsCategoryScreen(
     val onSetAlbumGradientEnabled = callbacks.onSetAlbumGradientEnabled
     val onSetArtistWatermarkEnabled = callbacks.onSetArtistWatermarkEnabled
     val onSetAnimationType = callbacks.onSetAnimationType
-    val onSetParallaxStrength = callbacks.onSetParallaxStrength
     val onSetStartupTab = callbacks.onSetStartupTab
     val onSetNowPlayingControlStyle = callbacks.onSetNowPlayingControlStyle
     val onSetWp10ButtonPlacement = callbacks.onSetWp10ButtonPlacement
@@ -505,6 +503,9 @@ fun SettingsCategoryScreen(
     val onSelectBitPerfectOutputMode = callbacks.onSelectBitPerfectOutputMode
     val onSetRenegotiateOnDacConnect = callbacks.onSetRenegotiateOnDacConnect
     val onUpdateDspConfig = callbacks.onUpdateDspConfig
+    val onSetCrossfeedEnabled = callbacks.onSetCrossfeedEnabled
+    val onSetCrossfeedLevel = callbacks.onSetCrossfeedLevel
+    val onSetBalance = callbacks.onSetBalance
     val onSetAutoSwitchDsp = callbacks.onSetAutoSwitchDsp
     val onToggleLinkCurrentDevice = callbacks.onToggleLinkCurrentDevice
     val onSetGaplessPlayback = callbacks.onSetGaplessPlayback
@@ -674,59 +675,60 @@ fun SettingsCategoryScreen(
 
                         // Group 2 (MOTION)
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier.metroListEntrance(index = 6)
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            MetroSectionHeader("MOTION")
+                            Box(modifier = Modifier.metroListEntrance(index = 6)) {
+                                MetroSectionHeader("MOTION")
+                            }
 
-                            MetroDropdownSelector(
-                                label = "animation type",
-                                selectedLabel = animationType.label,
-                                options = MetroAnimationType.entries,
-                                optionLabel = { it.label },
-                                selectedOption = animationType,
-                                onSelect = onSetAnimationType
-                            )
-
-                            MetroDropdownSelector(
-                                label = "parallax strength",
-                                selectedLabel = parallaxStrength.label,
-                                options = MetroParallaxStrength.entries,
-                                optionLabel = { it.label },
-                                selectedOption = parallaxStrength,
-                                onSelect = onSetParallaxStrength
-                            )
+                            Box(modifier = Modifier.metroListEntrance(index = 7)) {
+                                MetroDropdownSelector(
+                                    label = "animation type",
+                                    selectedLabel = animationType.label,
+                                    options = MetroAnimationType.entries,
+                                    optionLabel = { it.label },
+                                    selectedOption = animationType,
+                                    onSelect = onSetAnimationType
+                                )
+                            }
                         }
 
                         // Group 3 (NOW PLAYING & LAYOUT)
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier.metroListEntrance(index = 7)
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            MetroSectionHeader("NOW PLAYING & LAYOUT")
+                            Box(modifier = Modifier.metroListEntrance(index = 8)) {
+                                MetroSectionHeader("NOW PLAYING & LAYOUT")
+                            }
 
-                            MetroDropdownSelector(
-                                label = "startup tab",
-                                selectedLabel = startupTab.label.lowercase(),
-                                options = MetroStartupTab.entries,
-                                optionLabel = { it.label.lowercase() },
-                                selectedOption = startupTab,
-                                onSelect = onSetStartupTab
-                            )
+                            Box(modifier = Modifier.metroListEntrance(index = 9)) {
+                                MetroDropdownSelector(
+                                    label = "startup tab",
+                                    selectedLabel = startupTab.label.lowercase(),
+                                    options = MetroStartupTab.entries,
+                                    optionLabel = { it.label.lowercase() },
+                                    selectedOption = startupTab,
+                                    onSelect = onSetStartupTab
+                                )
+                            }
 
-                            MetroDropdownSelector(
-                                label = "now playing controls",
-                                selectedLabel = nowPlayingControlStyle.label,
-                                options = NowPlayingControlStyle.entries,
-                                optionLabel = { it.label },
-                                selectedOption = nowPlayingControlStyle,
-                                onSelect = onSetNowPlayingControlStyle
-                            )
+                            Box(modifier = Modifier.metroListEntrance(index = 10)) {
+                                MetroDropdownSelector(
+                                    label = "now playing controls",
+                                    selectedLabel = nowPlayingControlStyle.label,
+                                    options = NowPlayingControlStyle.entries,
+                                    optionLabel = { it.label },
+                                    selectedOption = nowPlayingControlStyle,
+                                    onSelect = onSetNowPlayingControlStyle
+                                )
+                            }
 
                             if (nowPlayingControlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .metroListEntrance(index = 11)
                                 ) {
                                     Text(
                                         text = "button placement",
@@ -781,23 +783,29 @@ fun SettingsCategoryScreen(
                                 }
                             }
 
-                            MetroToggleSettingRow(
-                                title = "show audio quality badge",
-                                subtitle = "Show codec and sample rate on Now Playing and mini-player",
-                                checked = showAudioQualityBadge,
-                                onCheckedChange = onSetShowAudioQualityBadge
-                            )
+                            Box(modifier = Modifier.metroListEntrance(index = 11)) {
+                                MetroToggleSettingRow(
+                                    title = "show audio quality badge",
+                                    subtitle = "Show codec and sample rate on Now Playing and mini-player",
+                                    checked = showAudioQualityBadge,
+                                    onCheckedChange = onSetShowAudioQualityBadge
+                                )
+                            }
 
-                            MetroToggleSettingRow(
-                                title = "keep screen on",
-                                subtitle = "Prevent display sleep while viewing Now Playing",
-                                checked = keepScreenOn,
-                                onCheckedChange = onSetKeepScreenOn
-                            )
+                            Box(modifier = Modifier.metroListEntrance(index = 12)) {
+                                MetroToggleSettingRow(
+                                    title = "keep screen on",
+                                    subtitle = "Prevent display sleep while viewing Now Playing",
+                                    checked = keepScreenOn,
+                                    onCheckedChange = onSetKeepScreenOn
+                                )
+                            }
 
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .metroListEntrance(index = 13)
                             ) {
                                 Text(
                                     text = "album grid columns",
@@ -851,12 +859,14 @@ fun SettingsCategoryScreen(
                                 }
                             }
 
-                            MetroToggleSettingRow(
-                                title = "show remaining time",
-                                subtitle = "Display -remaining time instead of total duration on Now Playing",
-                                checked = showRemainingTime,
-                                onCheckedChange = onSetShowRemainingTime
-                            )
+                            Box(modifier = Modifier.metroListEntrance(index = 14)) {
+                                MetroToggleSettingRow(
+                                    title = "show remaining time",
+                                    subtitle = "Display -remaining time instead of total duration on Now Playing",
+                                    checked = showRemainingTime,
+                                    onCheckedChange = onSetShowRemainingTime
+                                )
+                            }
 
                             MetroToggleSettingRow(
                                 title = "show up next preview",
@@ -1225,7 +1235,7 @@ fun SettingsCategoryScreen(
                         subtitle = "Natural speaker-like headphone staging",
                         checked = dspConfig.crossfeedEnabled,
                         enabled = !bitPerfect,
-                        onCheckedChange = { onUpdateDspConfig(dspConfig.copy(crossfeedEnabled = it)) }
+                        onCheckedChange = onSetCrossfeedEnabled
                     )
 
                     if (dspConfig.crossfeedEnabled) {
@@ -1234,7 +1244,7 @@ fun SettingsCategoryScreen(
                             valueLabel = "${(dspConfig.crossfeedLevel * 100f).roundToInt()}%",
                             subtitle = "Amount of cross-channel blending",
                             value = dspConfig.crossfeedLevel.coerceIn(0f, 0.75f),
-                            onValueChange = { onUpdateDspConfig(dspConfig.copy(crossfeedLevel = it.coerceIn(0f, 0.75f))) },
+                            onValueChange = { onSetCrossfeedLevel(it.coerceIn(0f, 0.75f)) },
                             valueRange = 0f..0.75f,
                             minLabel = "0%",
                             maxLabel = "75%",
@@ -1251,7 +1261,7 @@ fun SettingsCategoryScreen(
                         },
                         subtitle = "Shift left/right output balance",
                         value = dspConfig.balance.coerceIn(-1f, 1f),
-                        onValueChange = { onUpdateDspConfig(dspConfig.copy(balance = it.coerceIn(-1f, 1f))) },
+                        onValueChange = { onSetBalance(it.coerceIn(-1f, 1f)) },
                         valueRange = -1f..1f,
                         minLabel = "L 100%",
                         maxLabel = "R 100%",

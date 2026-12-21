@@ -103,7 +103,6 @@ import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAddToPlaylistDialog
 import com.melody.app.ui.metro.MetroAlbumLiveTile
 import com.melody.app.ui.metro.MetroAlphabetJumpList
-import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
@@ -198,8 +197,7 @@ fun LibraryPivotScreen(
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
-    val featherEnabled = effectiveAnimationsEnabled &&
-        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+    val featherEnabled = effectiveAnimationsEnabled
     val tabs = remember { listOf("favorites", "albums", "artists", "tracks", "genres", "playlists", "folders") }
     val virtualCycles = 2000
     val startCycle = virtualCycles / 2

@@ -25,17 +25,21 @@ object EmbeddedLyricsExtractor {
         }.getOrNull()
     }
 
+    private const val MAX_LYRICS_FRAME_BYTES = 2 * 1024 * 1024
+    private const val MAX_VORBIS_COMMENT_BYTES = 2 * 1024 * 1024
+
     private fun extractFromStream(stream: InputStream): ExtractedLyrics? {
         val header = ByteArray(10)
-        if (stream.read(header) < 10) return null
+        if (!readFullyInto(stream, header, 0, 10)) return null
 
         // Check ID3v2 header
         if (header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()) {
             val versionMajor = header[3].toInt() and 0xFF
-            val tagSize = syncSafeInt(header[6], header[7], header[8], header[9]).coerceAtMost(4 * 1024 * 1024)
+            if (versionMajor !in 3..4) return null
+            val flags = header[5].toInt() and 0xFF
+            val tagSize = syncSafeInt(header[6], header[7], header[8], header[9])
             if (tagSize <= 0) return null
-            val body = readExact(stream, tagSize) ?: return null
-            return parseId3v2Frames(body, versionMajor)
+            return parseId3v2Stream(stream, versionMajor, flags, tagSize.toLong())
         }
 
         // Check FLAC "fLaC" header
@@ -48,33 +52,66 @@ object EmbeddedLyricsExtractor {
         return null
     }
 
-    private fun parseId3v2Frames(body: ByteArray, versionMajor: Int): ExtractedLyrics? {
-        var pos = 0
+    private fun parseId3v2Stream(
+        stream: InputStream,
+        versionMajor: Int,
+        flags: Int,
+        totalTagBytes: Long
+    ): ExtractedLyrics? {
+        var remaining = totalTagBytes
+
+        // Skip ID3v2 extended header when flag bit 6 (0x40) is set
+        if ((flags and 0x40) != 0) {
+            if (remaining < 4L) return null
+            val extLenBuf = ByteArray(4)
+            if (!readFullyInto(stream, extLenBuf, 0, 4)) return null
+            remaining -= 4L
+            val skipExtra = if (versionMajor >= 4) {
+                val extSize = syncSafeInt(extLenBuf[0], extLenBuf[1], extLenBuf[2], extLenBuf[3])
+                if (extSize < 6) return null
+                (extSize - 4).toLong()
+            } else {
+                val extSize = bigEndianInt(extLenBuf, 0)
+                if (extSize < 0) return null
+                extSize.toLong()
+            }
+            if (skipExtra > remaining || !skipExact(stream, skipExtra)) return null
+            remaining -= skipExtra
+        }
+
+        val frameHeader = ByteArray(10)
         var unsyncedFallback: ExtractedLyrics? = null
 
-        while (pos + 10 <= body.size) {
-            val frameId = String(body, pos, 4, Charsets.ISO_8859_1)
+        while (remaining >= 10L) {
+            if (!readFullyInto(stream, frameHeader, 0, 10)) break
+            remaining -= 10L
+
+            val frameId = String(frameHeader, 0, 4, Charsets.ISO_8859_1)
             if (frameId.all { it == '\u0000' }) break
 
             val frameSize = if (versionMajor >= 4) {
-                syncSafeInt(body[pos + 4], body[pos + 5], body[pos + 6], body[pos + 7])
+                syncSafeInt(frameHeader[4], frameHeader[5], frameHeader[6], frameHeader[7])
             } else {
-                ((body[pos + 4].toInt() and 0xFF) shl 24) or
-                    ((body[pos + 5].toInt() and 0xFF) shl 16) or
-                    ((body[pos + 6].toInt() and 0xFF) shl 8) or
-                    (body[pos + 7].toInt() and 0xFF)
+                bigEndianInt(frameHeader, 4)
             }
-            pos += 10
-            if (frameSize <= 0 || pos + frameSize > body.size) break
+            if (frameSize <= 0 || frameSize.toLong() > remaining) break
 
-            if (frameId == "SYLT") {
-                parseSyltFrame(body, pos, frameSize)?.let { return it }
-            } else if (frameId == "USLT" && unsyncedFallback == null) {
-                unsyncedFallback = parseUsltFrame(body, pos, frameSize)
-            } else if (frameId == "TXXX" && unsyncedFallback == null) {
-                unsyncedFallback = parseTxxxLyricsFrame(body, pos, frameSize)
+            val wantFrame = frameId == "SYLT" ||
+                (unsyncedFallback == null && (frameId == "USLT" || frameId == "TXXX"))
+
+            if (wantFrame && frameSize <= MAX_LYRICS_FRAME_BYTES) {
+                val frameData = ByteArray(frameSize)
+                if (!readFullyInto(stream, frameData, 0, frameSize)) break
+                remaining -= frameSize.toLong()
+                when (frameId) {
+                    "SYLT" -> parseSyltFrame(frameData, 0, frameSize)?.let { return it }
+                    "USLT" -> unsyncedFallback = parseUsltFrame(frameData, 0, frameSize)
+                    "TXXX" -> unsyncedFallback = parseTxxxLyricsFrame(frameData, 0, frameSize)
+                }
+            } else {
+                if (!skipExact(stream, frameSize.toLong())) break
+                remaining -= frameSize.toLong()
             }
-            pos += frameSize
         }
         return unsyncedFallback
     }
@@ -138,51 +175,44 @@ object EmbeddedLyricsExtractor {
     }
 
     private fun parseFlacVorbisComments(first10: ByteArray, stream: InputStream): ExtractedLyrics? {
-        // After "fLaC" (4 bytes), we already read 6 bytes of the first metadata block
-        val buf = ByteArray(1024 * 1024)
-        System.arraycopy(first10, 4, buf, 0, 6)
-        var filled = 6
-        while (filled < 4) {
-            val r = stream.read(buf, filled, 4 - filled)
-            if (r <= 0) return null
-            filled += r
-        }
+        // After "fLaC" (4 bytes), first10[4..7] holds block #0's 4-byte header and
+        // first10[8..9] holds the first 2 bytes of block #0's body (STREAMINFO).
+        val blockHeader = ByteArray(4)
+        System.arraycopy(first10, 4, blockHeader, 0, 4)
+        val prefetchedBody = ByteArray(2)
+        System.arraycopy(first10, 8, prefetchedBody, 0, 2)
+        var hasPrefetched = true
 
-        var pos = 0
         while (true) {
-            while (pos + 4 > filled) {
-                val r = stream.read(buf, filled, buf.size - filled)
-                if (r <= 0) return null
-                filled += r
-            }
-            val headerByte = buf[pos].toInt() and 0xFF
+            val headerByte = blockHeader[0].toInt() and 0xFF
             val isLast = (headerByte and 0x80) != 0
             val blockType = headerByte and 0x7F
-            val blockSize = ((buf[pos + 1].toInt() and 0xFF) shl 16) or
-                ((buf[pos + 2].toInt() and 0xFF) shl 8) or
-                (buf[pos + 3].toInt() and 0xFF)
-            pos += 4
+            val blockSize = ((blockHeader[1].toInt() and 0xFF) shl 16) or
+                ((blockHeader[2].toInt() and 0xFF) shl 8) or
+                (blockHeader[3].toInt() and 0xFF)
 
-            if (blockType == 4 && blockSize in 8..(buf.size - pos)) {
-                while (pos + blockSize > filled) {
-                    val r = stream.read(buf, filled, buf.size - filled)
-                    if (r <= 0) break
-                    filled += r
+            val prefetchedLen = if (hasPrefetched) prefetchedBody.size else 0
+            hasPrefetched = false
+
+            if (blockType == 4 && blockSize in 8..MAX_VORBIS_COMMENT_BYTES) {
+                val blockData = ByteArray(blockSize)
+                val copyPrefetched = minOf(prefetchedLen, blockSize)
+                if (copyPrefetched > 0) {
+                    System.arraycopy(prefetchedBody, 0, blockData, 0, copyPrefetched)
                 }
-                if (pos + blockSize <= filled) {
-                    return parseVorbisCommentBlock(buf, pos, blockSize)
+                val needFromStream = blockSize - copyPrefetched
+                if (needFromStream > 0 && !readFullyInto(stream, blockData, copyPrefetched, needFromStream)) {
+                    return null
                 }
+                return parseVorbisCommentBlock(blockData, 0, blockSize)
             } else {
-                val alreadyHave = (filled - pos).coerceAtLeast(0)
-                if (alreadyHave >= blockSize) {
-                    pos += blockSize
-                } else {
-                    val toSkip = (blockSize - alreadyHave).toLong()
-                    pos = filled
-                    stream.skip(toSkip)
-                }
+                if (blockSize < prefetchedLen) return null
+                val toSkip = (blockSize - prefetchedLen).toLong()
+                if (toSkip > 0L && !skipExact(stream, toSkip)) return null
             }
+
             if (isLast) break
+            if (!readFullyInto(stream, blockHeader, 0, 4)) break
         }
         return null
     }
@@ -192,16 +222,19 @@ object EmbeddedLyricsExtractor {
         val end = offset + length
         if (p + 4 > end) return null
         val vendorLen = littleEndianInt(data, p)
-        p += 4 + vendorLen
+        p += 4
+        if (vendorLen < 0 || vendorLen > end - p) return null
+        p += vendorLen
         if (p + 4 > end) return null
         val commentCount = littleEndianInt(data, p)
+        if (commentCount < 0) return null
         p += 4
         var fallback: ExtractedLyrics? = null
         for (i in 0 until commentCount.coerceAtMost(512)) {
             if (p + 4 > end) break
             val len = littleEndianInt(data, p)
             p += 4
-            if (len < 0 || p + len > end) break
+            if (len < 0 || len > end - p) break
             val entry = String(data, p, len, Charsets.UTF_8)
             p += len
             val eqIdx = entry.indexOf('=')
@@ -234,21 +267,44 @@ object EmbeddedLyricsExtractor {
             ((b2.toInt() and 0x7F) shl 7) or
             (b3.toInt() and 0x7F)
 
+    private fun bigEndianInt(data: ByteArray, offset: Int): Int =
+        ((data[offset].toInt() and 0xFF) shl 24) or
+            ((data[offset + 1].toInt() and 0xFF) shl 16) or
+            ((data[offset + 2].toInt() and 0xFF) shl 8) or
+            (data[offset + 3].toInt() and 0xFF)
+
     private fun littleEndianInt(data: ByteArray, offset: Int): Int =
         (data[offset].toInt() and 0xFF) or
             ((data[offset + 1].toInt() and 0xFF) shl 8) or
             ((data[offset + 2].toInt() and 0xFF) shl 16) or
             ((data[offset + 3].toInt() and 0xFF) shl 24)
 
-    private fun readExact(stream: InputStream, size: Int): ByteArray? {
-        val out = ByteArray(size)
+    private fun readFullyInto(stream: InputStream, dest: ByteArray, offset: Int, length: Int): Boolean {
         var read = 0
-        while (read < size) {
-            val n = stream.read(out, read, size - read)
-            if (n <= 0) break
+        while (read < length) {
+            val n = stream.read(dest, offset + read, length - read)
+            if (n <= 0) return false
             read += n
         }
-        return if (read > 0) out.copyOf(read) else null
+        return true
+    }
+
+    private fun skipExact(stream: InputStream, bytesToSkip: Long): Boolean {
+        var remaining = bytesToSkip
+        var discardBuf: ByteArray? = null
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val buf = discardBuf ?: ByteArray(4096).also { discardBuf = it }
+                val toRead = minOf(remaining, buf.size.toLong()).toInt()
+                val n = stream.read(buf, 0, toRead)
+                if (n <= 0) return false
+                remaining -= n.toLong()
+            }
+        }
+        return true
     }
 
     private fun terminatorWidth(encoding: Int): Int = if (encoding == 1 || encoding == 2) 2 else 1

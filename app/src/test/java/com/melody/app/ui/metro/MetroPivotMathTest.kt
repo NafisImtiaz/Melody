@@ -94,27 +94,19 @@ class MetroPivotMathTest {
     }
 
     @Test
-    fun metroAnimationType_fromKeyResolvesKnownAndDefaultsToTurnstileWholePage() {
+    fun metroAnimationType_fromKeyResolvesKnownMapsLegacyAndDefaultsToTurnstile() {
         assertThat(MetroAnimationType.fromKey("turnstile")).isEqualTo(MetroAnimationType.TURNSTILE)
         assertThat(MetroAnimationType.fromKey("turnstile_whole_page"))
-            .isEqualTo(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
+            .isEqualTo(MetroAnimationType.TURNSTILE)
+        assertThat(MetroAnimationType.fromKey("TURNSTILE_WHOLE_PAGE"))
+            .isEqualTo(MetroAnimationType.TURNSTILE)
         assertThat(MetroAnimationType.fromKey("classic")).isEqualTo(MetroAnimationType.CLASSIC)
         assertThat(MetroAnimationType.fromKey("zoom")).isEqualTo(MetroAnimationType.ZOOM)
         assertThat(MetroAnimationType.fromKey("fade")).isEqualTo(MetroAnimationType.FADE)
-        assertThat(MetroAnimationType.fromKey("unknown")).isEqualTo(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
-        assertThat(MetroAnimationType.fromKey(null)).isEqualTo(MetroAnimationType.TURNSTILE_WHOLE_PAGE)
-        assertThat(MetroAnimationType.TURNSTILE_WHOLE_PAGE.label).isEqualTo("turnstile – whole page")
-    }
-
-    @Test
-    fun metroParallaxStrength_fromKeyResolvesKnownAndDefaultsToStronger() {
-        assertThat(MetroParallaxStrength.fromKey("normal")).isEqualTo(MetroParallaxStrength.NORMAL)
-        assertThat(MetroParallaxStrength.fromKey("strong")).isEqualTo(MetroParallaxStrength.STRONG)
-        assertThat(MetroParallaxStrength.fromKey("stronger")).isEqualTo(MetroParallaxStrength.STRONGER)
-        assertThat(MetroParallaxStrength.fromKey("unknown")).isEqualTo(MetroParallaxStrength.STRONGER)
-        assertThat(MetroParallaxStrength.fromKey(null)).isEqualTo(MetroParallaxStrength.STRONGER)
-        assertThat(MetroParallaxStrength.STRONG.multiplier).isWithin(0.001f).of(1.35f)
-        assertThat(MetroParallaxStrength.STRONGER.multiplier).isWithin(0.001f).of(1.70f)
+        assertThat(MetroAnimationType.fromKey("unknown")).isEqualTo(MetroAnimationType.TURNSTILE)
+        assertThat(MetroAnimationType.fromKey(null)).isEqualTo(MetroAnimationType.TURNSTILE)
+        assertThat(MetroAnimationType.TURNSTILE.label).isEqualTo("turnstile")
+        assertThat(MetroAnimationType.entries).hasSize(4)
     }
 
     @Test
@@ -196,7 +188,7 @@ class MetroPivotMathTest {
         val minRequiredVisiblePx = titleWidthPx * PANORAMA_TITLE_MIN_VISIBLE_FRACTION
 
         for (stridePx in listOf(960f, 1100f, 1800f)) {
-            for (strength in MetroParallaxStrength.entries) {
+            for (multiplier in listOf(1.0f, WP8_DEFAULT_PARALLAX_MULTIPLIER, 1.70f)) {
                 val atPage0 = computePanoramaTitleSwipeOffsetPx(
                     pageOffset = 0f,
                     lastPageIndex = lastPageIndex,
@@ -204,7 +196,7 @@ class MetroPivotMathTest {
                     titleWidthPx = titleWidthPx,
                     startPaddingPx = startPaddingPx,
                     titleLength = title.length,
-                    parallaxMultiplier = strength.multiplier
+                    parallaxMultiplier = multiplier
                 )
                 val atPage1 = computePanoramaTitleSwipeOffsetPx(
                     pageOffset = 1f,
@@ -213,7 +205,7 @@ class MetroPivotMathTest {
                     titleWidthPx = titleWidthPx,
                     startPaddingPx = startPaddingPx,
                     titleLength = title.length,
-                    parallaxMultiplier = strength.multiplier
+                    parallaxMultiplier = multiplier
                 )
                 val atPage2 = computePanoramaTitleSwipeOffsetPx(
                     pageOffset = 2f,
@@ -222,7 +214,7 @@ class MetroPivotMathTest {
                     titleWidthPx = titleWidthPx,
                     startPaddingPx = startPaddingPx,
                     titleLength = title.length,
-                    parallaxMultiplier = strength.multiplier
+                    parallaxMultiplier = multiplier
                 )
                 val atOverscroll = computePanoramaTitleSwipeOffsetPx(
                     pageOffset = 2.4f,
@@ -231,7 +223,7 @@ class MetroPivotMathTest {
                     titleWidthPx = titleWidthPx,
                     startPaddingPx = startPaddingPx,
                     titleLength = title.length,
-                    parallaxMultiplier = strength.multiplier
+                    parallaxMultiplier = multiplier
                 )
 
                 assertThat(atPage0).isWithin(0.001f).of(0f)
@@ -308,7 +300,7 @@ class MetroPivotMathTest {
                 previousOffset = offset
 
                 for (stridePx in listOf(960f, 1100f, 1800f)) {
-                    for (strength in MetroParallaxStrength.entries) {
+                    for (multiplier in listOf(1.0f, WP8_DEFAULT_PARALLAX_MULTIPLIER, 1.70f)) {
                         val swipeOffset = computePanoramaTitleSwipeOffsetPx(
                             pageOffset = offset,
                             lastPageIndex = realPageCount - 1,
@@ -316,7 +308,7 @@ class MetroPivotMathTest {
                             titleWidthPx = titleWidthPx,
                             startPaddingPx = startPaddingPx,
                             titleLength = title.length,
-                            parallaxMultiplier = strength.multiplier
+                            parallaxMultiplier = multiplier
                         )
                         val visibleWidth = startPaddingPx + titleWidthPx + swipeOffset
                         assertThat(visibleWidth).isAtLeast(minRequiredVisiblePx - 0.01f)
@@ -334,7 +326,7 @@ class MetroPivotMathTest {
         val titleWidthPx = 700f
         val startPaddingPx = 60f
         val titleLength = "melody".length
-        val parallaxMultiplier = MetroParallaxStrength.NORMAL.multiplier
+        val parallaxMultiplier = WP8_DEFAULT_PARALLAX_MULTIPLIER
 
         for (page in 3000..3002) {
             val logicalOffset = (page - 3000).toFloat()

@@ -2,6 +2,7 @@ package com.melody.app.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
@@ -11,13 +12,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
@@ -31,7 +37,8 @@ data class ReleaseInfo(
     val apkDownloadUrl: String?,
     val apkAssetName: String?,
     val apkSizeBytes: Long,
-    val versionCode: Int = 0
+    val versionCode: Int = 0,
+    val apkSha256: String? = null
 )
 
 data class DownloadProgress(
@@ -92,8 +99,8 @@ object AppUpdatePolicy {
         installedVersionName: String,
         installedVersionCode: Int
     ): Boolean {
-        if (release.versionCode > 0 && installedVersionCode > 0 && release.versionCode > installedVersionCode) {
-            return true
+        if (release.versionCode > 0 && installedVersionCode > 0) {
+            return release.versionCode > installedVersionCode
         }
         return AppUpdateManager.isNewerVersion(release.tagName, installedVersionName)
     }
@@ -153,6 +160,7 @@ object AppUpdatePolicy {
 class AppUpdateManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val downloadMutex = Mutex()
 
     suspend fun fetchLatestRelease(): Result<ReleaseInfo> {
         return when (val result = fetchLatestReleaseWithCache()) {
@@ -187,99 +195,143 @@ class AppUpdateManager @Inject constructor(
         release: ReleaseInfo,
         onProgress: (DownloadProgress) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        val downloadUrl = release.apkDownloadUrl
-        if (downloadUrl.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("no apk asset found in release"))
-        }
-
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        updatesDir.listFiles()?.forEach { file ->
-            runCatching { file.deleteRecursively() }
-        }
-
-        val partFile = File(updatesDir, "melody-update.apk.part")
-        val targetFile = File(updatesDir, "melody-update.apk")
-        var connection: HttpURLConnection? = null
-
-        try {
-            connection = openFollowingRedirects(downloadUrl)
-            val statusCode = connection.responseCode
-            if (statusCode !in 200..299) {
-                return@withContext Result.failure(IllegalStateException("download failed (http $statusCode)"))
+        downloadMutex.withLock {
+            val downloadUrl = release.apkDownloadUrl
+            if (downloadUrl.isNullOrBlank()) {
+                return@withLock Result.failure(IllegalStateException("no apk asset found in release"))
             }
 
-            val reportedLength = connection.contentLengthLong
-            val totalBytes = if (reportedLength > 0L) reportedLength else release.apkSizeBytes.coerceAtLeast(0L)
-            var downloadedBytes = 0L
-            var lastEmitMs = 0L
-
-            onProgress(DownloadProgress(progress = 0f, downloadedBytes = 0L, totalBytes = totalBytes))
-
-            connection.inputStream.use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
-
-                        val nowMs = System.currentTimeMillis()
-                        if (nowMs - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
-                            lastEmitMs = nowMs
-                            val fraction = if (totalBytes > 0L) {
-                                (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
-                            onProgress(
-                                DownloadProgress(
-                                    progress = fraction,
-                                    downloadedBytes = downloadedBytes,
-                                    totalBytes = totalBytes
-                                )
-                            )
-                        }
-                    }
-                    output.flush()
+            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val stamp = System.currentTimeMillis()
+            val partFile = File(updatesDir, "melody-update-$stamp.apk.part")
+            val targetFile = File(updatesDir, "melody-update-$stamp.apk")
+            updatesDir.listFiles()?.forEach { existing ->
+                if (existing.name != partFile.name && existing.name != targetFile.name) {
+                    runCatching { existing.deleteRecursively() }
                 }
             }
 
-            currentCoroutineContext().ensureActive()
+            var connection: HttpURLConnection? = null
 
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-            }
+            try {
+                connection = openFollowingRedirects(downloadUrl)
+                val statusCode = connection.responseCode
+                if (statusCode !in 200..299) {
+                    return@withLock Result.failure(IllegalStateException("download failed (http $statusCode)"))
+                }
 
-            val finalTotal = if (totalBytes > 0L) totalBytes else downloadedBytes
-            onProgress(
-                DownloadProgress(
-                    progress = 1f,
-                    downloadedBytes = downloadedBytes,
-                    totalBytes = finalTotal
+                val reportedLength = connection.contentLengthLong
+                val totalBytes = if (reportedLength > 0L) reportedLength else release.apkSizeBytes.coerceAtLeast(0L)
+                val expectedSha256 = release.apkSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+                val digest = if (expectedSha256 != null) MessageDigest.getInstance("SHA-256") else null
+                var downloadedBytes = 0L
+                var lastEmitMs = 0L
+
+                onProgress(DownloadProgress(progress = 0f, downloadedBytes = 0L, totalBytes = totalBytes))
+
+                connection.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            digest?.update(buffer, 0, read)
+                            downloadedBytes += read
+
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                                lastEmitMs = nowMs
+                                val fraction = if (totalBytes > 0L) {
+                                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                onProgress(
+                                    DownloadProgress(
+                                        progress = fraction,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = totalBytes
+                                    )
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                currentCoroutineContext().ensureActive()
+
+                if (downloadedBytes <= 0L) {
+                    throw IllegalStateException("downloaded apk is empty")
+                }
+                if (totalBytes > 0L && downloadedBytes != totalBytes) {
+                    throw IllegalStateException("download truncated ($downloadedBytes/$totalBytes bytes)")
+                }
+                if (expectedSha256 != null && digest != null) {
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (actualSha256 != expectedSha256) {
+                        throw IllegalStateException("apk checksum verification failed")
+                    }
+                }
+
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
+                }
+
+                if (!isValidAppApkArchive(targetFile)) {
+                    throw IllegalStateException("downloaded file is not a valid melody apk")
+                }
+
+                val finalTotal = if (totalBytes > 0L) totalBytes else downloadedBytes
+                onProgress(
+                    DownloadProgress(
+                        progress = 1f,
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = finalTotal
+                    )
                 )
-            )
-            Result.success(targetFile)
-        } catch (ce: CancellationException) {
-            runCatching { partFile.delete() }
-            throw ce
-        } catch (t: Throwable) {
-            runCatching { partFile.delete() }
-            Result.failure(t)
-        } finally {
-            connection?.disconnect()
+                Result.success(targetFile)
+            } catch (ce: CancellationException) {
+                runCatching { partFile.delete() }
+                runCatching { targetFile.delete() }
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { partFile.delete() }
+                runCatching { targetFile.delete() }
+                Result.failure(t)
+            } finally {
+                connection?.disconnect()
+            }
         }
+    }
+
+    private fun isValidAppApkArchive(apkFile: File): Boolean {
+        val pm = context.packageManager
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        }.getOrNull() ?: return false
+        return archiveInfo.packageName == context.packageName
     }
 
     private fun openFollowingRedirects(startUrl: String): HttpURLConnection {
         var currentUrl = startUrl
         repeat(MAX_REDIRECTS + 1) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val parsedUrl = URL(currentUrl)
+            if (!parsedUrl.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("refused non-https update url")
+            }
+            val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = DOWNLOAD_READ_TIMEOUT_MS
@@ -294,7 +346,11 @@ class AppUpdateManager @Inject constructor(
                 if (location.isNullOrBlank()) {
                     throw IllegalStateException("redirect missing location header")
                 }
-                currentUrl = URL(URL(currentUrl), location).toString()
+                val resolved = URL(parsedUrl, location)
+                if (!resolved.protocol.equals("https", ignoreCase = true)) {
+                    throw SecurityException("refused https-to-${resolved.protocol} redirect")
+                }
+                currentUrl = resolved.toString()
             } else {
                 return conn
             }
@@ -305,7 +361,8 @@ class AppUpdateManager @Inject constructor(
     private data class ApkAsset(
         val name: String,
         val downloadUrl: String,
-        val sizeBytes: Long
+        val sizeBytes: Long,
+        val sha256: String? = null
     )
 
     companion object {
@@ -314,6 +371,7 @@ class AppUpdateManager @Inject constructor(
         private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
         private const val PROGRESS_EMIT_INTERVAL_MS = 60L
         private const val MAX_REDIRECTS = 5
+        private const val MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024
         private const val DEFAULT_RATE_LIMIT_BACKOFF_MS = 15L * 60L * 1000L
 
         private val NUMBER_REGEX = Regex("\\d+")
@@ -346,12 +404,26 @@ class AppUpdateManager @Inject constructor(
                     ""
                 } else {
                     val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                    stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    stream?.use { readTextBounded(it, MAX_HTTP_BODY_BYTES) }.orEmpty()
                 }
                 UpdateHttpResponse(statusCode = code, body = body, headers = responseHeaders)
             } finally {
                 connection?.disconnect()
             }
+        }
+
+        private fun readTextBounded(stream: InputStream, maxBytes: Int): String {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (total < maxBytes) {
+                val toRead = minOf(buf.size, maxBytes - total)
+                val n = stream.read(buf, 0, toRead)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            return out.toString(Charsets.UTF_8.name())
         }
 
         fun fetchLatestReleaseCore(
@@ -556,12 +628,13 @@ class AppUpdateManager @Inject constructor(
             var fallbackAsset: ApkAsset? = null
 
             for (match in APK_HREF_REGEX.findAll(html)) {
-                val rawHref = match.groupValues[1].trim()
+                val rawHref = match.groupValues[1].trim().replace("&amp;", "&")
                 if (rawHref.isBlank()) continue
-                val absoluteUrl = if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
-                    rawHref
-                } else {
-                    "https://github.com${if (rawHref.startsWith("/")) rawHref else "/$rawHref"}"
+                val absoluteUrl = when {
+                    rawHref.startsWith("https://", ignoreCase = true) -> rawHref
+                    rawHref.startsWith("http://", ignoreCase = true) -> continue
+                    rawHref.contains("://") -> continue
+                    else -> "https://github.com${if (rawHref.startsWith("/")) rawHref else "/$rawHref"}"
                 }
                 val assetName = absoluteUrl.substringBefore('?').substringAfterLast('/')
                 if (!assetName.endsWith(".apk", ignoreCase = true)) continue
@@ -598,10 +671,16 @@ class AppUpdateManager @Inject constructor(
                     val assetObj = assets.optJSONObject(i) ?: continue
                     val assetName = assetObj.optString("name").trim()
                     val downloadUrl = assetObj.optString("browser_download_url").trim()
-                    if (!assetName.endsWith(".apk", ignoreCase = true) || downloadUrl.isBlank()) continue
+                    if (!assetName.endsWith(".apk", ignoreCase = true) ||
+                        !downloadUrl.startsWith("https://", ignoreCase = true)
+                    ) continue
 
                     val sizeBytes = assetObj.optLong("size", 0L).coerceAtLeast(0L)
-                    val candidate = ApkAsset(assetName, downloadUrl, sizeBytes)
+                    val digestRaw = assetObj.optString("digest").trim()
+                    val sha256 = if (digestRaw.startsWith("sha256:", ignoreCase = true)) {
+                        digestRaw.substring(7).trim().lowercase().takeIf { it.length == 64 }
+                    } else null
+                    val candidate = ApkAsset(assetName, downloadUrl, sizeBytes, sha256)
                     val lowerName = assetName.lowercase()
 
                     if (fallbackAsset == null) {
@@ -627,7 +706,8 @@ class AppUpdateManager @Inject constructor(
                 htmlUrl = htmlUrl,
                 apkDownloadUrl = chosenAsset?.downloadUrl,
                 apkAssetName = chosenAsset?.name,
-                apkSizeBytes = chosenAsset?.sizeBytes ?: 0L
+                apkSizeBytes = chosenAsset?.sizeBytes ?: 0L,
+                apkSha256 = chosenAsset?.sha256
             )
         }
 
@@ -694,10 +774,6 @@ class AppUpdateManager @Inject constructor(
                 }
             }
 
-            if (remoteParsed.suffix != currentParsed.suffix) {
-                return remoteParsed.suffix > currentParsed.suffix
-            }
-
             return false
         }
 
@@ -754,7 +830,11 @@ class AppUpdateManager @Inject constructor(
         }
 
         fun openReleasePage(context: Context, htmlUrl: String): Result<Unit> = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)).apply {
+            val uri = Uri.parse(htmlUrl)
+            require(uri.scheme.equals("https", ignoreCase = true)) {
+                "refused non-https release url"
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

@@ -179,7 +179,7 @@ fun MetroOverlayHost(
                 }
                 completed = true
             } finally {
-                if (!completed && !isDismissing) {
+                if (openJob === coroutineContext[Job] && !completed && !isDismissing) {
                     withContext(NonCancellable) {
                         bgProgress.snapTo(0f)
                         panelUnfold.snapTo(0f)
@@ -220,14 +220,16 @@ fun MetroOverlayHost(
                     }
                 }
             } finally {
-                withContext(NonCancellable) {
-                    bgProgress.snapTo(0f)
-                    panelUnfold.snapTo(0f)
-                    panelAlpha.snapTo(1f)
-                    activeContextMenu = null
-                    mountedUpdateWindow = false
-                    isDismissing = false
-                    onComplete?.invoke()
+                if (dismissJob === coroutineContext[Job]) {
+                    withContext(NonCancellable) {
+                        bgProgress.snapTo(0f)
+                        panelUnfold.snapTo(0f)
+                        panelAlpha.snapTo(1f)
+                        activeContextMenu = null
+                        mountedUpdateWindow = false
+                        isDismissing = false
+                        onComplete?.invoke()
+                    }
                 }
             }
         }

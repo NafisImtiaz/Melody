@@ -65,39 +65,27 @@ import kotlin.math.roundToLong
 
 enum class MetroAnimationType(val key: String, val label: String) {
     TURNSTILE("turnstile", "turnstile"),
-    TURNSTILE_WHOLE_PAGE("turnstile_whole_page", "turnstile – whole page"),
     CLASSIC("classic", "classic"),
     ZOOM("zoom", "zoom"),
     FADE("fade", "fade");
 
     companion object {
-        fun fromKey(key: String?): MetroAnimationType =
-            entries.firstOrNull { it.key == key }
+        fun fromKey(key: String?): MetroAnimationType = when {
+            key.equals("turnstile_whole_page", ignoreCase = true) -> TURNSTILE
+            else -> entries.firstOrNull { it.key == key }
                 ?: entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
                 ?: TURNSTILE
-    }
-}
-
-enum class MetroParallaxStrength(val key: String, val label: String, val multiplier: Float) {
-    NORMAL("normal", "normal", 1.0f),
-    STRONG("strong", "strong", 1.35f),
-    STRONGER("stronger", "stronger", 1.70f);
-
-    companion object {
-        fun fromKey(key: String?): MetroParallaxStrength =
-            entries.firstOrNull { it.key == key }
-                ?: entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
-                ?: STRONGER
+        }
     }
 }
 
 private const val DEFAULT_PAGE_ANIMATION_SPEED = 1.0f
+internal const val WP8_DEFAULT_PARALLAX_MULTIPLIER = 1.35f
 
 @Immutable
 data class MetroMotionConfig(
     val enabled: Boolean = true,
-    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE,
-    val parallaxStrength: MetroParallaxStrength = MetroParallaxStrength.STRONGER
+    val animationType: MetroAnimationType = MetroAnimationType.TURNSTILE
 ) {
     fun effectiveOverallSpeed(): Float = if (enabled) 1.0f else 0f
 
@@ -244,8 +232,6 @@ private const val TURNSTILE_APPBAR_RISE_MS = 95
 private const val TURNSTILE_APPBAR_ENTER_DELAY_MS = 140L
 private const val TURNSTILE_APPBAR_OFFSET_DP = 48f
 
-private const val WHOLE_PAGE_CAMERA_DISTANCE = 8.0f
-
 private const val CLASSIC_EXIT_MS = 220
 private const val CLASSIC_IN_MS = 440
 private const val ZOOM_EXIT_MS = 220
@@ -254,13 +240,18 @@ private const val FADE_EXIT_MS = 200
 private const val FADE_IN_MS = 320
 private const val MINI_PLAYER_SLIDE_UP_MS = 380
 
-private const val FEATHER_STAGGER_MS = 32L
+private const val MAX_FEATHER_INDEX = 15
+private const val FEATHER_STAGGER_MS = 24L
 private const val FEATHER_DURATION_MS = 300
 private const val FEATHER_EXIT_DURATION_MS = 220
 private const val FEATHER_CONTINUUM_DELAY_MS = 75L
-private const val FEATHER_ROTATION_DEG = 72f
-private const val FEATHER_EXIT_ROTATION_DEG = 78f
-private const val FEATHER_SLIDE_DP = 54f
+private const val FEATHER_STAGGER_FRAC = 0.032f
+private const val FEATHER_WINDOW_FRAC = 0.52f
+private const val FEATHER_ALPHA_RAMP_FRAC = 0.16f
+private const val FEATHER_ENTER_FWD_ROTATION_DEG = 18f
+private const val FEATHER_ENTER_BACK_ROTATION_DEG = -18f
+private const val FEATHER_ENTER_FWD_SLIDE_DP = 24f
+private const val FEATHER_ENTER_BACK_SLIDE_DP = -24f
 
 private const val TURNSTILE_EXIT_MS = 240
 private const val TURNSTILE_ENTER_DELAY_MS = 260
@@ -269,6 +260,7 @@ private const val TURNSTILE_LAUNCH_BEAT_MS = 65L
 private const val TURNSTILE_LAUNCH_MS = 480
 private const val TURNSTILE_LAUNCH_ANGLE_DEG = 52f
 private const val TURNSTILE_ANGLE_DEG = 82f
+private const val TURNSTILE_PAGE_CAMERA_DISTANCE = 8.0f
 private const val TURNSTILE_CAMERA_DISTANCE = 9.0f
 
 enum class TurnstilePhase {
@@ -285,11 +277,13 @@ data class TurnstileAppBarState(
 
 val LocalMetroAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
 val LocalMetroTurnstilePhase = staticCompositionLocalOf<TurnstilePhase?> { null }
+val LocalMetroTurnstileEnterProgress = staticCompositionLocalOf<(() -> Float)?> { null }
+val LocalMetroTurnstileForward = staticCompositionLocalOf<Boolean> { true }
 
 /**
  * 1:1 Windows Phone 8 / METROV sequential 3D Turnstile page transition engine:
  * - Pre-composes incoming screen at alpha = 0f during Exit so layout finishes before frame 1 of Enter.
- * - Supports Turnstile (with MetroFeatherPhase), Turnstile Whole Page, Classic slide, Zoom, and Fade.
+ * - Supports Turnstile (deep whole-page exit + deep swing with subtle row feather on enter), Classic slide, Zoom, and Fade.
  * - Uses empirical METROV timings: Forward 109ms exit / 17ms gap / 238ms enter; Back 224ms exit / 10ms gap / 505ms enter.
  * - Drives decoupled Bottom App Bar icon drop (75ms) and rise (+124ms post-enter over 65ms).
  */
@@ -339,6 +333,7 @@ fun <T> TurnstileTransition(
     var boxHeightPx by remember { mutableFloatStateOf(2000f) }
 
     val animProgress = remember { Animatable(1f) }
+    val enterTimeline = remember { Animatable(1f) }
     val alphaAnim = remember { Animatable(1f) }
     val appBarAnim = remember { Animatable(1f) }
 
@@ -351,6 +346,7 @@ fun <T> TurnstileTransition(
             visibleState = settledState
             phase = TurnstilePhase.Idle
             animProgress.snapTo(1f)
+            enterTimeline.snapTo(1f)
             alphaAnim.snapTo(1f)
             appBarAnim.snapTo(1f)
             currentOnPhaseChanged(TurnstilePhase.Idle)
@@ -508,8 +504,7 @@ fun <T> TurnstileTransition(
                 activeForward = dirForward
                 activeType = style
 
-                val isTurnstileStyle = style == MetroAnimationType.TURNSTILE ||
-                    style == MetroAnimationType.TURNSTILE_WHOLE_PAGE
+                val isTurnstileStyle = style == MetroAnimationType.TURNSTILE
                 val appBarOffsetDp = if (style == MetroAnimationType.FADE) 0f else TURNSTILE_APPBAR_OFFSET_DP
 
                 // Mount incoming screen at alpha = 0f immediately so Compose measures/lays it out in parallel during Exit.
@@ -523,20 +518,20 @@ fun <T> TurnstileTransition(
                 appBarAnim.snapTo(1f)
 
                 val exitMs = when (style) {
-                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                    MetroAnimationType.TURNSTILE ->
                         cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_OUT_MS else TURNSTILE_BACK_OUT_MS, isPage = true)
                     MetroAnimationType.CLASSIC -> cfg.scaleDuration(CLASSIC_EXIT_MS, isPage = true)
                     MetroAnimationType.ZOOM -> cfg.scaleDuration(ZOOM_EXIT_MS, isPage = true)
                     MetroAnimationType.FADE -> cfg.scaleDuration(FADE_EXIT_MS, isPage = true)
                 }
                 val exitOpaqueMs = when (style) {
-                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                    MetroAnimationType.TURNSTILE ->
                         cfg.scaleDelay(if (dirForward) TURNSTILE_FORWARD_OUT_OPAQUE_MS else TURNSTILE_BACK_OUT_OPAQUE_MS, isPage = true)
                     MetroAnimationType.CLASSIC -> (exitMs * 0.65f).roundToLong()
                     MetroAnimationType.ZOOM, MetroAnimationType.FADE -> 0L
                 }
                 val exitFadeMs = when (style) {
-                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                    MetroAnimationType.TURNSTILE ->
                         cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_OUT_FADE_MS else TURNSTILE_BACK_OUT_FADE_MS, isPage = true)
                     MetroAnimationType.CLASSIC -> (exitMs - exitOpaqueMs.toInt()).coerceAtLeast(1)
                     MetroAnimationType.ZOOM, MetroAnimationType.FADE -> exitMs
@@ -604,7 +599,7 @@ fun <T> TurnstileTransition(
                 }
 
                 val enterMs = when (style) {
-                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE ->
+                    MetroAnimationType.TURNSTILE ->
                         cfg.scaleDuration(if (dirForward) TURNSTILE_FORWARD_IN_MS else TURNSTILE_BACK_IN_MS, isPage = true)
                     MetroAnimationType.CLASSIC -> cfg.scaleDuration(CLASSIC_IN_MS, isPage = true)
                     MetroAnimationType.ZOOM -> cfg.scaleDuration(ZOOM_IN_MS, isPage = true)
@@ -619,12 +614,13 @@ fun <T> TurnstileTransition(
                     (enterMs - appBarRiseMs).coerceAtLeast(0).toLong().coerceAtMost(rawEnterDelayMs)
                 }
                 val enterEasing = when (style) {
-                    MetroAnimationType.TURNSTILE, MetroAnimationType.TURNSTILE_WHOLE_PAGE -> TurnstileDecelerateEasing
+                    MetroAnimationType.TURNSTILE -> TurnstileDecelerateEasing
                     MetroAnimationType.CLASSIC, MetroAnimationType.ZOOM -> MetroEaseOut
                     MetroAnimationType.FADE -> FastOutSlowInEasing
                 }
 
                 animProgress.snapTo(0f)
+                enterTimeline.snapTo(0f)
                 alphaAnim.snapTo(0f)
                 phase = TurnstilePhase.Entering
                 currentOnPhaseChanged(TurnstilePhase.Entering)
@@ -655,6 +651,16 @@ fun <T> TurnstileTransition(
                             animProgress.animateTo(
                                 targetValue = 1f,
                                 animationSpec = tween(durationMillis = enterMs, easing = enterEasing)
+                            )
+                        }
+                    }
+                    launch {
+                        if (enterMs <= 0) {
+                            enterTimeline.snapTo(1f)
+                        } else {
+                            enterTimeline.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = enterMs, easing = LinearEasing)
                             )
                         }
                     }
@@ -732,23 +738,7 @@ fun <T> TurnstileTransition(
                     when (activeType) {
                         MetroAnimationType.TURNSTILE -> {
                             clip = false
-                            cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            if (activeForward) {
-                                rotationY = 30f * (1f - p)
-                                translationX = 0.10f * w * (1f - p)
-                                val s = 0.96f + 0.04f * p
-                                scaleX = s
-                                scaleY = s
-                            } else {
-                                rotationY = -30f * (1f - p)
-                                translationX = -0.10f * w * (1f - p)
-                            }
-                            alpha = alphaAnim.value
-                        }
-                        MetroAnimationType.TURNSTILE_WHOLE_PAGE -> {
-                            clip = false
-                            cameraDistance = WHOLE_PAGE_CAMERA_DISTANCE * density
+                            cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
                             transformOrigin = TransformOrigin(0f, 0.5f)
                             if (activeForward) {
                                 rotationY = 74f * (1f - p)
@@ -794,18 +784,28 @@ fun <T> TurnstileTransition(
         val activeSlot: @androidx.compose.runtime.Composable () -> Unit = {
             Box(modifier = activeModifier) {
                 key(activeState) {
+                    val slotEnterProgress: (() -> Float)? =
+                        if (phase == TurnstilePhase.Entering && !activeSlideUp && !activeSlideDown) {
+                            { enterTimeline.value }
+                        } else {
+                            null
+                        }
                     if (phase == TurnstilePhase.Exiting && !activeSlideDown) {
                         CompositionLocalProvider(
                             LocalMetroBottomBarRegistrar provides null,
                             LocalMetroMotionConfig provides effectiveConfig,
-                            LocalMetroTurnstilePhase provides phase
+                            LocalMetroTurnstilePhase provides phase,
+                            LocalMetroTurnstileEnterProgress provides null,
+                            LocalMetroTurnstileForward provides activeForward
                         ) {
                             content(activeState)
                         }
                     } else {
                         CompositionLocalProvider(
                             LocalMetroMotionConfig provides effectiveConfig,
-                            LocalMetroTurnstilePhase provides (if (activeSlideDown) TurnstilePhase.Idle else phase)
+                            LocalMetroTurnstilePhase provides (if (activeSlideDown) TurnstilePhase.Idle else phase),
+                            LocalMetroTurnstileEnterProgress provides slotEnterProgress,
+                            LocalMetroTurnstileForward provides activeForward
                         ) {
                             content(activeState)
                         }
@@ -860,22 +860,7 @@ fun <T> TurnstileTransition(
                         when (activeType) {
                             MetroAnimationType.TURNSTILE -> {
                                 clip = false
-                                cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
-                                if (activeForward) {
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                    rotationY = -45f * p
-                                    translationX = -0.15f * w * p
-                                } else {
-                                    // Left edge swings toward viewer, right edge swings away toward +72..82 deg
-                                    transformOrigin = TransformOrigin(0.12f, 0.5f)
-                                    rotationY = 78f * p
-                                    translationX = -0.06f * w * p
-                                }
-                                alpha = alphaAnim.value
-                            }
-                            MetroAnimationType.TURNSTILE_WHOLE_PAGE -> {
-                                clip = false
-                                cameraDistance = WHOLE_PAGE_CAMERA_DISTANCE * density
+                                cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
                                 transformOrigin = TransformOrigin(0f, 0.5f)
                                 if (activeForward) {
                                     rotationY = -58f * p
@@ -1130,8 +1115,7 @@ fun Modifier.metroAppLaunchEntrance(
                     scaleX = scale
                     scaleY = scale
                 }
-                MetroAnimationType.TURNSTILE,
-                MetroAnimationType.TURNSTILE_WHOLE_PAGE -> {
+                MetroAnimationType.TURNSTILE -> {
                     rotationY = (1f - p) * TURNSTILE_LAUNCH_ANGLE_DEG
                     translationX = (1f - p) * (24f * density)
                     cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
@@ -1267,10 +1251,13 @@ fun Modifier.metroTilt(
 }
 
 /**
- * Staggered Turnstile Feather (MetroFeatherPhase) entrance for Metro UI elements, headers, and list items:
- * Up to 9 rows (index <= 8) hinge around the screen's left edge with METROV's ~8ms/row stagger (~67ms cascade),
- * skipped when motion is disabled or [MetroAnimationType.TURNSTILE_WHOLE_PAGE] is selected,
- * then detaches its graphicsLayer once settled.
+ * Synchronized layered Turnstile Feather entrance:
+ * - Under [MetroAnimationType.TURNSTILE], up to 16 rows (index <= 15) add a subtle mirrored
+ *   left-edge tilt + glide (right-to-left on forward enter, left-to-right on back enter)
+ *   driven from the single shared [LocalMetroTurnstileEnterProgress] clock on top of the
+ *   deep whole-page Turnstile hinge.
+ * - Exits under [MetroAnimationType.TURNSTILE] swing as one solid whole page.
+ * - Short-circuits immediately when disabled or index > 15 and detaches graphicsLayer when settled.
  */
 fun Modifier.metroListEntrance(
     index: Int,
@@ -1278,19 +1265,56 @@ fun Modifier.metroListEntrance(
     initialDelayMs: Long = 0L,
     isSelectedExitItem: Boolean = false
 ): Modifier {
-    if (!enabled || index > 8) return this
+    if (!enabled || index > MAX_FEATHER_INDEX) return this
     return composed {
         val globalEnabled = LocalMetroAnimationsEnabled.current
         val motionConfig = LocalMetroMotionConfig.current
         val turnstilePhase = LocalMetroTurnstilePhase.current
         val animationsActive = globalEnabled && motionConfig.enabled &&
-            motionConfig.effectiveOverallSpeed() > 0.01f &&
-            motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+            motionConfig.effectiveOverallSpeed() > 0.01f
         if (!animationsActive) return@composed this
+
+        val animType = motionConfig.animationType
+        val rowIndex = index.coerceIn(0, MAX_FEATHER_INDEX)
+
+        if (animType == MetroAnimationType.TURNSTILE) {
+            val enterProgress = LocalMetroTurnstileEnterProgress.current
+            val isForward = LocalMetroTurnstileForward.current
+
+            if (turnstilePhase != TurnstilePhase.Entering || enterProgress == null) {
+                return@composed this
+            }
+
+            val rowStart = (rowIndex * FEATHER_STAGGER_FRAC).coerceAtMost(1f - FEATHER_WINDOW_FRAC)
+            val targetRot = if (isForward) FEATHER_ENTER_FWD_ROTATION_DEG else FEATHER_ENTER_BACK_ROTATION_DEG
+            val targetSlideDp = if (isForward) FEATHER_ENTER_FWD_SLIDE_DP else FEATHER_ENTER_BACK_SLIDE_DP
+
+            return@composed this.graphicsLayer {
+                val t = enterProgress()
+                val rawT = ((t - rowStart) / FEATHER_WINDOW_FRAC).coerceIn(0f, 1f)
+                if (rawT <= 0.001f) {
+                    alpha = 0f
+                    rotationY = targetRot
+                    translationX = targetSlideDp * density
+                    cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                } else if (rawT >= 0.999f) {
+                    alpha = 1f
+                    rotationY = 0f
+                    translationX = 0f
+                } else {
+                    val rp = TurnstileDecelerateEasing.transform(rawT)
+                    alpha = (rawT / FEATHER_ALPHA_RAMP_FRAC).coerceIn(0f, 1f)
+                    rotationY = targetRot * (1f - rp)
+                    translationX = targetSlideDp * density * (1f - rp)
+                    cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+            }
+        }
 
         var hasAnimated by rememberSaveable { mutableStateOf(false) }
         val startedIdle = remember { turnstilePhase == TurnstilePhase.Idle }
-        val rowIndex = index.coerceAtLeast(0)
         val delayMs = motionConfig.scaleDelay(initialDelayMs + rowIndex * FEATHER_STAGGER_MS, isPage = true)
         val durationMs = motionConfig.scaleDuration(FEATHER_DURATION_MS, isPage = true)
         val exitDelayMs = motionConfig.scaleDelay(
@@ -1309,9 +1333,7 @@ fun Modifier.metroListEntrance(
                         progress.snapTo(1f)
                     }
                     exitProgress.snapTo(0f)
-                    if (exitDurationMs <= 0) {
-                        exitProgress.snapTo(1f)
-                    } else {
+                    if (exitDurationMs > 0) {
                         if (exitDelayMs > 0L) delay(exitDelayMs)
                         exitProgress.animateTo(
                             targetValue = 1f,
@@ -1356,7 +1378,6 @@ fun Modifier.metroListEntrance(
             exitProgress.value <= 0.001f
         if (isSettledIdle) return@composed this
 
-        val animType = motionConfig.animationType
         this.graphicsLayer {
             val ep = exitProgress.value
             val p = progress.value
@@ -1367,11 +1388,6 @@ fun Modifier.metroListEntrance(
                     (1f - ((ep - 0.72f) / 0.28f)).coerceIn(0f, 1f)
                 }
                 when (animType) {
-                    MetroAnimationType.TURNSTILE -> {
-                        rotationY = -ep * FEATHER_EXIT_ROTATION_DEG
-                        cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
                     MetroAnimationType.CLASSIC -> {
                         translationX = -ep * (36f * density)
                     }
@@ -1380,7 +1396,7 @@ fun Modifier.metroListEntrance(
                         scaleX = s
                         scaleY = s
                     }
-                    MetroAnimationType.TURNSTILE_WHOLE_PAGE,
+                    MetroAnimationType.TURNSTILE,
                     MetroAnimationType.FADE -> Unit
                 }
             } else if (p < 0.999f) {
@@ -1390,12 +1406,6 @@ fun Modifier.metroListEntrance(
                     (p / 0.18f).coerceIn(0f, 1f)
                 }
                 when (animType) {
-                    MetroAnimationType.TURNSTILE -> {
-                        rotationY = (1f - p) * FEATHER_ROTATION_DEG
-                        translationX = (1f - p) * (FEATHER_SLIDE_DP * density)
-                        cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
                     MetroAnimationType.CLASSIC -> {
                         translationX = (1f - p) * (36f * density)
                     }
@@ -1404,7 +1414,7 @@ fun Modifier.metroListEntrance(
                         scaleX = s
                         scaleY = s
                     }
-                    MetroAnimationType.TURNSTILE_WHOLE_PAGE,
+                    MetroAnimationType.TURNSTILE,
                     MetroAnimationType.FADE -> Unit
                 }
             }

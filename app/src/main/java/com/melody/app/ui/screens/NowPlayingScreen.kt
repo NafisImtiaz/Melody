@@ -208,6 +208,7 @@ fun NowPlayingScreen(
     val currentOnNext by rememberUpdatedState(onNext)
     val currentOnPrevious by rememberUpdatedState(onPrevious)
     val currentShowLyrics by rememberUpdatedState(showLyrics)
+    val currentOnSeek by rememberUpdatedState(onSeek)
 
     var lastSyncedQueueIndex by remember { mutableIntStateOf(safeIndex) }
     var lastSyncedTrackId by remember { mutableStateOf(track?.id) }
@@ -490,7 +491,7 @@ fun NowPlayingScreen(
                                                                     onDoubleTap = { offset ->
                                                                         val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
                                                                         val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
-                                                                        onSeek(target)
+                                                                        currentOnSeek(target)
                                                                     }
                                                                 )
                                                             }
@@ -909,7 +910,7 @@ fun NowPlayingScreen(
                                                                         onDoubleTap = { offset ->
                                                                             val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
                                                                             val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
-                                                                            onSeek(target)
+                                                                            currentOnSeek(target)
                                                                         }
                                                                     )
                                                                 }

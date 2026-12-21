@@ -33,6 +33,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"NafisImtiaz/Melody\"")
         ndk {
+            // Intentional: targets arm64-v8a to keep bundled native libs (libdecent_usb_audio, taglib, ffmpeg) compact.
             abiFilters += "arm64-v8a"
         }
     }
@@ -57,7 +58,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val allowDebugFallbackForRelease = (findProperty("melody.allowDebugReleaseSigning") as? String)
+                ?.equals("true", ignoreCase = true) == true
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (allowDebugFallbackForRelease) signingConfigs.getByName("debug") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

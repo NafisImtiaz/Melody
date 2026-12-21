@@ -99,6 +99,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
@@ -164,7 +165,7 @@ fun MetroPanoramaScaffold(
     val motionConfig = LocalMetroMotionConfig.current
     val isCompactLandscape = rememberIsCompactLandscape()
     val effectiveRealPageCount = realPageCount.coerceAtLeast(1)
-    val parallaxMultiplier = motionConfig.parallaxStrength.multiplier
+    val parallaxMultiplier = WP8_DEFAULT_PARALLAX_MULTIPLIER
     val swipeSettleMs = motionConfig.scaleDuration(WP8_PANORAMA_SWIPE_SETTLE_MS, isPage = true)
     val panoramaFlingBehavior = PagerDefaults.flingBehavior(
         state = pagerState,
@@ -541,7 +542,7 @@ internal fun computeCircularPanoramaTitleOffsetsPx(
  * Computes the horizontal swipe parallax offset for the Home Panorama title ("melody").
  * Moves slowly left across panorama pages while mathematically guaranteeing that at least
  * the last 2.5 characters (>= 45% of measured width) remain visible on the last panorama tab
- * regardless of screen width or [MetroParallaxStrength].
+ * regardless of screen width or parallax multiplier.
  */
 internal fun computePanoramaTitleSwipeOffsetPx(
     pageOffset: Float,
@@ -791,46 +792,9 @@ fun MetroPivotHeader(
         return
     }
 
-    val scrollState = rememberScrollState()
     val totalSlots = if (isCircular) tabs.size * 3 else tabs.size
     val tabPositions = remember(tabs, isCircular) { FloatArray(totalSlots) { -1f } }
-    var placedCount by remember(tabs, isCircular) { mutableIntStateOf(0) }
-    var layoutVersion by remember(tabs, isCircular) { mutableIntStateOf(0) }
-
-    LaunchedEffect(pagerState, tabs, isCircular) {
-        snapshotFlow {
-            if (tabs.isEmpty() || placedCount < totalSlots) return@snapshotFlow null
-            @Suppress("UNUSED_VARIABLE")
-            val version = layoutVersion
-            if (isCircular) {
-                val logicalBase = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
-                val raw = logicalBase.toFloat() + pagerState.currentPageOffsetFraction
-                val n = tabs.size.toFloat()
-                val wrapped = ((raw % n) + n) % n
-                val targetIndex = tabs.size.toFloat() + wrapped
-                val floorIdx = floor(targetIndex).toInt().coerceIn(0, totalSlots - 1)
-                val ceilIdx = ceil(targetIndex).toInt().coerceIn(0, totalSlots - 1)
-                val x0 = tabPositions[floorIdx]
-                val x1 = tabPositions[ceilIdx]
-                val baseX = tabPositions[0]
-                if (x0 < 0f || x1 < 0f || baseX < 0f) return@snapshotFlow null
-                val frac = targetIndex - floorIdx
-                val targetX = x0 + (x1 - x0) * frac
-                (targetX - baseX).roundToInt().coerceIn(0, scrollState.maxValue)
-            } else {
-                computePivotScrollTarget(
-                    tabPositions = tabPositions,
-                    currentPage = pagerState.currentPage,
-                    currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
-                    maxScroll = scrollState.maxValue
-                )
-            }
-        }.collect { targetScroll ->
-            if (targetScroll != null && scrollState.value != targetScroll) {
-                scrollState.scrollTo(targetScroll)
-            }
-        }
-    }
+    val maxScrollPx = remember(tabs, isCircular) { FloatArray(1) }
 
     Column(
         modifier = modifier.fillMaxWidth()
@@ -872,53 +836,120 @@ fun MetroPivotHeader(
         } else {
             MetroPivotTabStyle
         }
-        Row(
+        val horizontalPaddingDp = 20.dp
+        val verticalPaddingDp = if (isCompactLandscape) 0.dp else 2.dp
+        val tabSpacingDp = if (isCompactLandscape) 18.dp else 24.dp
+        // Compute all tab positions synchronously during Layout and translate strictly inside
+        // graphicsLayer so Frame 0 (including Turnstile pre-composition) renders the active tab
+        // aligned at 20.dp with zero coroutine scroll lag, zero MutableState churn, and zero flicker.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 0.dp else 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 18.dp else 24.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .clipToBounds()
+                .padding(vertical = verticalPaddingDp)
         ) {
-            for (slotIndex in 0 until totalSlots) {
-                val logicalIndex = if (isCircular) slotIndex % tabs.size else slotIndex
-                val tab = tabs[logicalIndex]
-                Text(
-                    text = tab.lowercase(),
-                    style = pivotTabStyle,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .onPlaced { coords ->
-                            val x = coords.positionInParent().x
-                            if (tabPositions[slotIndex] != x) {
-                                val wasUnset = tabPositions[slotIndex] < 0f
-                                tabPositions[slotIndex] = x
-                                if (wasUnset) placedCount++
-                                layoutVersion++
-                            }
-                        }
-                        .graphicsLayer {
-                            val distance = if (isCircular) {
-                                val logicalBase = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
-                                val raw = logicalBase.toFloat() + pagerState.currentPageOffsetFraction
-                                val n = tabs.size.toFloat()
-                                val wrapped = ((raw % n) + n) % n
-                                val targetIndex = tabs.size.toFloat() + wrapped
-                                minOf(
-                                    abs(targetIndex - slotIndex),
-                                    abs((targetIndex - tabs.size) - slotIndex)
-                                ).coerceIn(0f, 1f)
+            Layout(
+                content = {
+                    for (slotIndex in 0 until totalSlots) {
+                        val logicalIndex = if (isCircular) slotIndex % tabs.size else slotIndex
+                        val tab = tabs[logicalIndex]
+                        Text(
+                            text = tab.lowercase(),
+                            style = pivotTabStyle,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    val distance = if (isCircular) {
+                                        val logicalBase = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+                                        val raw = logicalBase.toFloat() + pagerState.currentPageOffsetFraction
+                                        val n = tabs.size.toFloat()
+                                        val wrapped = ((raw % n) + n) % n
+                                        val targetIndex = tabs.size.toFloat() + wrapped
+                                        minOf(
+                                            abs(targetIndex - slotIndex),
+                                            abs((targetIndex - tabs.size) - slotIndex)
+                                        ).coerceIn(0f, 1f)
+                                    } else {
+                                        val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                        abs(pageOffset - slotIndex).coerceIn(0f, 1f)
+                                    }
+                                    alpha = 1f - 0.62f * distance
+                                }
+                                .clickable { onSelectTab(logicalIndex) }
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        clip = false
+                        val targetScroll = if (tabs.isEmpty()) {
+                            0f
+                        } else if (isCircular) {
+                            val logicalBase = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+                            val raw = logicalBase.toFloat() + pagerState.currentPageOffsetFraction
+                            val n = tabs.size.toFloat()
+                            val wrapped = ((raw % n) + n) % n
+                            val targetIndex = tabs.size.toFloat() + wrapped
+                            val floorIdx = floor(targetIndex).toInt().coerceIn(0, totalSlots - 1)
+                            val ceilIdx = ceil(targetIndex).toInt().coerceIn(0, totalSlots - 1)
+                            val x0 = tabPositions[floorIdx]
+                            val x1 = tabPositions[ceilIdx]
+                            if (x0 < 0f || x1 < 0f) {
+                                0f
                             } else {
-                                val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                                abs(pageOffset - slotIndex).coerceIn(0f, 1f)
+                                val frac = targetIndex - floorIdx
+                                (x0 + (x1 - x0) * frac).coerceIn(0f, maxScrollPx[0])
                             }
-                            alpha = 1f - 0.62f * distance
+                        } else {
+                            computePivotScrollTarget(
+                                tabPositions = tabPositions,
+                                currentPage = pagerState.currentPage,
+                                currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                maxScroll = maxScrollPx[0].roundToInt()
+                            )?.toFloat() ?: 0f
                         }
-                        .clickable { onSelectTab(logicalIndex) }
-                        .padding(vertical = 2.dp)
+                        translationX = -targetScroll
+                    }
+            ) { measurables, constraints ->
+                val startPadPx = horizontalPaddingDp.roundToPx()
+                val endPadPx = horizontalPaddingDp.roundToPx()
+                val spacingPx = tabSpacingDp.roundToPx()
+                val childConstraints = constraints.copy(
+                    minWidth = 0,
+                    maxWidth = androidx.compose.ui.unit.Constraints.Infinity,
+                    minHeight = 0
                 )
+                val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(measurables.size)
+                var cursorX = 0
+                var maxHeight = 0
+                measurables.forEachIndexed { index, measurable ->
+                    val p = measurable.measure(childConstraints)
+                    placeables.add(p)
+                    if (index < tabPositions.size) {
+                        tabPositions[index] = cursorX.toFloat()
+                    }
+                    cursorX += p.width
+                    if (index < measurables.lastIndex) {
+                        cursorX += spacingPx
+                    }
+                    if (p.height > maxHeight) {
+                        maxHeight = p.height
+                    }
+                }
+                val totalContentWidth = startPadPx + cursorX + endPadPx
+                val viewportWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else totalContentWidth
+                maxScrollPx[0] = (totalContentWidth - viewportWidth).coerceAtLeast(0).toFloat()
+                layout(viewportWidth, maxHeight) {
+                    placeables.forEachIndexed { index, placeable ->
+                        val x = startPadPx + (tabPositions.getOrNull(index)?.roundToInt() ?: 0)
+                        val y = (maxHeight - placeable.height) / 2
+                        placeable.placeRelative(x = x, y = y)
+                    }
+                }
             }
         }
     }
@@ -2193,23 +2224,17 @@ fun MetroSlider(
     enabled: Boolean = true
 ) {
     val colors = LocalMetroColors.current
-    val density = LocalDensity.current
     val currentOnValueChange by rememberUpdatedState(onValueChange)
-    var widthPx by remember { mutableIntStateOf(0) }
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     val thumbWidthDp = 10.dp
     val thumbHeightDp = 22.dp
-    val thumbWidthPx = with(density) { thumbWidthDp.toPx() }
-    val usablePx = (widthPx.toFloat() - thumbWidthPx).coerceAtLeast(1f)
-    val thumbOffsetPx = (fraction * usablePx).roundToInt()
 
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = modifier
             .fillMaxWidth()
             .height(32.dp)
-            .onSizeChanged { widthPx = it.width }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
@@ -2242,11 +2267,27 @@ fun MetroSlider(
                 .height(4.dp)
                 .background(if (enabled) colors.accent else colors.onBackgroundMuted)
         )
-        // Sharp rectangular thumb
+        // Sharp rectangular thumb placed directly from layout constraints (no frame-0 jump)
         Box(
             modifier = Modifier
-                .offset { IntOffset(thumbOffsetPx, 0) }
-                .size(width = thumbWidthDp, height = thumbHeightDp)
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val thumbW = thumbWidthDp.roundToPx()
+                    val thumbH = thumbHeightDp.roundToPx()
+                    val placeable = measurable.measure(
+                        constraints.copy(
+                            minWidth = thumbW,
+                            maxWidth = thumbW,
+                            minHeight = thumbH,
+                            maxHeight = thumbH
+                        )
+                    )
+                    val usableW = (constraints.maxWidth - thumbW).coerceAtLeast(0)
+                    val x = (fraction * usableW).roundToInt()
+                    layout(constraints.maxWidth, thumbH) {
+                        placeable.placeRelative(x = x, y = 0)
+                    }
+                }
                 .background(if (enabled) colors.onBackground else colors.onBackgroundMuted)
         )
     }

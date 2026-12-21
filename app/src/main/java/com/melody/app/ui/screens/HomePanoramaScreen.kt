@@ -93,6 +93,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -138,7 +139,6 @@ import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroEaseOut
 import com.melody.app.ui.metro.MetroPivotEaseOut
 import com.melody.app.ui.metro.WP8_PANORAMA_SWIPE_SETTLE_MS
-import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
@@ -288,8 +288,7 @@ fun HomePanoramaScreen(
     val motionConfig = LocalMetroMotionConfig.current
     val isCompactLandscape = rememberIsCompactLandscape()
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
-    val featherEnabled = effectiveAnimationsEnabled &&
-        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+    val featherEnabled = effectiveAnimationsEnabled
     val initialLogicalPage = initialPage.coerceIn(0, HOME_PANORAMA_PAGE_COUNT - 1)
     val pagerState = rememberPagerState(
         initialPage = HOME_PANORAMA_START_CYCLE * HOME_PANORAMA_PAGE_COUNT + initialLogicalPage,
@@ -514,6 +513,9 @@ fun HomePanoramaScreen(
         }
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.melody.app.ui.metro.LocalMetroTurnstileEnterProgress provides null
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         MetroPanoramaScaffold(
             title = "melody",
@@ -638,6 +640,7 @@ fun HomePanoramaScreen(
                 onDismissRequest = { showSleepTimerDialog = false }
             )
         }
+    }
     }
 }
 
@@ -873,6 +876,7 @@ private fun PanoramaNowPlayingPane(
                             }
                         }
 
+                        val currentOnSeek by rememberUpdatedState(onSeek)
                         if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Canvas(
@@ -883,7 +887,7 @@ private fun PanoramaNowPlayingPane(
                                             detectTapGestures { offset ->
                                                 if (durationMs > 0L) {
                                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                                    onSeek((frac * durationMs).toLong())
+                                                    currentOnSeek((frac * durationMs).toLong())
                                                 }
                                             }
                                         }
@@ -946,7 +950,7 @@ private fun PanoramaNowPlayingPane(
                                             detectTapGestures { offset ->
                                                 if (durationMs > 0L) {
                                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                                    onSeek((frac * durationMs).toLong())
+                                                    currentOnSeek((frac * durationMs).toLong())
                                                 }
                                             }
                                         }
@@ -1434,6 +1438,7 @@ private fun PanoramaNowPlayingPane(
                 (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
 
+            val currentOnSeek by rememberUpdatedState(onSeek)
             if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
                 Column(
                     modifier = Modifier
@@ -1448,7 +1453,7 @@ private fun PanoramaNowPlayingPane(
                                 detectTapGestures { offset ->
                                     if (durationMs > 0L) {
                                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        onSeek((frac * durationMs).toLong())
+                                        currentOnSeek((frac * durationMs).toLong())
                                     }
                                 }
                             }
@@ -1515,7 +1520,7 @@ private fun PanoramaNowPlayingPane(
                                 detectTapGestures { offset ->
                                     if (durationMs > 0L) {
                                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        onSeek((frac * durationMs).toLong())
+                                        currentOnSeek((frac * durationMs).toLong())
                                     }
                                 }
                             }

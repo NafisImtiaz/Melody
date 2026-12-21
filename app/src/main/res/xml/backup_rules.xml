@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude local Room library DB (contains device-specific MediaStore IDs and non-portable SAF URIs) -->
+    <exclude domain="database" path="melody_library.db" />
+    <exclude domain="database" path="melody_library.db-wal" />
+    <exclude domain="database" path="melody_library.db-shm" />
+</full-backup-content>

@@ -70,7 +70,8 @@ class MediaScanner @Inject constructor(
         excludedFolders: List<String> = emptyList(),
         albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
         onBatch: (suspend (List<TrackEntity>) -> Unit)? = null,
-        onProgress: ((scanned: Int, total: Int) -> Unit)? = null
+        onProgress: ((scanned: Int, total: Int) -> Unit)? = null,
+        onAccessibleSafTrees: ((Set<String>) -> Unit)? = null
     ): List<TrackEntity> = withContext(Dispatchers.IO) {
         val normalizedExcludes = excludedFolders.map { it.trimEnd('/').lowercase() }.filter { it.isNotBlank() }
         fun isExcluded(folderPath: String): Boolean {
@@ -106,11 +107,15 @@ class MediaScanner @Inject constructor(
         }
         val genreById = if (mediaRows.isNotEmpty()) queryGenreMap() else emptyMap()
         val safCandidates = ArrayList<SafCandidate>()
+        val accessibleSafTrees = HashSet<String>()
         safTreeUris.forEach { treeUri ->
             runCatching { Uri.parse(treeUri) }.getOrNull()?.let { parsed ->
-                collectSafCandidates(parsed, safCandidates)
+                if (collectSafCandidates(parsed, safCandidates)) {
+                    accessibleSafTrees.add(treeUri)
+                }
             }
         }
+        onAccessibleSafTrees?.invoke(accessibleSafTrees)
 
         val totalCount = mediaRows.size + safCandidates.size
         var scannedCount = 0
@@ -147,10 +152,13 @@ class MediaScanner @Inject constructor(
 
     private fun buildDedupKey(fileName: String?, track: TrackEntity): String {
         val cleanName = fileName?.trim()?.lowercase().orEmpty()
+        val titleKey = track.title.trim().lowercase()
+        val artistKey = track.artist.trim().lowercase()
+        val albumKey = track.album.trim().lowercase()
         return if (cleanName.isNotBlank() && track.durationMs > 0L) {
-            "$cleanName|${track.durationMs / 1000L}"
+            "$cleanName|${track.durationMs / 1000L}|$titleKey|$artistKey|$albumKey"
         } else {
-            "${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}|${track.album.trim().lowercase()}"
+            "$titleKey|$artistKey|$albumKey"
         }
     }
 
@@ -479,47 +487,58 @@ class MediaScanner @Inject constructor(
     private fun collectSafCandidates(
         treeUri: Uri,
         out: MutableList<SafCandidate>
-    ) {
+    ): Boolean {
         val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
             ?.takeIf { runCatching { it.exists() }.getOrDefault(false) }
-            ?: return
+            ?: return false
         walkDocumentTreeCollect(root, root.name ?: "Folder", out)
+        return true
     }
 
     private fun walkDocumentTreeCollect(
-        dir: DocumentFile,
-        folderPath: String,
+        rootDir: DocumentFile,
+        rootFolderPath: String,
         out: MutableList<SafCandidate>
     ) {
-        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
-        val folderArt = runCatching {
-            children.firstOrNull {
-                val n = it.name?.lowercase() ?: ""
-                n in folderArtNames
-            }?.uri?.toString()
-        }.getOrNull()
-        val albumFallback = dir.name ?: "Folder"
+        val queue = ArrayDeque<Triple<DocumentFile, String, Int>>()
+        val visited = HashSet<String>()
+        visited.add(rootDir.uri.toString())
+        queue.addLast(Triple(rootDir, rootFolderPath, 0))
 
-        for (file in children) {
-            if (!runCatching { file.exists() }.getOrDefault(false)) continue
-            val isDir = runCatching { file.isDirectory }.getOrDefault(false)
-            if (isDir) {
-                walkDocumentTreeCollect(file, "$folderPath/${file.name ?: "sub"}", out)
-            } else {
-                runCatching {
-                    val name = file.name ?: return@runCatching
-                    val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext !in audioExtensions) return@runCatching
-                    out.add(
-                        SafCandidate(
-                            file = file,
-                            name = name,
-                            extLower = ext,
-                            folderPath = folderPath,
-                            albumFallback = albumFallback,
-                            folderArtUri = folderArt
+        while (queue.isNotEmpty()) {
+            val (dir, folderPath, depth) = queue.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            val folderArt = runCatching {
+                children.firstOrNull {
+                    val n = it.name?.lowercase() ?: ""
+                    n in folderArtNames
+                }?.uri?.toString()
+            }.getOrNull()
+            val albumFallback = dir.name ?: "Folder"
+
+            for (file in children) {
+                if (!runCatching { file.exists() }.getOrDefault(false)) continue
+                val isDir = runCatching { file.isDirectory }.getOrDefault(false)
+                if (isDir) {
+                    if (depth < MAX_SAF_TREE_DEPTH && visited.add(file.uri.toString())) {
+                        queue.addLast(Triple(file, "$folderPath/${file.name ?: "sub"}", depth + 1))
+                    }
+                } else {
+                    runCatching {
+                        val name = file.name ?: return@runCatching
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext !in audioExtensions) return@runCatching
+                        out.add(
+                            SafCandidate(
+                                file = file,
+                                name = name,
+                                extLower = ext,
+                                folderPath = folderPath,
+                                albumFallback = albumFallback,
+                                folderArtUri = folderArt
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -619,7 +638,18 @@ class MediaScanner @Inject constructor(
         return try {
             extractor.setDataSource(context, uri, null)
             if (extractor.trackCount > 0) {
-                val fmt = extractor.getTrackFormat(0)
+                var selectedFmt: MediaFormat? = null
+                for (trackIdx in 0 until extractor.trackCount) {
+                    val candidate = extractor.getTrackFormat(trackIdx)
+                    val mime = if (candidate.containsKey(MediaFormat.KEY_MIME)) {
+                        candidate.getString(MediaFormat.KEY_MIME)
+                    } else null
+                    if (mime != null && mime.startsWith("audio/", ignoreCase = true)) {
+                        selectedFmt = candidate
+                        break
+                    }
+                }
+                val fmt = selectedFmt ?: extractor.getTrackFormat(0)
                 val sr = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
                 val br = if (fmt.containsKey(MediaFormat.KEY_BIT_RATE)) fmt.getInteger(MediaFormat.KEY_BIT_RATE) / 1000 else 0
                 val dur = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) / 1000L else 0L
@@ -675,46 +705,51 @@ class MediaScanner @Inject constructor(
                     if (size < 0L) break
                     when (tag) {
                         "PROP" -> {
-                            val propLen = size.toInt().coerceAtLeast(0).coerceAtMost(64 * 1024)
+                            val propLen = minOf(size, MAX_DFF_PROP_BYTES).toInt()
                             val prop = ByteArray(propLen)
-                            if (!readExact(stream, prop, propLen)) break
+                            if (propLen > 0 && !readExact(stream, prop, propLen)) break
                             if (propLen >= 4 && prop[0] == 'S'.code.toByte() && prop[1] == 'N'.code.toByte() &&
                                 prop[2] == 'D'.code.toByte() && prop[3] == ' '.code.toByte()
                             ) {
                                 var p = 4
                                 while (p + 12 <= prop.size) {
                                     val subTag = String(prop, p, 4, Charsets.US_ASCII)
-                                    val subSize = beLong(prop, p + 4).toInt().coerceAtLeast(0)
+                                    val subSizeLong = beLong(prop, p + 4)
                                     val body = p + 12
-                                    if (body + subSize > prop.size) break
+                                    val available = (prop.size - body).toLong()
+                                    if (subSizeLong < 0L || subSizeLong > available) break
+                                    val subSize = subSizeLong.toInt()
                                     if (subTag == "FS  " && subSize >= 4) {
                                         sampleRate = beInt(prop, body)
                                     } else if (subTag == "CHNL" && subSize >= 2) {
                                         channels = ((prop[body].toInt() and 0xFF) shl 8) or (prop[body + 1].toInt() and 0xFF)
                                     }
-                                    p = body + if ((subSize and 1) != 0) subSize + 1 else subSize
+                                    val paddedSub = if ((subSizeLong and 1L) != 0L) subSizeLong + 1L else subSizeLong
+                                    val nextP = body.toLong() + paddedSub
+                                    if (nextP > prop.size.toLong()) break
+                                    p = nextP.toInt()
                                 }
                             }
-                            if ((size and 1L) != 0L) stream.skip(1L)
+                            val unreadProp = (size - propLen.toLong()).coerceAtLeast(0L)
+                            val pad = if ((size and 1L) != 0L) 1L else 0L
+                            if (unreadProp + pad > 0L && !skipExact(stream, unreadProp + pad)) break
                         }
                         "DSD " -> {
                             dataBytes = size
                             break
                         }
                         else -> {
-                            val skipCount = if ((size and 1L) != 0L) size + 1L else size
-                            var rem = skipCount
-                            while (rem > 0L) {
-                                val skipped = stream.skip(rem)
-                                if (skipped <= 0L) break
-                                rem -= skipped
-                            }
+                            val pad = if ((size and 1L) != 0L && size < Long.MAX_VALUE) 1L else 0L
+                            val skipCount = size + pad
+                            if (skipCount > 0L && !skipExact(stream, skipCount)) break
                         }
                     }
                 }
                 if (sampleRate <= 0 || channels <= 0) return null
-                val samplesPerCh = (dataBytes / channels.toLong()) * 8L
-                val durationMs = (samplesPerCh * 1000L) / sampleRate.toLong()
+                val bytesPerCh = dataBytes / channels.toLong()
+                val samplesPerCh = if (bytesPerCh > Long.MAX_VALUE / 8L) Long.MAX_VALUE else bytesPerCh * 8L
+                val srLong = sampleRate.toLong()
+                val durationMs = (samplesPerCh / srLong) * 1000L + ((samplesPerCh % srLong) * 1000L) / srLong
                 val bitrateKbps = ((sampleRate.toLong() * channels.toLong()) / 1000L).toInt()
                 val formatLabel = when (sampleRate) {
                     2_822_400 -> "DSD64"
@@ -788,7 +823,8 @@ class MediaScanner @Inject constructor(
         if (sampleRate <= 0) return null
         val metadataOffset = leLong(header, 20).coerceAtLeast(0L)
         val sampleCountPerCh = leLong(header, 64).coerceAtLeast(0L)
-        val durationMs = (sampleCountPerCh * 1000L) / sampleRate.toLong()
+        val srLong = sampleRate.toLong()
+        val durationMs = (sampleCountPerCh / srLong) * 1000L + ((sampleCountPerCh % srLong) * 1000L) / srLong
         val bitrateKbps = ((sampleRate.toLong() * channels.toLong()) / 1000L).toInt()
         val formatLabel = when (sampleRate) {
             2_822_400 -> "DSD64"
@@ -938,5 +974,7 @@ class MediaScanner @Inject constructor(
 
     companion object {
         private const val SCAN_BATCH_SIZE = 50
+        private const val MAX_SAF_TREE_DEPTH = 32
+        private const val MAX_DFF_PROP_BYTES = 64L * 1024L
     }
 }

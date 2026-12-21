@@ -15,8 +15,11 @@ data class CueTrack(
  */
 object CueParser {
 
+    private val INDEX_01_REGEX = Regex("""^INDEX\s+01\s+(.+)$""", RegexOption.IGNORE_CASE)
+
     fun parse(content: String): List<CueTrack> {
-        if (content.isBlank()) return emptyList()
+        val normalized = content.removePrefix("\uFEFF")
+        if (normalized.isBlank()) return emptyList()
 
         var albumTitle = "Unknown Album"
         var albumPerformer = "Unknown Artist"
@@ -28,8 +31,9 @@ object CueParser {
 
         fun unquote(s: String): String = s.trim().removeSurrounding("\"")
 
-        content.lineSequence().forEach { raw ->
+        normalized.lineSequence().forEach { raw ->
             val line = raw.trim()
+            val index01Match = if (currentTrackNum > 0) INDEX_01_REGEX.matchEntire(line) else null
             when {
                 line.startsWith("PERFORMER ", ignoreCase = true) -> {
                     val value = unquote(line.substringAfter(' '))
@@ -53,8 +57,8 @@ object CueParser {
                     currentTitle = "Track $currentTrackNum"
                     currentPerformer = albumPerformer
                 }
-                line.startsWith("INDEX 01 ", ignoreCase = true) && currentTrackNum > 0 -> {
-                    val timePart = line.substringAfter("01 ").trim()
+                index01Match != null -> {
+                    val timePart = index01Match.groupValues[1].trim()
                     val ms = parseCueTimestampMs(timePart)
                     tracks.add(
                         CueTrack(

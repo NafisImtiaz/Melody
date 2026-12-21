@@ -12,6 +12,7 @@ import com.melody.app.data.db.TrackEntity
 import com.melody.app.data.parser.M3uSerializer
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.data.scanner.MediaScanner
+import com.melody.app.data.scanner.TrackArtworkFetcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -45,7 +46,10 @@ class LibraryRepository @Inject constructor(
 
     suspend fun getTrackByUri(uri: String): TrackEntity? = dao.getTrackByUri(uri)
 
-    suspend fun deleteTrackById(trackId: Long) = dao.deleteTrackAndRefs(trackId)
+    suspend fun deleteTrackById(trackId: Long) {
+        dao.deleteTrackAndRefs(trackId)
+        TrackArtworkFetcher.invalidateTrackArtUri(trackId)
+    }
 
     suspend fun rescanLibrary(
         albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
@@ -57,6 +61,7 @@ class LibraryRepository @Inject constructor(
         if (!hasStoragePermission && folders.isEmpty()) {
             return
         }
+        val accessibleSafTrees = HashSet<String>()
         val scanned = scanner.scanAll(
             safTreeUris = folders,
             excludedFolders = excluded,
@@ -66,36 +71,54 @@ class LibraryRepository @Inject constructor(
                     dao.upsertTracksPreservingState(batch)
                 }
             },
-            onProgress = onProgress
+            onProgress = onProgress,
+            onAccessibleSafTrees = { accessibleSafTrees.addAll(it) }
         )
-        if (hasStoragePermission) {
-            val scannedUris = scanned.mapTo(HashSet(scanned.size)) { it.uri }
-            val existingIds = dao.getAllTrackIds()
-            val scannedIds = if (scannedUris.isEmpty()) {
-                emptySet()
-            } else {
-                dao.getAllTracksOnce()
-                    .asSequence()
-                    .filter { it.uri in scannedUris }
-                    .mapTo(HashSet(scannedUris.size)) { it.id }
+        TrackArtworkFetcher.clearTrackArtUriCache()
+
+        val scannedUris = scanned.mapTo(HashSet(scanned.size)) { it.uri }
+        val allExisting = dao.getAllTracksOnce()
+        val activeTreePrefixes = folders.map { it.trimEnd('/') + "/document/" }
+        val accessibleTreePrefixes = accessibleSafTrees.map { it.trimEnd('/') + "/document/" }
+
+        val staleIds = allExisting.asSequence()
+            .filter { track ->
+                if (track.uri in scannedUris) return@filter false
+                val isMediaStore = track.uri.startsWith("content://media/")
+                if (isMediaStore) {
+                    // Only prune MediaStore tracks when storage permission is granted
+                    hasStoragePermission
+                } else {
+                    // For SAF tracks, only prune if their tree was accessible during this scan
+                    // or is no longer in the user's configured SAF folder list (protects unmounted SD cards).
+                    val belongsToConfiguredTree = activeTreePrefixes.any { track.uri.startsWith(it) }
+                    !belongsToConfiguredTree || accessibleTreePrefixes.any { track.uri.startsWith(it) }
+                }
             }
-            val staleIds = existingIds.filter { it !in scannedIds }
-            if (staleIds.isNotEmpty()) {
-                dao.deleteTracksAndRefsChunked(staleIds)
-            }
+            .map { it.id }
+            .toList()
+        if (staleIds.isNotEmpty()) {
+            dao.deleteTracksAndRefsChunked(staleIds)
         }
     }
 
     suspend fun addExcludedFolder(path: String) {
-        val clean = path.trim()
+        val raw = path.trim()
+        if (raw.isBlank()) return
+        val clean = if (raw == "/") "/" else raw.trimEnd('/')
         if (clean.isBlank()) return
         dao.insertExcludedFolder(ExcludedFolderEntity(path = clean))
-        dao.deleteTracksByFolderPrefix(clean)
+        if (clean != "/") {
+            dao.deleteTracksByFolderPrefix(clean, escapeSqlLike(clean))
+            TrackArtworkFetcher.clearTrackArtUriCache()
+        }
     }
 
-    suspend fun removeExcludedFolder(path: String) {
+    suspend fun removeExcludedFolder(path: String, rescan: Boolean = true) {
         dao.deleteExcludedFolder(path)
-        rescanLibrary()
+        if (rescan) {
+            rescanLibrary()
+        }
     }
 
     suspend fun addSafFolder(
@@ -110,18 +133,32 @@ class LibraryRepository @Inject constructor(
 
     suspend fun removeSafFolder(treeUri: String) {
         dao.deleteSafFolder(treeUri)
+        val cleanTreeUri = treeUri.trimEnd('/')
+        if (cleanTreeUri.isNotBlank()) {
+            val orphanIds = dao.getTrackIdsBySafTreeUriPrefix(escapeSqlLike(cleanTreeUri))
+            if (orphanIds.isNotEmpty()) {
+                dao.deleteTracksAndRefsChunked(orphanIds)
+                orphanIds.forEach { TrackArtworkFetcher.invalidateTrackArtUri(it) }
+            }
+        }
     }
 
-    suspend fun toggleFavourite(track: TrackEntity) {
+    suspend fun toggleFavourite(track: TrackEntity): Boolean {
         val nextFav = !track.isFavourite
         val order = if (nextFav) dao.nextFavouriteOrder() else 0
         dao.setFavouriteWithOrder(track.id, nextFav, order)
+        return nextFav
     }
 
     suspend fun removeFavourites(trackIds: List<Long>) {
         if (trackIds.isEmpty()) return
-        dao.removeFavourites(trackIds)
+        dao.removeFavouritesChunked(trackIds)
     }
+
+    private fun escapeSqlLike(value: String): String =
+        value.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
 
     suspend fun reorderFavourites(orderedTrackIds: List<Long>) {
         if (orderedTrackIds.isEmpty()) return

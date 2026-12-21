@@ -35,12 +35,15 @@ class DirectUsbVolumeAudioSink(
     private var currentSmoothedGain = 1.0
     private var scaledBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+    private var pendingScaledBuffer: ByteBuffer? = null
+    private var pendingEndGain: Double = 1.0
 
     override fun configure(
         inputFormat: Format,
         specifiedBufferSize: Int,
         outputChannels: IntArray?
     ) {
+        pendingScaledBuffer = null
         configuredSampleRate = inputFormat.sampleRate.coerceAtLeast(8000)
         configuredChannels = inputFormat.channelCount.coerceAtLeast(1)
         configuredEncoding = inputFormat.pcmEncoding
@@ -49,15 +52,29 @@ class DirectUsbVolumeAudioSink(
     }
 
     override fun flush() {
+        pendingScaledBuffer = null
         scaledBuffer.clear()
         currentSmoothedGain = volumeController.getDigitalLinearGain()
         super.flush()
     }
 
     override fun handleDiscontinuity() {
+        pendingScaledBuffer = null
         scaledBuffer.clear()
         currentSmoothedGain = volumeController.getDigitalLinearGain()
         super.handleDiscontinuity()
+    }
+
+    override fun reset() {
+        pendingScaledBuffer = null
+        scaledBuffer.clear()
+        super.reset()
+    }
+
+    override fun release() {
+        pendingScaledBuffer = null
+        scaledBuffer.clear()
+        super.release()
     }
 
     override fun handleBuffer(
@@ -65,6 +82,17 @@ class DirectUsbVolumeAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int
     ): Boolean {
+        val pending = pendingScaledBuffer
+        if (pending != null) {
+            val consumed = super.handleBuffer(pending, presentationTimeUs, encodedAccessUnitCount)
+            if (consumed) {
+                currentSmoothedGain = pendingEndGain
+                pendingScaledBuffer = null
+                buffer.position(buffer.limit())
+            }
+            return consumed
+        }
+
         if (!applyUpstreamDigitalGain ||
             !isDirectUsbActiveProvider() ||
             volumeController.state.value.mode != DirectUsbVolumeMode.DIGITAL_32BIT ||
@@ -153,7 +181,11 @@ class DirectUsbVolumeAudioSink(
         val consumed = super.handleBuffer(scaledBuffer, presentationTimeUs, encodedAccessUnitCount)
         if (consumed) {
             currentSmoothedGain = gain
+            pendingScaledBuffer = null
             buffer.position(buffer.limit())
+        } else {
+            pendingScaledBuffer = scaledBuffer
+            pendingEndGain = gain
         }
         return consumed
     }

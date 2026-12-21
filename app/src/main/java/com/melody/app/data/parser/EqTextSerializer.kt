@@ -97,7 +97,8 @@ object EqTextSerializer {
     }
 
     fun parseFromText(raw: String): Result<ImportedEqData> {
-        if (raw.isBlank()) {
+        val normalized = raw.removePrefix("\uFEFF")
+        if (normalized.isBlank()) {
             return Result.failure(IllegalArgumentException("EQ file is empty"))
         }
 
@@ -105,7 +106,7 @@ object EqTextSerializer {
         val gains = FloatArray(STANDARD_FREQS.size)
         var parsedBands = 0
 
-        for (rawLine in raw.lineSequence()) {
+        for (rawLine in normalized.lineSequence()) {
             val line = rawLine.substringBefore('#').trim()
             if (line.isEmpty()) continue
 
@@ -222,14 +223,15 @@ object EqTextSerializer {
     }
 
     fun parseParametricFromText(raw: String): Result<ImportedParametricEqData> {
-        if (raw.isBlank()) {
+        val normalized = raw.removePrefix("\uFEFF")
+        if (normalized.isBlank()) {
             return Result.failure(IllegalArgumentException("EQ file is empty"))
         }
 
         var preAmpDb = 0f
         val parsedBands = ArrayList<EqBandConfig>(DspConfig.MAX_EQ_BANDS)
 
-        for (rawLine in raw.lineSequence()) {
+        for (rawLine in normalized.lineSequence()) {
             val line = rawLine.substringBefore('#').trim()
             if (line.isEmpty()) continue
 

@@ -1443,7 +1443,8 @@ private fun VerticalEqFaderColumn(
     val currentOnGainChange by rememberUpdatedState(onGainChange)
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
-    var trackHeightPx by remember { mutableIntStateOf(1) }
+    val trackHeightDp = 172.dp
+    val trackHeightPx = with(density) { trackHeightDp.toPx() }
     val lastGainRef = remember { floatArrayOf(band.gainDb) }
     lastGainRef[0] = band.gainDb
 
@@ -1452,7 +1453,7 @@ private fun VerticalEqFaderColumn(
     val topFraction = (12f - clampedGain) / 24f
     val thumbHeightDp = 14.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-    val usablePx = (trackHeightPx.toFloat() - thumbHeightPx).coerceAtLeast(1f)
+    val usablePx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
     val thumbTopPx = (topFraction * usablePx).roundToInt()
 
     Column(
@@ -1474,8 +1475,7 @@ private fun VerticalEqFaderColumn(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(172.dp)
-                .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1) }
+                .height(trackHeightDp)
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectTapGestures(

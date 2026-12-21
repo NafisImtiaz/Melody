@@ -22,7 +22,7 @@ object LrcParser {
     private val MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
 
     fun cleanLineText(raw: String): String {
-        var cleaned = TIME_REGEX.replace(raw, "")
+        var cleaned = TIME_REGEX.replace(raw.removePrefix("\uFEFF"), "")
         cleaned = BG_WRAPPER_REGEX.replace(cleaned, "$1")
         cleaned = cleaned.trim()
         while (true) {
@@ -36,17 +36,26 @@ object LrcParser {
     }
 
     fun parse(content: String): List<LrcLine> {
-        if (content.isBlank()) return emptyList()
+        val normalized = content.removePrefix("\uFEFF")
+        if (normalized.isBlank()) return emptyList()
 
+        // Pre-scan [offset:+/-ms] so it applies globally regardless of line position
         var offsetMs = 0L
-        val lines = mutableListOf<LrcLine>()
+        val rawLines = normalized.lines()
+        for (rawLine in rawLines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            OFFSET_REGEX.find(trimmed)?.let { match ->
+                offsetMs = match.groupValues[1].toLongOrNull() ?: 0L
+            }
+        }
 
-        content.lineSequence().forEach { rawLine ->
+        val lines = mutableListOf<LrcLine>()
+        rawLines.forEach { rawLine ->
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) return@forEach
 
-            OFFSET_REGEX.find(trimmed)?.let { match ->
-                offsetMs = match.groupValues[1].toLongOrNull() ?: 0L
+            if (OFFSET_REGEX.containsMatchIn(trimmed) && !TIME_REGEX.containsMatchIn(trimmed)) {
                 return@forEach
             }
 

@@ -229,7 +229,6 @@ class MainActivity : ComponentActivity() {
             val albumGradientEnabled by vm.albumGradientEnabled.collectAsState()
             val animationsEnabled by vm.animationsEnabled.collectAsState()
             val animationType by vm.animationType.collectAsState()
-            val parallaxStrength by vm.parallaxStrength.collectAsState()
 
             var appOpenTrigger by rememberSaveable { mutableIntStateOf(0) }
             var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
@@ -258,13 +257,11 @@ class MainActivity : ComponentActivity() {
 
             val motionConfig = remember(
                 animationsEnabled,
-                animationType,
-                parallaxStrength
+                animationType
             ) {
                 MetroMotionConfig(
                     enabled = animationsEnabled,
-                    animationType = animationType,
-                    parallaxStrength = parallaxStrength
+                    animationType = animationType
                 )
             }
             val nowPlayingControlStyle by vm.nowPlayingControlStyle.collectAsState()
@@ -320,11 +317,18 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenDocumentTree()
             ) { uri ->
                 if (uri != null) {
-                    contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                    val name = DocumentFile.fromTreeUri(this, uri)?.name ?: "Music Folder"
+                    val persisted = runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }.isSuccess
+                    if (!persisted) {
+                        libraryStatusMessage = "folder does not grant persistent access"
+                        return@rememberLauncherForActivityResult
+                    }
+                    val name = runCatching { DocumentFile.fromTreeUri(this, uri)?.name }.getOrNull()
+                        ?: "Music Folder"
                     vm.addSafFolder(uri, name)
                 }
             }
@@ -335,7 +339,7 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) {
                     val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
                     val resolvedPath = when {
-                        docId == null -> DocumentFile.fromTreeUri(this, uri)?.name ?: uri.toString()
+                        docId == null -> runCatching { DocumentFile.fromTreeUri(this, uri)?.name }.getOrNull() ?: uri.toString()
                         docId.startsWith("primary:") -> "/storage/emulated/0/" + docId.removePrefix("primary:").trimStart('/')
                         docId.contains(":") -> {
                             val parts = docId.split(":", limit = 2)
@@ -486,7 +490,7 @@ class MainActivity : ComponentActivity() {
                     slideUpFromBottomNext = false
                     slideDownToBottomNext = false
                     backStack = listOf(MelodyRoute.Home)
-                } else if (target != route) {
+                } else if (target != backStack.lastOrNull()) {
                     forwardNav = true
                     slideUpFromBottomNext = fromMiniPlayer && target is MelodyRoute.NowPlaying
                     slideDownToBottomNext = false
@@ -1311,9 +1315,7 @@ class MainActivity : ComponentActivity() {
                                             activeParametricPresetName = activeParametricPresetName,
                                             autoHeadroomDb = autoHeadroomDb,
                                             onBack = ::navigateBack,
-                                            onToggleEqEnabled = { enabled ->
-                                                vm.updateDspConfig(dspConfig.copy(eqEnabled = enabled))
-                                            },
+                                            onToggleEqEnabled = vm::setEqEnabled,
                                             onSetEqMode = vm::setEqMode,
                                             onBandGainChange = vm::setEqBandGain,
                                             onPreAmpChange = vm::setPreAmpDb,
@@ -1343,15 +1345,9 @@ class MainActivity : ComponentActivity() {
                                             onSetReplayGainMode = vm::setReplayGainMode,
                                             onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
                                             onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
-                                            onSetCrossfeedEnabled = { enabled ->
-                                                vm.updateDspConfig(dspConfig.copy(crossfeedEnabled = enabled))
-                                            },
-                                            onSetCrossfeedLevel = { level ->
-                                                vm.updateDspConfig(dspConfig.copy(crossfeedLevel = level.coerceIn(0f, 0.75f)))
-                                            },
-                                            onSetBalance = { bal ->
-                                                vm.updateDspConfig(dspConfig.copy(balance = bal.coerceIn(-1f, 1f)))
-                                            },
+                                            onSetCrossfeedEnabled = vm::setCrossfeedEnabled,
+                                            onSetCrossfeedLevel = vm::setCrossfeedLevel,
+                                            onSetBalance = vm::setStereoBalance,
                                             onSetMonoDownmixEnabled = vm::setMonoDownmixEnabled,
                                             onResetEffects = vm::resetEffects
                                         )
@@ -1361,6 +1357,7 @@ class MainActivity : ComponentActivity() {
                                         val playback by vm.playback.collectAsState()
                                         QueueScreen(
                                             queue = playback.queue,
+                                            queueItemIds = playback.queueItemIds,
                                             currentIndex = playback.currentIndex,
                                             onBack = ::navigateBack,
                                             onPlayAt = vm::skipToQueueIndex,
@@ -1475,7 +1472,6 @@ class MainActivity : ComponentActivity() {
                                                 artistWatermarkEnabled = artistWatermarkEnabled,
                                                 animationsEnabled = animationsEnabled,
                                                 animationType = animationType,
-                                                parallaxStrength = parallaxStrength,
                                                 startupTab = startupTab,
                                                 nowPlayingControlStyle = nowPlayingControlStyle,
                                                 wp10ButtonPlacement = wp10ButtonPlacement,
@@ -1539,7 +1535,6 @@ class MainActivity : ComponentActivity() {
                                                 onSetAlbumGradientEnabled = vm::setAlbumGradientEnabled,
                                                 onSetArtistWatermarkEnabled = vm::setArtistWatermarkEnabled,
                                                 onSetAnimationType = vm::setAnimationType,
-                                                onSetParallaxStrength = vm::setParallaxStrength,
                                                 onSetStartupTab = vm::setStartupTab,
                                                 onSetNowPlayingControlStyle = vm::setNowPlayingControlStyle,
                                                 onSetWp10ButtonPlacement = vm::setWp10ButtonPlacement,
@@ -1552,6 +1547,9 @@ class MainActivity : ComponentActivity() {
                                                 onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                                 onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                                 onUpdateDspConfig = vm::updateDspConfig,
+                                                onSetCrossfeedEnabled = vm::setCrossfeedEnabled,
+                                                onSetCrossfeedLevel = vm::setCrossfeedLevel,
+                                                onSetBalance = vm::setStereoBalance,
                                                 onSetAutoSwitchDsp = vm::setAutoSwitchDsp,
                                                 onToggleLinkCurrentDevice = vm::toggleLinkCurrentDevice,
                                                 onSetGaplessPlayback = vm::setGaplessPlayback,
@@ -1802,6 +1800,7 @@ class MainActivity : ComponentActivity() {
                             val playback by vm.playback.collectAsState()
                             MetroQueueBottomSheet(
                                 queue = playback.queue,
+                                queueItemIds = playback.queueItemIds,
                                 currentIndex = playback.currentIndex,
                                 onDismiss = { showQueueSheet = false },
                                 onPlayAt = vm::skipToQueueIndex,

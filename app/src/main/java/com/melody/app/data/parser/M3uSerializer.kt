@@ -17,7 +17,8 @@ object M3uSerializer {
     }
 
     fun parseUris(content: String): List<String> {
-        return content.lineSequence()
+        return content.removePrefix("\uFEFF")
+            .lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .toList()

@@ -120,6 +120,9 @@ interface MelodyDao {
     @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
     suspend fun getTrackByUri(uri: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE uri IN (:uris)")
+    suspend fun getTracksByUris(uris: List<String>): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     fun getTrackByIdSync(id: Long): TrackEntity?
 
@@ -131,7 +134,15 @@ interface MelodyDao {
 
     @Transaction
     suspend fun upsertTracksPreservingState(scanned: List<TrackEntity>) {
-        val existingByUri = getAllTracksOnce().associateBy { it.uri }
+        if (scanned.isEmpty()) return
+        val existingByUri = HashMap<String, TrackEntity>(scanned.size)
+        scanned.asSequence()
+            .map { it.uri }
+            .distinct()
+            .chunked(500)
+            .forEach { uriChunk ->
+                getTracksByUris(uriChunk).forEach { existingByUri[it.uri] = it }
+            }
         val toInsert = ArrayList<TrackEntity>()
         val toUpdate = ArrayList<TrackEntity>()
         for (track in scanned) {
@@ -139,12 +150,16 @@ interface MelodyDao {
             if (existing == null) {
                 toInsert.add(track)
             } else {
+                val preservedLrcPath = existing.lrcPath?.takeIf { it.contains("/lyrics/track_") }
+                    ?: track.lrcPath
+                    ?: existing.lrcPath
                 val merged = track.copy(
                     id = existing.id,
                     isFavourite = existing.isFavourite,
                     favouriteOrder = existing.favouriteOrder,
                     playCount = existing.playCount,
-                    lastPlayedAtMs = existing.lastPlayedAtMs
+                    lastPlayedAtMs = existing.lastPlayedAtMs,
+                    lrcPath = preservedLrcPath
                 )
                 if (merged != existing) {
                     toUpdate.add(merged)
@@ -166,6 +181,14 @@ interface MelodyDao {
 
     @Query("UPDATE tracks SET isFavourite = 0, favouriteOrder = 0 WHERE id IN (:trackIds)")
     suspend fun removeFavourites(trackIds: List<Long>)
+
+    @Transaction
+    suspend fun removeFavouritesChunked(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        trackIds.chunked(500).forEach { chunk ->
+            removeFavourites(chunk)
+        }
+    }
 
     @Query("UPDATE tracks SET favouriteOrder = :order WHERE id = :trackId")
     suspend fun updateFavouriteOrder(trackId: Long, order: Int)
@@ -296,6 +319,23 @@ interface MelodyDao {
     @Query("DELETE FROM excluded_folders WHERE path = :path")
     suspend fun deleteExcludedFolder(path: String)
 
-    @Query("DELETE FROM tracks WHERE folderPath LIKE :folderPrefix || '%'")
-    suspend fun deleteTracksByFolderPrefix(folderPrefix: String)
+    @Query(
+        """
+        SELECT id FROM tracks
+        WHERE folderPath = :folderPrefix COLLATE NOCASE
+           OR folderPath LIKE :escapedPrefix || '/%' ESCAPE '\'
+        """
+    )
+    suspend fun getTrackIdsByFolderPrefix(folderPrefix: String, escapedPrefix: String): List<Long>
+
+    @Transaction
+    suspend fun deleteTracksByFolderPrefix(folderPrefix: String, escapedPrefix: String) {
+        val ids = getTrackIdsByFolderPrefix(folderPrefix, escapedPrefix)
+        if (ids.isNotEmpty()) {
+            deleteTracksAndRefsChunked(ids)
+        }
+    }
+
+    @Query("SELECT id FROM tracks WHERE uri LIKE :escapedTreeUri || '/document/%' ESCAPE '\\'")
+    suspend fun getTrackIdsBySafTreeUriPrefix(escapedTreeUri: String): List<Long>
 }

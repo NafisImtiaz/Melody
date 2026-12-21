@@ -86,7 +86,6 @@ import com.melody.app.data.db.TrackEntity
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroMotionConfig
-import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
@@ -231,8 +230,7 @@ fun TrackCollectionScreen(
     val isCompactLandscape = rememberIsCompactLandscape()
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
-    val featherEnabled = effectiveAnimationsEnabled &&
-        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+    val featherEnabled = effectiveAnimationsEnabled
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val heroBoxHeight = if (isCompactLandscape) 144.dp else 232.dp
@@ -535,11 +533,13 @@ fun TrackCollectionScreen(
             color = colors.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(
-                start = 20.dp,
-                end = 20.dp,
-                top = if (isCompactLandscape) 4.dp else 8.dp,
-                bottom = if (headerSubtitle != null) 2.dp else if (isCompactLandscape) 4.dp else 10.dp
+            modifier = Modifier
+                .metroListEntrance(index = 0, enabled = featherEnabled)
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = if (isCompactLandscape) 4.dp else 8.dp,
+                    bottom = if (headerSubtitle != null) 2.dp else if (isCompactLandscape) 4.dp else 10.dp
             )
         )
         if (headerSubtitle != null) {
@@ -822,8 +822,7 @@ fun PlaylistDetailScreen(
     val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
-    val featherEnabled = effectiveAnimationsEnabled &&
-        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+    val featherEnabled = effectiveAnimationsEnabled
 
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedRemoveIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -1282,7 +1281,11 @@ fun PlaylistDetailScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 item(key = "playlist_detail_header") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(index = 0, enabled = featherEnabled)
+                    ) {
                         Text(
                             text = "PLAYLISTS",
                             style = MetroEyebrowStyle,
@@ -1890,8 +1893,7 @@ fun FolderDetailScreen(
     val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
-    val featherEnabled = effectiveAnimationsEnabled &&
-        motionConfig.animationType != MetroAnimationType.TURNSTILE_WHOLE_PAGE
+    val featherEnabled = effectiveAnimationsEnabled
 
     val subtitle = remember(tracks) {
         val countLabel = "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}"
@@ -1953,6 +1955,7 @@ fun FolderDetailScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .metroListEntrance(index = 0, enabled = featherEnabled)
                 .padding(
                     start = 20.dp,
                     end = 20.dp,

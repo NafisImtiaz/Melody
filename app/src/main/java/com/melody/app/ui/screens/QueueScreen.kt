@@ -107,7 +107,8 @@ fun QueueScreen(
     onClearQueue: () -> Unit = {},
     onSaveAsPlaylist: (String) -> Unit,
     isSheet: Boolean = false,
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    queueItemIds: List<Long> = emptyList()
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -160,14 +161,20 @@ fun QueueScreen(
         }
     }
 
-    val itemKeys = remember(queue) {
-        val seen = HashMap<Long, Int>(queue.size)
-        queue.map { track ->
-            val occ = seen.getOrDefault(track.id, 0)
-            seen[track.id] = occ + 1
-            "${track.id}_$occ"
+    val itemKeys = remember(queue, queueItemIds) {
+        if (queueItemIds.size == queue.size && queueItemIds.distinct().size == queue.size) {
+            queueItemIds.map { "slot_$it" }
+        } else {
+            val seen = HashMap<Long, Int>(queue.size)
+            queue.map { track ->
+                val occ = seen.getOrDefault(track.id, 0)
+                seen[track.id] = occ + 1
+                "${track.id}_$occ"
+            }
         }
     }
+    val currentQueue by rememberUpdatedState(queue)
+    val currentItemKeys by rememberUpdatedState(itemKeys)
 
     Column(
         modifier = if (isSheet) {
@@ -222,11 +229,12 @@ fun QueueScreen(
                     val itemWidthRef = remember { floatArrayOf(1080f) }
                     val latestIdx by rememberUpdatedState(idx)
                     val latestTrack by rememberUpdatedState(track)
+                    val latestIsDragging by rememberUpdatedState(isDragging)
 
                     fun dismissItem(targetX: Float) {
                         if (isDismissing) return
                         isDismissing = true
-                        val removeIdx = latestIdx
+                        val expectedKey = itemKey
                         val removeTrack = latestTrack
                         scope.launch {
                             val slideOutMs = currentMotionConfig.scaleDuration(160)
@@ -238,8 +246,15 @@ fun QueueScreen(
                             } else {
                                 swipeOffsetX.snapTo(targetX)
                             }
-                            removedEntry = removeIdx to removeTrack
-                            onRemoveAt(removeIdx)
+                            val liveKeyIdx = currentItemKeys.indexOf(expectedKey)
+                            val targetIdx = if (liveKeyIdx in currentQueue.indices) liveKeyIdx else latestIdx
+                            if (targetIdx in currentQueue.indices && currentQueue[targetIdx].id == removeTrack.id) {
+                                removedEntry = targetIdx to removeTrack
+                                onRemoveAt(targetIdx)
+                            } else {
+                                isDismissing = false
+                                swipeOffsetX.snapTo(0f)
+                            }
                         }
                     }
 
@@ -311,7 +326,7 @@ fun QueueScreen(
                                         localSwipeX = swipeOffsetX.value
                                     },
                                     onHorizontalDrag = { change, dragAmount ->
-                                        if (isDragging || isDismissing) return@detectHorizontalDragGestures
+                                        if (latestIsDragging || isDismissing) return@detectHorizontalDragGestures
                                         change.consume()
                                         localSwipeX += dragAmount
                                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -541,7 +556,8 @@ fun MetroQueueBottomSheet(
     onUndoRemove: (Int, TrackEntity) -> Unit = { _, _ -> },
     onClearAfterCurrent: () -> Unit,
     onClearQueue: () -> Unit = {},
-    onSaveAsPlaylist: (String) -> Unit
+    onSaveAsPlaylist: (String) -> Unit,
+    queueItemIds: List<Long> = emptyList()
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -761,6 +777,7 @@ fun MetroQueueBottomSheet(
             )
             QueueScreen(
                 queue = queue,
+                queueItemIds = queueItemIds,
                 currentIndex = currentIndex,
                 onBack = ::dismissAnimated,
                 onPlayAt = onPlayAt,

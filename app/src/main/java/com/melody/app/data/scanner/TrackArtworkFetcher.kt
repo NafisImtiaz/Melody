@@ -21,7 +21,7 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import okio.Buffer
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 
 /**
  * Custom Coil 2 [Fetcher] handling structured `melody-art://track` URIs so embedded artwork
@@ -71,13 +71,34 @@ class TrackArtworkFetcher(
         private const val PARAM_MS = "ms"
         private const val PARAM_PRIO = "prio"
 
-        private val trackArtUriCache = ConcurrentHashMap<Long, String>()
+        private const val MAX_TRACK_ART_URI_CACHE_ENTRIES = 2048
+        private const val MAX_ARTWORK_STREAM_BYTES = 16 * 1024 * 1024
+
+        private val trackArtUriCacheLock = Any()
+        private val trackArtUriCache = object : LinkedHashMap<Long, String>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean =
+                size > MAX_TRACK_ART_URI_CACHE_ENTRIES
+        }
 
         fun registerTrackArtUri(trackId: Long, albumArtUri: String?) {
-            if (albumArtUri.isNullOrBlank()) {
+            synchronized(trackArtUriCacheLock) {
+                if (albumArtUri.isNullOrBlank()) {
+                    trackArtUriCache.remove(trackId)
+                } else {
+                    trackArtUriCache[trackId] = albumArtUri
+                }
+            }
+        }
+
+        fun invalidateTrackArtUri(trackId: Long) {
+            synchronized(trackArtUriCacheLock) {
                 trackArtUriCache.remove(trackId)
-            } else {
-                trackArtUriCache[trackId] = albumArtUri
+            }
+        }
+
+        fun clearTrackArtUriCache() {
+            synchronized(trackArtUriCacheLock) {
+                trackArtUriCache.clear()
             }
         }
 
@@ -99,13 +120,17 @@ class TrackArtworkFetcher(
 
         fun resolveTrackArtworkBytes(context: Context, trackId: Long): ByteArray? {
             val appContext = context.applicationContext
-            val artUriStr = trackArtUriCache[trackId] ?: runCatching {
+            val artUriStr = synchronized(trackArtUriCacheLock) { trackArtUriCache[trackId] } ?: runCatching {
                 val entryPoint = EntryPointAccessors.fromApplication(
                     appContext,
                     ArtworkDaoEntryPoint::class.java
                 )
                 entryPoint.melodyDao().getTrackByIdSync(trackId)?.albumArtUri?.also { uri ->
-                    if (uri.isNotBlank()) trackArtUriCache[trackId] = uri
+                    if (uri.isNotBlank()) {
+                        synchronized(trackArtUriCacheLock) {
+                            trackArtUriCache[trackId] = uri
+                        }
+                    }
                 }
             }.getOrNull()
 
@@ -201,7 +226,17 @@ class TrackArtworkFetcher(
             return runCatching {
                 val uri = Uri.parse(uriString)
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.readBytes().takeIf { it.isNotEmpty() }
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_ARTWORK_STREAM_BYTES) return@use null
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray().takeIf { it.isNotEmpty() }
                 }
             }.getOrNull()
         }
