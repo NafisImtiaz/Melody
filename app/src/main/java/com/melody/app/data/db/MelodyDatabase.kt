@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         SafFolderEntity::class,
         ExcludedFolderEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class MelodyDatabase : RoomDatabase() {

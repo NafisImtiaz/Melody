@@ -36,6 +36,14 @@ object DatabaseModule {
         }
     }
 
+    private val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `playlists` ADD COLUMN `modifiedAtMs` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE `playlists` SET `modifiedAtMs` = `createdAtMs` WHERE `modifiedAtMs` = 0")
+            db.execSQL("ALTER TABLE `playlists` ADD COLUMN `pinnedAtMs` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMelodyDatabase(@ApplicationContext context: Context): MelodyDatabase {
@@ -43,7 +51,7 @@ object DatabaseModule {
             context,
             MelodyDatabase::class.java,
             "melody_library.db"
-        ).addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+        ).addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .fallbackToDestructiveMigrationFrom(1, 2, 3)
             .apply {
                 if (BuildConfig.DEBUG) {

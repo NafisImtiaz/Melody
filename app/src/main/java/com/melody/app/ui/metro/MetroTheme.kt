@@ -105,7 +105,7 @@ enum class MetroThemeMode(val label: String) {
 
 enum class MetroStartupTab(val pageIndex: Int, val label: String) {
     NOW_PLAYING(0, "now playing"),
-    COLLECTION(1, "collection"),
+    COLLECTION(1, "collections"),
     RECENT(2, "recent")
 }
 

@@ -295,7 +295,7 @@ fun HomePanoramaScreen(
         pageCount = { HOME_PANORAMA_VIRTUAL_PAGE_COUNT }
     )
     val currentLogicalPage = wrapPanoramaPageIndex(pagerState.currentPage, HOME_PANORAMA_PAGE_COUNT)
-    val panoramaTabs = remember { listOf("now playing", "collection", "recently added") }
+    val panoramaTabs = remember { listOf("now playing", "collections", "recently added") }
     val pagerScope = rememberCoroutineScope()
     var tabScrollJob by remember { mutableStateOf<Job?>(null) }
 
@@ -1817,7 +1817,7 @@ private fun PanoramaCollectionPane(
     ) {
         if (!isCompactLandscape) {
             Text(
-                text = "collection",
+                text = "collections",
                 style = MaterialTheme.typography.displayMedium,
                 color = colors.onBackground,
                 modifier = Modifier.padding(bottom = 12.dp)
@@ -1951,9 +1951,9 @@ private fun MetroRecentLiveTile(
         }
         val rng = Random(System.nanoTime() xor track.id)
         slideProgress.snapTo(0f)
-        delay(rng.nextLong(600L, 4800L))
+        delay(rng.nextLong(com.melody.app.ui.metro.LIVE_TILE_INITIAL_DELAY_MIN_MS, com.melody.app.ui.metro.LIVE_TILE_INITIAL_DELAY_MAX_MS))
         while (true) {
-            val peekDurationMs = motionConfig.scaleDuration(610)
+            val peekDurationMs = motionConfig.scaleDuration(com.melody.app.ui.metro.LIVE_TILE_SLIDE_MS)
             if (peekDurationMs > 0) {
                 slideProgress.animateTo(
                     targetValue = 0.38f,
@@ -1962,9 +1962,9 @@ private fun MetroRecentLiveTile(
             } else {
                 slideProgress.snapTo(0.38f)
             }
-            delay(rng.nextLong(2000L, 3800L))
+            delay(rng.nextLong(com.melody.app.ui.metro.LIVE_TILE_PEEK_HOLD_MIN_MS, com.melody.app.ui.metro.LIVE_TILE_PEEK_HOLD_MAX_MS))
 
-            val resetDurationMs = motionConfig.scaleDuration(610)
+            val resetDurationMs = motionConfig.scaleDuration(com.melody.app.ui.metro.LIVE_TILE_SLIDE_MS)
             if (resetDurationMs > 0) {
                 slideProgress.animateTo(
                     targetValue = 0f,
@@ -1973,7 +1973,7 @@ private fun MetroRecentLiveTile(
             } else {
                 slideProgress.snapTo(0f)
             }
-            delay(rng.nextLong(2600L, 5800L))
+            delay(rng.nextLong(com.melody.app.ui.metro.LIVE_TILE_REST_HOLD_MIN_MS, com.melody.app.ui.metro.LIVE_TILE_REST_HOLD_MAX_MS))
         }
     }
 

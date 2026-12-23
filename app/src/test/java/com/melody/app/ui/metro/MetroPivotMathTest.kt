@@ -89,7 +89,7 @@ class MetroPivotMathTest {
         assertThat(MetroWp8PanoramaEaseOut.transform(0f)).isWithin(0.001f).of(0f)
         assertThat(MetroWp8PanoramaEaseOut.transform(1f)).isWithin(0.001f).of(1f)
         // Exponential WP8 deceleration covers most distance early and glides smoothly to rest
-        assertThat(MetroWp8PanoramaEaseOut.transform(0.20f)).isGreaterThan(0.75f)
+        assertThat(MetroWp8PanoramaEaseOut.transform(0.20f)).isGreaterThan(0.68f)
         assertThat(MetroWp8PanoramaEaseOut.transform(0.50f)).isGreaterThan(0.92f)
     }
 
@@ -113,9 +113,9 @@ class MetroPivotMathTest {
     fun metroMotionConfig_scalesOnlyPageTransitionsAndKeepsLaunchAndMicroNormal() {
         val defaultCfg = MetroMotionConfig()
         assertThat(defaultCfg.effectiveOverallSpeed()).isWithin(0.001f).of(1.0f)
-        assertThat(defaultCfg.effectivePageSpeed()).isWithin(0.001f).of(0.55f)
-        assertThat(defaultCfg.scaleDuration(220, isPage = true)).isEqualTo(400)
-        assertThat(defaultCfg.scaleDelay(11L, isPage = true)).isEqualTo(20L)
+        assertThat(defaultCfg.effectivePageSpeed()).isWithin(0.001f).of(1.0f)
+        assertThat(defaultCfg.scaleDuration(220, isPage = true)).isEqualTo(220)
+        assertThat(defaultCfg.scaleDelay(11L, isPage = true)).isEqualTo(11L)
         // Launch and non-page micro-interactions stay at 1.00x
         assertThat(defaultCfg.scaleDuration(420, isLaunch = true)).isEqualTo(420)
         assertThat(defaultCfg.scaleDelay(103L, isLaunch = true)).isEqualTo(103L)

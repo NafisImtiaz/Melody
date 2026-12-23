@@ -15,6 +15,7 @@ import com.melody.app.data.scanner.MediaScanner
 import com.melody.app.data.scanner.TrackArtworkFetcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.inject.Inject
@@ -34,6 +35,8 @@ class LibraryRepository @Inject constructor(
     val mostPlayed: Flow<List<TrackEntity>> = dao.observeMostPlayed()
     val playHistory: Flow<List<TrackEntity>> = dao.observePlayHistory()
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+    val playlistTrackCounts: Flow<Map<Long, Int>> = dao.observePlaylistTrackCounts()
+        .map { rows -> rows.associate { it.playlistId to it.trackCount } }
     val eqPresets: Flow<List<EqPresetEntity>> = dao.observeEqPresets()
     val safFolders: Flow<List<SafFolderEntity>> = dao.observeSafFolders()
     val excludedFolders: Flow<List<ExcludedFolderEntity>> = dao.observeExcludedFolders()
@@ -238,6 +241,9 @@ class LibraryRepository @Inject constructor(
 
     suspend fun deletePlaylist(playlistId: Long) = dao.deletePlaylist(playlistId)
 
+    suspend fun setPlaylistPinned(playlistId: Long, pinned: Boolean): Boolean =
+        dao.setPlaylistPinned(playlistId, pinned)
+
     suspend fun saveEqPreset(preset: EqPresetEntity): Long = dao.upsertEqPreset(preset)
 
     suspend fun deleteEqPreset(id: Long) = dao.deleteEqPreset(id)
@@ -274,6 +280,9 @@ class LibraryRepository @Inject constructor(
                 JSONObject().apply {
                     put("name", p.name)
                     if (!p.coverArtUri.isNullOrBlank()) put("coverArtUri", p.coverArtUri)
+                    put("createdAtMs", p.createdAtMs)
+                    put("modifiedAtMs", p.modifiedAtMs)
+                    if (p.pinnedAtMs > 0L) put("pinnedAtMs", p.pinnedAtMs)
                     put("trackUris", urisArr)
                 }
             )
@@ -354,6 +363,7 @@ class LibraryRepository @Inject constructor(
         }
 
         val existingPlaylists = dao.observePlaylists().first().associateBy { it.name.lowercase() }
+        var pinnedCount = existingPlaylists.values.count { it.isPinned }
         var playlistsRestored = 0
         root.optJSONArray("playlists")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -370,8 +380,29 @@ class LibraryRepository @Inject constructor(
                 val existing = existingPlaylists[name.lowercase()]
                 val uniqueTrackIds = trackIds.distinct()
                 if (existing == null) {
-                    val newId = dao.insertPlaylist(PlaylistEntity(name = name, coverArtUri = coverUri))
-                    if (uniqueTrackIds.isNotEmpty()) dao.addTracksToPlaylist(newId, uniqueTrackIds)
+                    val now = System.currentTimeMillis()
+                    val createdAt = obj.optLong("createdAtMs", 0L).takeIf { it > 0L } ?: now
+                    val modifiedAt = obj.optLong("modifiedAtMs", 0L).takeIf { it > 0L } ?: createdAt
+                    val requestedPinnedAt = obj.optLong("pinnedAtMs", 0L).coerceAtLeast(0L)
+                    val pinnedAt = if (requestedPinnedAt > 0L && pinnedCount < PlaylistEntity.MAX_PINNED_PLAYLISTS) {
+                        pinnedCount++
+                        requestedPinnedAt
+                    } else {
+                        0L
+                    }
+                    val newId = dao.insertPlaylist(
+                        PlaylistEntity(
+                            name = name,
+                            createdAtMs = createdAt,
+                            coverArtUri = coverUri,
+                            modifiedAtMs = modifiedAt,
+                            pinnedAtMs = pinnedAt
+                        )
+                    )
+                    if (uniqueTrackIds.isNotEmpty()) {
+                        dao.addTracksToPlaylist(newId, uniqueTrackIds)
+                        dao.touchPlaylistModified(newId, modifiedAt)
+                    }
                     playlistsRestored++
                 } else if (uniqueTrackIds.isNotEmpty()) {
                     val existingIds = dao.observePlaylistTracks(existing.id).first().map { it.id }.toSet()

@@ -297,6 +297,7 @@ data class SettingsCategoryState(
     val showRemainingTime: Boolean = false,
     val showUpNextPreview: Boolean = true,
     val hiddenCollectionItems: Set<String> = emptySet(),
+    val scrollbarPosition: com.melody.app.ui.metro.CollectionScrollbarPosition = com.melody.app.ui.metro.CollectionScrollbarPosition.RIGHT,
     val outputDevice: ActiveOutputDevice,
     val isBitExact: Boolean = false,
     val isDirectUsbActive: Boolean = false,
@@ -361,6 +362,7 @@ class SettingsCategoryCallbacks(
     val onSetShowRemainingTime: (Boolean) -> Unit = {},
     val onSetShowUpNextPreview: (Boolean) -> Unit = {},
     val onOpenCollectionListSheet: () -> Unit = {},
+    val onSetScrollbarPosition: (com.melody.app.ui.metro.CollectionScrollbarPosition) -> Unit = {},
     val onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     val onSetRenegotiateOnDacConnect: (Boolean) -> Unit = {},
     val onUpdateDspConfig: (DspConfig) -> Unit = {},
@@ -439,6 +441,7 @@ fun SettingsCategoryScreen(
     val showRemainingTime = state.showRemainingTime
     val showUpNextPreview = state.showUpNextPreview
     val hiddenCollectionItems = state.hiddenCollectionItems
+    val scrollbarPosition = state.scrollbarPosition
     val outputDevice = state.outputDevice
     val isBitExact = state.isBitExact
     val isDirectUsbActive = state.isDirectUsbActive
@@ -888,6 +891,15 @@ fun SettingsCategoryScreen(
                                 valueLabel = collectionSummary,
                                 subtitle = "Show or hide recently played, most played, favorites, and folders on Home",
                                 onClick = callbacks.onOpenCollectionListSheet
+                            )
+
+                            MetroDropdownSelector(
+                                label = "scrollbar position",
+                                selectedLabel = scrollbarPosition.label,
+                                options = com.melody.app.ui.metro.CollectionScrollbarPosition.entries,
+                                optionLabel = { it.label },
+                                selectedOption = scrollbarPosition,
+                                onSelect = callbacks.onSetScrollbarPosition
                             )
                         }
                     }

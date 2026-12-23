@@ -59,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,7 +67,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -97,7 +100,11 @@ import com.melody.app.data.db.GenreSummary
 import com.melody.app.data.db.PlaylistEntity
 import com.melody.app.data.db.SafFolderEntity
 import com.melody.app.data.db.TrackEntity
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import com.melody.app.ui.metro.CollectionScrollbarPosition
 import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.viewmodel.CollectionScrollAnchor
+import com.melody.app.ui.viewmodel.CollectionScrollSlot
 import com.melody.app.ui.viewmodel.ScanProgress
 import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroAddToPlaylistDialog
@@ -106,8 +113,11 @@ import com.melody.app.ui.metro.MetroAlphabetJumpList
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroCollectionLiveTile
 import com.melody.app.ui.metro.MetroEaseOut
+import com.melody.app.ui.metro.MetroFastScrollbar
 import com.melody.app.ui.metro.MetroMenuOption
+import com.melody.app.ui.metro.MetroPinIcon
 import com.melody.app.ui.metro.MetroPivotEaseOut
 import com.melody.app.ui.metro.MetroPivotHeader
 import com.melody.app.ui.metro.MetroTrackInfoDialog
@@ -115,6 +125,7 @@ import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
+import com.melody.app.ui.metro.rememberMetroScrollTarget
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
@@ -122,9 +133,13 @@ import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -139,11 +154,14 @@ fun LibraryPivotScreen(
     favourites: List<TrackEntity> = emptyList(),
     genres: List<GenreSummary>,
     playlists: List<PlaylistEntity>,
+    playlistTrackCounts: Map<Long, Int> = emptyMap(),
     safFolders: List<SafFolderEntity>,
     searchQuery: String,
     animationsEnabled: Boolean,
     watermarkArtist: String? = null,
     albumsIsGrid: Boolean = true,
+    artistsIsGrid: Boolean = true,
+    genresIsGrid: Boolean = true,
     albumSort: AlbumSortOption = AlbumSortOption.NAME_ASC,
     artistSort: ArtistSortOption = ArtistSortOption.NAME_ASC,
     trackSort: TrackSortOption = TrackSortOption.TITLE_ASC,
@@ -157,6 +175,8 @@ fun LibraryPivotScreen(
     isSortSheetOpen: Boolean = false,
     onOpenSortSheet: (Int) -> Unit = {},
     onToggleAlbumsGrid: (Boolean) -> Unit = {},
+    onToggleArtistsGrid: (Boolean) -> Unit = {},
+    onToggleGenresGrid: (Boolean) -> Unit = {},
     onSetAlbumSort: (AlbumSortOption) -> Unit = {},
     onSetArtistSort: (ArtistSortOption) -> Unit = {},
     onSetTrackSort: (TrackSortOption) -> Unit = {},
@@ -184,6 +204,7 @@ fun LibraryPivotScreen(
     onCreatePlaylist: (String, List<Long>) -> Unit = { _, _ -> },
     onRenamePlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (Long) -> Unit = {},
+    onSetPlaylistPinned: (Long, Boolean, (Boolean) -> Unit) -> Unit = { _, _, _ -> },
     onRemoveFavourites: (List<Long>) -> Unit = {},
     onReorderFavourites: (List<Long>) -> Unit = {},
     playlistTracksFlow: (Long) -> Flow<List<TrackEntity>> = { flowOf(emptyList()) },
@@ -192,7 +213,12 @@ fun LibraryPivotScreen(
     onTabChanged: (Int) -> Unit = {},
     scanProgress: ScanProgress = ScanProgress(),
     ignoreLeadingArticles: Boolean = true,
-    albumGridColumns: Int = 2
+    albumGridColumns: Int = 2,
+    scrollbarPosition: CollectionScrollbarPosition = CollectionScrollbarPosition.RIGHT,
+    miniPlayerBottomInsetPx: () -> Int = { 0 },
+    currentTrackId: Long? = null,
+    initialScrollAnchor: (CollectionScrollSlot) -> CollectionScrollAnchor = { CollectionScrollAnchor() },
+    onSaveScrollAnchor: (CollectionScrollSlot, Int, Int) -> Unit = { _, _, _ -> }
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -256,9 +282,97 @@ fun LibraryPivotScreen(
             actionFeedback = null
         }
     }
-    val albumListState = rememberLazyListState()
-    val artistListState = rememberLazyListState()
-    val trackListState = rememberLazyListState()
+
+    val favInit = remember { initialScrollAnchor(CollectionScrollSlot.FAVORITES) }
+    val albGridInit = remember { initialScrollAnchor(CollectionScrollSlot.ALBUMS_GRID) }
+    val albListInit = remember { initialScrollAnchor(CollectionScrollSlot.ALBUMS_LIST) }
+    val artGridInit = remember { initialScrollAnchor(CollectionScrollSlot.ARTISTS_GRID) }
+    val artListInit = remember { initialScrollAnchor(CollectionScrollSlot.ARTISTS_LIST) }
+    val trkInit = remember { initialScrollAnchor(CollectionScrollSlot.TRACKS) }
+    val genGridInit = remember { initialScrollAnchor(CollectionScrollSlot.GENRES_GRID) }
+    val genListInit = remember { initialScrollAnchor(CollectionScrollSlot.GENRES_LIST) }
+    val plInit = remember { initialScrollAnchor(CollectionScrollSlot.PLAYLISTS) }
+    val fldInit = remember { initialScrollAnchor(CollectionScrollSlot.FOLDERS) }
+
+    val favoriteListState = rememberLazyListState(favInit.index, favInit.offset)
+    val albumGridState = rememberLazyGridState(albGridInit.index, albGridInit.offset)
+    val albumListState = rememberLazyListState(albListInit.index, albListInit.offset)
+    val artistGridState = rememberLazyGridState(artGridInit.index, artGridInit.offset)
+    val artistListState = rememberLazyListState(artListInit.index, artListInit.offset)
+    val trackListState = rememberLazyListState(trkInit.index, trkInit.offset)
+    val genreGridState = rememberLazyGridState(genGridInit.index, genGridInit.offset)
+    val genreListState = rememberLazyListState(genListInit.index, genListInit.offset)
+    val playlistListState = rememberLazyListState(plInit.index, plInit.offset)
+    val folderListState = rememberLazyListState(fldInit.index, fldInit.offset)
+
+    PersistListScrollAnchor(CollectionScrollSlot.FAVORITES, favoriteListState, onSaveScrollAnchor)
+    PersistGridScrollAnchor(CollectionScrollSlot.ALBUMS_GRID, albumGridState, onSaveScrollAnchor)
+    PersistListScrollAnchor(CollectionScrollSlot.ALBUMS_LIST, albumListState, onSaveScrollAnchor)
+    PersistGridScrollAnchor(CollectionScrollSlot.ARTISTS_GRID, artistGridState, onSaveScrollAnchor)
+    PersistListScrollAnchor(CollectionScrollSlot.ARTISTS_LIST, artistListState, onSaveScrollAnchor)
+    PersistListScrollAnchor(CollectionScrollSlot.TRACKS, trackListState, onSaveScrollAnchor)
+    PersistGridScrollAnchor(CollectionScrollSlot.GENRES_GRID, genreGridState, onSaveScrollAnchor)
+    PersistListScrollAnchor(CollectionScrollSlot.GENRES_LIST, genreListState, onSaveScrollAnchor)
+    PersistListScrollAnchor(CollectionScrollSlot.PLAYLISTS, playlistListState, onSaveScrollAnchor)
+    PersistListScrollAnchor(CollectionScrollSlot.FOLDERS, folderListState, onSaveScrollAnchor)
+
+    val prevAlbumSort = remember { mutableStateOf(albumSort to albumSortAsc) }
+    LaunchedEffect(albumSort, albumSortAsc) {
+        val next = albumSort to albumSortAsc
+        if (prevAlbumSort.value != next) {
+            prevAlbumSort.value = next
+            albumGridState.scrollToItem(0, 0)
+            albumListState.scrollToItem(0, 0)
+        }
+    }
+    val prevArtistSort = remember { mutableStateOf(artistSort to artistSortAsc) }
+    LaunchedEffect(artistSort, artistSortAsc) {
+        val next = artistSort to artistSortAsc
+        if (prevArtistSort.value != next) {
+            prevArtistSort.value = next
+            artistGridState.scrollToItem(0, 0)
+            artistListState.scrollToItem(0, 0)
+        }
+    }
+    val prevTrackSort = remember { mutableStateOf(trackSort to trackSortAsc) }
+    LaunchedEffect(trackSort, trackSortAsc) {
+        val next = trackSort to trackSortAsc
+        if (prevTrackSort.value != next) {
+            prevTrackSort.value = next
+            trackListState.scrollToItem(0, 0)
+        }
+    }
+    val prevGenreSort = remember { mutableStateOf(genreSort to genreSortAsc) }
+    LaunchedEffect(genreSort, genreSortAsc) {
+        val next = genreSort to genreSortAsc
+        if (prevGenreSort.value != next) {
+            prevGenreSort.value = next
+            genreGridState.scrollToItem(0, 0)
+            genreListState.scrollToItem(0, 0)
+        }
+    }
+    val prevPlaylistSort = remember { mutableStateOf(playlistSort to playlistSortAsc) }
+    LaunchedEffect(playlistSort, playlistSortAsc) {
+        val next = playlistSort to playlistSortAsc
+        if (prevPlaylistSort.value != next) {
+            prevPlaylistSort.value = next
+            playlistListState.scrollToItem(0, 0)
+        }
+    }
+    val prevSearchQuery = remember { mutableStateOf(searchQuery) }
+    LaunchedEffect(searchQuery) {
+        if (prevSearchQuery.value != searchQuery) {
+            prevSearchQuery.value = searchQuery
+            albumGridState.scrollToItem(0, 0)
+            albumListState.scrollToItem(0, 0)
+            artistGridState.scrollToItem(0, 0)
+            artistListState.scrollToItem(0, 0)
+            trackListState.scrollToItem(0, 0)
+            genreGridState.scrollToItem(0, 0)
+            genreListState.scrollToItem(0, 0)
+            playlistListState.scrollToItem(0, 0)
+        }
+    }
 
     fun sortKey(raw: String): String {
         val lower = raw.trim().lowercase()
@@ -328,23 +442,43 @@ fun LibraryPivotScreen(
         }
     }
 
-    val sortedPlaylists = remember(playlists, playlistSort, playlistSortAsc, searchQuery) {
-        val base = if (searchQuery.isBlank()) playlists else playlists.filter {
-            it.name.contains(searchQuery, ignoreCase = true)
-        }
-        when (playlistSort) {
-            PlaylistSortOption.NAME_ASC, PlaylistSortOption.NAME_DESC ->
-                if (playlistSortAsc) base.sortedBy { it.name.lowercase() } else base.sortedByDescending { it.name.lowercase() }
-            PlaylistSortOption.DATE_CREATED ->
-                if (playlistSortAsc) base.sortedBy { it.createdAtMs } else base.sortedByDescending { it.createdAtMs }
-            PlaylistSortOption.TRACK_COUNT ->
-                if (playlistSortAsc) base.sortedBy { it.id } else base.sortedByDescending { it.id }
-        }
+    val sortedPlaylists = remember(playlists, playlistTrackCounts, playlistSort, playlistSortAsc, searchQuery) {
+        sortPlaylists(
+            playlists = playlists,
+            trackCounts = playlistTrackCounts,
+            sortOption = playlistSort,
+            ascending = playlistSortAsc,
+            searchQuery = searchQuery
+        )
     }
 
     val albumsAlphabetical = !albumsIsGrid && (albumSort == AlbumSortOption.NAME_ASC || albumSort == AlbumSortOption.NAME_DESC)
-    val artistsAlphabetical = artistSort == ArtistSortOption.NAME_ASC || artistSort == ArtistSortOption.NAME_DESC
+    val artistsAlphabetical = !artistsIsGrid && (artistSort == ArtistSortOption.NAME_ASC || artistSort == ArtistSortOption.NAME_DESC)
     val tracksAlphabetical = trackSort == TrackSortOption.TITLE_ASC || trackSort == TrackSortOption.TITLE_DESC
+
+    val artistArtUris = remember(tracks) {
+        val map = LinkedHashMap<String, LinkedHashSet<String>>()
+        tracks.forEach { tr ->
+            val art = tr.albumArtUri
+            if (!art.isNullOrBlank()) {
+                val set = map.getOrPut(tr.artist) { LinkedHashSet() }
+                if (set.size < 6) set.add(art)
+            }
+        }
+        map.mapValues { it.value.toList() }
+    }
+    val genreArtUris = remember(tracks) {
+        val map = LinkedHashMap<String, LinkedHashSet<String>>()
+        tracks.forEach { tr ->
+            val art = tr.albumArtUri
+            if (!art.isNullOrBlank()) {
+                val key = tr.genre.ifBlank { "Unknown Genre" }
+                val set = map.getOrPut(key) { LinkedHashSet() }
+                if (set.size < 6) set.add(art)
+            }
+        }
+        map.mapValues { it.value.toList() }
+    }
 
     val albumHeaderIndices = remember(sortedAlbums, albumsAlphabetical) {
         if (!albumsAlphabetical) emptyMap()
@@ -359,9 +493,141 @@ fun LibraryPivotScreen(
         else buildSectionHeaderIndexMap(sortedTracks) { it.title }
     }
 
+    val albumRows = remember(sortedAlbums, albumsAlphabetical) {
+        buildGroupedRows(sortedAlbums, albumsAlphabetical) { it.album }
+    }
+    val artistRows = remember(sortedArtists, artistsAlphabetical) {
+        buildGroupedRows(sortedArtists, artistsAlphabetical) { it.artist }
+    }
+    val trackRows = remember(sortedTracks, tracksAlphabetical) {
+        buildGroupedRows(sortedTracks, tracksAlphabetical) { it.title }
+    }
+    val folderModels = remember(tracks, safFolders) {
+        val grouped = tracks.groupBy { it.folderPath }
+        val matchedSafUris = mutableSetOf<String>()
+        val rows = grouped.map { (rawPath, folderTracks) ->
+            val matchedSaf = safFolders.firstOrNull { saf ->
+                val root = saf.displayName.trim('/')
+                root.isNotEmpty() && (rawPath == root || rawPath.startsWith("$root/") || rawPath == saf.treeUri)
+            }
+            if (matchedSaf != null) matchedSafUris.add(matchedSaf.treeUri)
+            parseFolderDisplayInfo(rawPath, folderTracks, matchedSaf)
+        }.toMutableList()
+        safFolders.forEach { saf ->
+            if (saf.treeUri !in matchedSafUris) {
+                val rootName = saf.displayName.trim('/').ifBlank { "External" }
+                rows.add(parseFolderDisplayInfo(rootName, emptyList(), saf))
+            }
+        }
+        rows.sortedWith(
+            compareBy<FolderRowModel> { it.leafName.lowercase() }
+                .thenBy { it.parentLabel.lowercase() }
+        )
+    }
+
+    val isCompactLandscapeForGrid = rememberIsCompactLandscape()
+    val effectiveAlbumGridColumns = if (isCompactLandscapeForGrid) 4 else albumGridColumns.coerceIn(2, 3)
+
+    val favoriteScrollTarget = rememberMetroScrollTarget(favoriteListState)
+    val albumGridScrollTarget = rememberMetroScrollTarget(albumGridState, columns = effectiveAlbumGridColumns)
+    val albumListScrollTarget = rememberMetroScrollTarget(albumListState)
+    val artistGridScrollTarget = rememberMetroScrollTarget(artistGridState, columns = effectiveAlbumGridColumns)
+    val artistListScrollTarget = rememberMetroScrollTarget(artistListState)
+    val trackScrollTarget = rememberMetroScrollTarget(trackListState)
+    val genreGridScrollTarget = rememberMetroScrollTarget(genreGridState, columns = effectiveAlbumGridColumns)
+    val genreListScrollTarget = rememberMetroScrollTarget(genreListState)
+    val playlistScrollTarget = rememberMetroScrollTarget(playlistListState)
+    val folderScrollTarget = rememberMetroScrollTarget(folderListState)
+
+    val shortDateFormat = remember { SimpleDateFormat("MMM ''yy", Locale.US) }
+
+    fun letterLabel(raw: String): String = jumpCharFor(raw).lowercaseChar().toString()
+
+    fun dateLabelMs(epochMs: Long): String {
+        if (epochMs <= 0L) return "?"
+        return shortDateFormat.format(Date(epochMs)).lowercase(Locale.US)
+    }
+
+    fun labelForTabIndex(logicalTab: Int, index: Int): String = when (logicalTab) {
+        0 -> favourites.getOrNull(index)?.title?.let(::letterLabel).orEmpty()
+        1 -> {
+            val album = if (albumsIsGrid) {
+                sortedAlbums.getOrNull(index)
+            } else {
+                when (val row = albumRows.getOrNull(index)) {
+                    is GroupedRow.Header -> return row.letter.lowercaseChar().toString()
+                    is GroupedRow.Entry -> row.item
+                    null -> null
+                }
+            }
+            if (album == null) "" else when (albumSort) {
+                AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC -> letterLabel(sortKey(album.album))
+                AlbumSortOption.ARTIST -> letterLabel(sortKey(album.albumArtist))
+                AlbumSortOption.YEAR -> if (album.year > 0) album.year.toString() else "?"
+                AlbumSortOption.TRACK_COUNT -> "${album.trackCount}t"
+            }
+        }
+        2 -> {
+            val artist = if (artistsIsGrid) {
+                sortedArtists.getOrNull(index)
+            } else {
+                when (val row = artistRows.getOrNull(index)) {
+                    is GroupedRow.Header -> return row.letter.lowercaseChar().toString()
+                    is GroupedRow.Entry -> row.item
+                    null -> null
+                }
+            }
+            if (artist == null) "" else when (artistSort) {
+                ArtistSortOption.NAME_ASC, ArtistSortOption.NAME_DESC -> letterLabel(sortKey(artist.artist))
+                ArtistSortOption.ALBUM_COUNT -> "${artist.albumCount}a"
+                ArtistSortOption.TRACK_COUNT -> "${artist.trackCount}t"
+            }
+        }
+        3 -> {
+            val track = when (val row = trackRows.getOrNull(index)) {
+                is GroupedRow.Header -> return row.letter.lowercaseChar().toString()
+                is GroupedRow.Entry -> row.item
+                null -> null
+            }
+            if (track == null) "" else when (trackSort) {
+                TrackSortOption.TITLE_ASC, TrackSortOption.TITLE_DESC -> letterLabel(track.title)
+                TrackSortOption.ARTIST -> letterLabel(track.artist)
+                TrackSortOption.ALBUM -> letterLabel(track.album)
+                TrackSortOption.DATE_ADDED -> dateLabelMs(track.dateAddedSec * 1000L)
+                TrackSortOption.DURATION -> formatDurationMs(track.durationMs)
+            }
+        }
+        4 -> sortedGenres.getOrNull(index)?.let { genre ->
+            when (genreSort) {
+                GenreSortOption.NAME_ASC, GenreSortOption.NAME_DESC -> letterLabel(genre.genre)
+                GenreSortOption.TRACK_COUNT -> "${genre.trackCount}t"
+            }
+        }.orEmpty()
+        5 -> sortedPlaylists.getOrNull(index)?.let { pl ->
+            if (pl.isPinned) "pin" else when (playlistSort) {
+                PlaylistSortOption.NAME_ASC, PlaylistSortOption.NAME_DESC -> letterLabel(pl.name)
+                PlaylistSortOption.TRACK_COUNT -> "${playlistTrackCounts[pl.id] ?: 0}t"
+                PlaylistSortOption.DATE_MODIFIED -> dateLabelMs(pl.modifiedAtMs)
+                PlaylistSortOption.DATE_CREATED -> dateLabelMs(pl.createdAtMs)
+            }
+        }.orEmpty()
+        6 -> folderModels.getOrNull(index)?.leafName?.let(::letterLabel).orEmpty()
+        else -> ""
+    }
+
+    fun scrollTargetForTab(logicalTab: Int) = when (logicalTab) {
+        0 -> favoriteScrollTarget
+        1 -> if (albumsIsGrid) albumGridScrollTarget else albumListScrollTarget
+        2 -> if (artistsIsGrid) artistGridScrollTarget else artistListScrollTarget
+        3 -> trackScrollTarget
+        4 -> if (genresIsGrid) genreGridScrollTarget else genreListScrollTarget
+        5 -> playlistScrollTarget
+        else -> folderScrollTarget
+    }
+
     val activeHeaderMap = when (currentLogicalTab) {
         1 -> if (!albumsIsGrid) albumHeaderIndices else emptyMap()
-        2 -> artistHeaderIndices
+        2 -> if (!artistsIsGrid) artistHeaderIndices else emptyMap()
         3 -> trackHeaderIndices
         else -> emptyMap()
     }
@@ -463,8 +729,8 @@ fun LibraryPivotScreen(
         dismissJumpList()
     }
 
-    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, currentLogicalTab) {
-        if ((currentLogicalTab == 1 && albumsIsGrid) || currentLogicalTab !in 1..3) {
+    androidx.compose.runtime.LaunchedEffect(albumsIsGrid, artistsIsGrid, currentLogicalTab) {
+        if ((currentLogicalTab == 1 && albumsIsGrid) || (currentLogicalTab == 2 && artistsIsGrid) || currentLogicalTab !in 1..3) {
             jumpZoomJob?.cancel()
             jumpZoomProgress.snapTo(0f)
             isJumpListClosing = false
@@ -563,9 +829,12 @@ fun LibraryPivotScreen(
                     Modifier.fillMaxSize()
                 }
                 Box(modifier = lagModifier) {
-                when (wrapPanoramaPageIndex(page, tabs.size)) {
+                val logicalTab = wrapPanoramaPageIndex(page, tabs.size)
+                when (logicalTab) {
                     0 -> FavoritesPane(
                         favourites = favourites,
+                        listState = favoriteListState,
+                        currentTrackId = currentTrackId,
                         isSelectionMode = isFavSelectionMode,
                         selectedIds = selectedFavRemoveIds,
                         animationsEnabled = featherEnabled,
@@ -600,8 +869,10 @@ fun LibraryPivotScreen(
                     )
                     1 -> AlbumsPane(
                         albums = sortedAlbums,
+                        albumRows = albumRows,
                         isGrid = albumsIsGrid,
                         gridColumns = albumGridColumns,
+                        gridState = albumGridState,
                         listState = albumListState,
                         showAlphabetHeaders = albumsAlphabetical,
                         animationsEnabled = effectiveAnimationsEnabled,
@@ -631,10 +902,15 @@ fun LibraryPivotScreen(
                     )
                     2 -> ArtistsPane(
                         artists = sortedArtists,
+                        artistRows = artistRows,
+                        artistArtUris = artistArtUris,
+                        isGrid = artistsIsGrid,
+                        gridColumns = albumGridColumns,
+                        gridState = artistGridState,
                         listState = artistListState,
                         showAlphabetHeaders = artistsAlphabetical,
                         animationsEnabled = featherEnabled,
-                        onOpenJumpList = ::openJumpList,
+                        onOpenJumpList = { if (!artistsIsGrid) openJumpList() },
                         artistContextActions = { artist ->
                             val artistTracks = tracks.filter { it.artist == artist.artist }
                             if (artistTracks.isEmpty()) emptyList() else listOf(
@@ -661,7 +937,9 @@ fun LibraryPivotScreen(
                     )
                     3 -> TracksPane(
                         tracks = sortedTracks,
+                        trackRows = trackRows,
                         listState = trackListState,
+                        currentTrackId = currentTrackId,
                         showAlphabetHeaders = tracksAlphabetical,
                         animationsEnabled = featherEnabled,
                         onOpenJumpList = ::openJumpList,
@@ -695,6 +973,11 @@ fun LibraryPivotScreen(
                     )
                     4 -> GenresPane(
                         genres = sortedGenres,
+                        genreArtUris = genreArtUris,
+                        isGrid = genresIsGrid,
+                        gridColumns = albumGridColumns,
+                        gridState = genreGridState,
+                        listState = genreListState,
                         animationsEnabled = featherEnabled,
                         genreContextActions = { genre ->
                             val gTracks = tracks.filter { it.genre.ifBlank { "Unknown Genre" } == genre.genre }
@@ -721,6 +1004,8 @@ fun LibraryPivotScreen(
                     }
                     5 -> PlaylistsPane(
                         playlists = sortedPlaylists,
+                        playlistTrackCounts = playlistTrackCounts,
+                        listState = playlistListState,
                         tracks = tracks,
                         animationsEnabled = featherEnabled,
                         showCreateDialog = showCreatePlaylistDialog,
@@ -728,6 +1013,7 @@ fun LibraryPivotScreen(
                         playlistTracksFlow = playlistTracksFlow,
                         onOpenPlaylist = onOpenPlaylist,
                         playlistContextActions = { pl, plTracks ->
+                            val pinnedCount = playlists.count { it.isPinned }
                             buildList {
                                 if (plTracks.isNotEmpty()) {
                                     add(MetroMenuOption("play") { onPlayTracks(plTracks, 0) })
@@ -739,6 +1025,27 @@ fun LibraryPivotScreen(
                                     add(MetroMenuOption("add to queue") {
                                         onAddToQueue(plTracks)
                                         actionFeedback = "added ${plTracks.size} tracks to queue"
+                                    })
+                                }
+                                if (pl.isPinned) {
+                                    add(MetroMenuOption("unpin playlist") {
+                                        onSetPlaylistPinned(pl.id, false) { ok ->
+                                            if (ok) actionFeedback = "unpinned ${pl.name.lowercase()}"
+                                        }
+                                    })
+                                } else {
+                                    add(MetroMenuOption("pin playlist") {
+                                        if (pinnedCount >= PlaylistEntity.MAX_PINNED_PLAYLISTS) {
+                                            actionFeedback = "max ${PlaylistEntity.MAX_PINNED_PLAYLISTS} pinned playlists"
+                                        } else {
+                                            onSetPlaylistPinned(pl.id, true) { ok ->
+                                                actionFeedback = if (ok) {
+                                                    "pinned ${pl.name.lowercase()}"
+                                                } else {
+                                                    "max ${PlaylistEntity.MAX_PINNED_PLAYLISTS} pinned playlists"
+                                                }
+                                            }
+                                        }
                                     })
                                 }
                                 add(MetroMenuOption("rename playlist") {
@@ -755,8 +1062,8 @@ fun LibraryPivotScreen(
                         onAddTracksToPlaylist = onAddTracksToPlaylist
                     )
                     6 -> FoldersPane(
-                        safFolders = safFolders,
-                        tracks = tracks,
+                        folders = folderModels,
+                        listState = folderListState,
                         animationsEnabled = featherEnabled,
                         folderContextActions = { folderInfo ->
                             buildList {
@@ -787,12 +1094,35 @@ fun LibraryPivotScreen(
                         onRescan = onRescanLibrary
                     )
                 }
+
+                if (scrollbarPosition != CollectionScrollbarPosition.BOTTOM) {
+                    val densityForBar = androidx.compose.ui.platform.LocalDensity.current
+                    val verticalBottomPad = with(densityForBar) {
+                        miniPlayerBottomInsetPx().toDp()
+                    } + 8.dp
+                    MetroFastScrollbar(
+                        scrollTarget = scrollTargetForTab(logicalTab),
+                        position = scrollbarPosition,
+                        labelForIndex = { idx -> labelForTabIndex(logicalTab, idx) },
+                        modifier = Modifier
+                            .align(
+                                if (scrollbarPosition == CollectionScrollbarPosition.RIGHT) {
+                                    Alignment.CenterEnd
+                                } else {
+                                    Alignment.CenterStart
+                                }
+                            )
+                            .padding(top = 8.dp, bottom = verticalBottomPad)
+                    )
+                }
                 }
             }
 
             val appBarActions = remember(
                 currentLogicalTab,
                 albumsIsGrid,
+                artistsIsGrid,
+                genresIsGrid,
                 sortedTracks,
                 favourites,
                 isFavSelectionMode,
@@ -802,7 +1132,10 @@ fun LibraryPivotScreen(
                 onOpenSearch,
                 onPickSafFolder,
                 onRescanLibrary,
-                onRemoveFavourites
+                onRemoveFavourites,
+                onToggleAlbumsGrid,
+                onToggleArtistsGrid,
+                onToggleGenresGrid
             ) {
                 val searchAction = MetroAppBarAction(
                     icon = Icons.Default.Search,
@@ -877,9 +1210,25 @@ fun LibraryPivotScreen(
                         searchAction,
                         sortAction
                     )
-                    2 -> listOf(shuffleAction, searchAction, sortAction)
+                    2 -> listOf(
+                        MetroAppBarAction(
+                            icon = if (artistsIsGrid) Icons.Default.ViewList else Icons.Default.GridView,
+                            label = if (artistsIsGrid) "list" else "grid",
+                            onClick = { onToggleArtistsGrid(!artistsIsGrid) }
+                        ),
+                        searchAction,
+                        sortAction
+                    )
                     3 -> listOf(shuffleAction, searchAction, sortAction)
-                    4 -> listOf(shuffleAction, searchAction, sortAction)
+                    4 -> listOf(
+                        MetroAppBarAction(
+                            icon = if (genresIsGrid) Icons.Default.ViewList else Icons.Default.GridView,
+                            label = if (genresIsGrid) "list" else "grid",
+                            onClick = { onToggleGenresGrid(!genresIsGrid) }
+                        ),
+                        searchAction,
+                        sortAction
+                    )
                     5 -> listOf(
                         MetroAppBarAction(
                             icon = Icons.Default.Add,
@@ -963,6 +1312,16 @@ fun LibraryPivotScreen(
                     secondaryActions = secondaryActions
                 )
             }
+        }
+
+        if (scrollbarPosition == CollectionScrollbarPosition.BOTTOM && !jumpListMounted) {
+            MetroFastScrollbar(
+                scrollTarget = scrollTargetForTab(currentLogicalTab),
+                position = CollectionScrollbarPosition.BOTTOM,
+                labelForIndex = { idx -> labelForTabIndex(currentLogicalTab, idx) },
+                bottomInsetPx = miniPlayerBottomInsetPx,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
 
         if (jumpListMounted) {
@@ -1082,6 +1441,8 @@ private fun EmptyLibraryFolderPrompt(
 @Composable
 private fun FavoritesPane(
     favourites: List<TrackEntity>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    currentTrackId: Long? = null,
     isSelectionMode: Boolean,
     selectedIds: Set<Long>,
     animationsEnabled: Boolean,
@@ -1093,7 +1454,6 @@ private fun FavoritesPane(
     val colors = LocalMetroColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
     val reorderController = rememberTrackReorderController(
         tracks = favourites,
         headerItemCount = 0,
@@ -1131,6 +1491,7 @@ private fun FavoritesPane(
             contentType = { _, _ -> "favorite_track" }
         ) { idx, track ->
             val isChecked = track.id in selectedIds
+            val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
             val isDragged = reorderController.draggedTrackId == track.id
             val rowContent: @Composable () -> Unit = {
                 Row(
@@ -1173,7 +1534,7 @@ private fun FavoritesPane(
                         Text(
                             text = track.title,
                             style = MaterialTheme.typography.titleMedium,
-                            color = colors.onBackground,
+                            color = if (isCurrentTrack) colors.accent else colors.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1260,8 +1621,10 @@ private fun FavoritesPane(
 @Composable
 private fun AlbumsPane(
     albums: List<AlbumSummary>,
+    albumRows: List<GroupedRow<AlbumSummary>>,
     isGrid: Boolean,
     gridColumns: Int = 2,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     listState: androidx.compose.foundation.lazy.LazyListState,
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
@@ -1286,6 +1649,7 @@ private fun AlbumsPane(
     val context = LocalContext.current
     if (isGrid) {
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(if (isCompactLandscape) 4 else gridColumns.coerceIn(2, 3)),
             contentPadding = PaddingValues(
                 start = 16.dp,
@@ -1327,16 +1691,13 @@ private fun AlbumsPane(
             }
         }
     } else {
-        val rows = remember(albums, showAlphabetHeaders) {
-            buildGroupedRows(albums, showAlphabetHeaders) { it.album }
-        }
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             itemsIndexed(
-                items = rows,
+                items = albumRows,
                 key = { idx, row ->
                     when (row) {
                         is GroupedRow.Header -> "hdr_${row.letter}_$idx"
@@ -1395,6 +1756,11 @@ private fun AlbumsPane(
 @Composable
 private fun ArtistsPane(
     artists: List<ArtistSummary>,
+    artistRows: List<GroupedRow<ArtistSummary>>,
+    artistArtUris: Map<String, List<String>>,
+    isGrid: Boolean,
+    gridColumns: Int = 2,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     listState: androidx.compose.foundation.lazy.LazyListState,
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
@@ -1414,64 +1780,107 @@ private fun ArtistsPane(
         return
     }
     val colors = LocalMetroColors.current
-    val rows = remember(artists, showAlphabetHeaders) {
-        buildGroupedRows(artists, showAlphabetHeaders) { it.artist }
-    }
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        itemsIndexed(
-            items = rows,
-            key = { idx, row ->
-                when (row) {
-                    is GroupedRow.Header -> "hdr_${row.letter}_$idx"
-                    is GroupedRow.Entry -> "art_${row.item.artist}_${row.flatIndex}"
-                }
-            },
-            contentType = { _, row -> if (row is GroupedRow.Header) "alpha_header" else "artist" }
-        ) { _, row ->
-            when (row) {
-                is GroupedRow.Header -> MetroAlphabetSectionHeader(
-                    letter = row.letter,
-                    onClick = onOpenJumpList
+    val isCompactLandscape = rememberIsCompactLandscape()
+    if (isGrid) {
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(if (isCompactLandscape) 4 else gridColumns.coerceIn(2, 3)),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 8.dp,
+                top = if (isCompactLandscape) 8.dp else 16.dp,
+                bottom = 84.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            itemsIndexed(
+                items = artists,
+                key = { idx, a -> "art_grid_${a.artist}_$idx" },
+                contentType = { _, _ -> "artist_grid" }
+            ) { idx, artist ->
+                val artList = artistArtUris[artist.artist].orEmpty()
+                val subtitle = "${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"} · ${artist.trackCount} ${if (artist.trackCount == 1) "track" else "tracks"}"
+                MetroCollectionLiveTile(
+                    title = artist.artist,
+                    subtitle = subtitle,
+                    artUris = artList,
+                    animationsEnabled = animationsEnabled,
+                    onClick = { onSelectArtist(artist) },
+                    modifier = Modifier
+                        .metroListEntrance(idx, animationsEnabled)
+                        .metroContextMenuAnchor(
+                            actions = { artistContextActions(artist) },
+                            anchorContent = {
+                                MetroCollectionLiveTile(
+                                    title = artist.artist,
+                                    subtitle = subtitle,
+                                    artUris = artList,
+                                    animationsEnabled = false,
+                                    onClick = {}
+                                )
+                            }
+                        )
                 )
-                is GroupedRow.Entry -> {
-                    val artist = row.item
-                    val rowContent: @Composable () -> Unit = {
-                        Column(
+            }
+        }
+    } else {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(
+                items = artistRows,
+                key = { idx, row ->
+                    when (row) {
+                        is GroupedRow.Header -> "hdr_${row.letter}_$idx"
+                        is GroupedRow.Entry -> "art_${row.item.artist}_${row.flatIndex}"
+                    }
+                },
+                contentType = { _, row -> if (row is GroupedRow.Header) "alpha_header" else "artist" }
+            ) { _, row ->
+                when (row) {
+                    is GroupedRow.Header -> MetroAlphabetSectionHeader(
+                        letter = row.letter,
+                        onClick = onOpenJumpList
+                    )
+                    is GroupedRow.Entry -> {
+                        val artist = row.item
+                        val rowContent: @Composable () -> Unit = {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = artist.artist,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${artist.albumCount} albums · ${artist.trackCount} tracks",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp)
+                                .metroListEntrance(row.flatIndex, animationsEnabled)
+                                .metroContextMenuAnchor(
+                                    actions = { artistContextActions(artist) },
+                                    anchorContent = rowContent
+                                )
+                                .metroTilt(onClick = { onSelectArtist(artist) })
                         ) {
-                            Text(
-                                text = artist.artist,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${artist.albumCount} albums · ${artist.trackCount} tracks",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            rowContent()
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .metroListEntrance(row.flatIndex, animationsEnabled)
-                            .metroContextMenuAnchor(
-                                actions = { artistContextActions(artist) },
-                                anchorContent = rowContent
-                            )
-                            .metroTilt(onClick = { onSelectArtist(artist) })
-                    ) {
-                        rowContent()
                     }
                 }
             }
@@ -1482,7 +1891,9 @@ private fun ArtistsPane(
 @Composable
 private fun TracksPane(
     tracks: List<TrackEntity>,
+    trackRows: List<GroupedRow<TrackEntity>>,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    currentTrackId: Long? = null,
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
     onOpenJumpList: () -> Unit,
@@ -1501,16 +1912,13 @@ private fun TracksPane(
         return
     }
     val colors = LocalMetroColors.current
-    val rows = remember(tracks, showAlphabetHeaders) {
-        buildGroupedRows(tracks, showAlphabetHeaders) { it.title }
-    }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         itemsIndexed(
-            items = rows,
+            items = trackRows,
             key = { idx, row ->
                 when (row) {
                     is GroupedRow.Header -> "hdr_${row.letter}_$idx"
@@ -1526,6 +1934,7 @@ private fun TracksPane(
                 )
                 is GroupedRow.Entry -> {
                     val track = row.item
+                    val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
                     val rowContent: @Composable () -> Unit = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1534,7 +1943,7 @@ private fun TracksPane(
                                 .padding(vertical = 4.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(track.title, style = MaterialTheme.typography.titleMedium, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.title, style = MaterialTheme.typography.titleMedium, color = if (isCurrentTrack) colors.accent else colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${track.artist} · ${track.album}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (track.isHiRes) {
@@ -1576,6 +1985,11 @@ private fun TracksPane(
 @Composable
 private fun GenresPane(
     genres: List<GenreSummary>,
+    genreArtUris: Map<String, List<String>>,
+    isGrid: Boolean,
+    gridColumns: Int = 2,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     animationsEnabled: Boolean,
     genreContextActions: (GenreSummary) -> List<MetroMenuOption>,
     onPickSafFolder: () -> Unit = {},
@@ -1592,33 +2006,83 @@ private fun GenresPane(
         return
     }
     val colors = LocalMetroColors.current
-    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        itemsIndexed(
-            items = genres,
-            key = { _, g -> g.genre },
-            contentType = { _, _ -> "genre" }
-        ) { idx, g ->
-            val rowContent: @Composable () -> Unit = {
-                Column(
+    val isCompactLandscape = rememberIsCompactLandscape()
+    if (isGrid) {
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(if (isCompactLandscape) 4 else gridColumns.coerceIn(2, 3)),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 8.dp,
+                top = if (isCompactLandscape) 8.dp else 16.dp,
+                bottom = 84.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            itemsIndexed(
+                items = genres,
+                key = { _, g -> "gen_grid_${g.genre}" },
+                contentType = { _, _ -> "genre_grid" }
+            ) { idx, g ->
+                val artList = genreArtUris[g.genre].orEmpty()
+                val subtitle = "${g.trackCount} ${if (g.trackCount == 1) "track" else "tracks"}"
+                MetroCollectionLiveTile(
+                    title = g.genre,
+                    subtitle = subtitle,
+                    artUris = artList,
+                    animationsEnabled = animationsEnabled,
+                    onClick = { onSelect(g) },
+                    modifier = Modifier
+                        .metroListEntrance(idx, animationsEnabled)
+                        .metroContextMenuAnchor(
+                            actions = { genreContextActions(g) },
+                            anchorContent = {
+                                MetroCollectionLiveTile(
+                                    title = g.genre,
+                                    subtitle = subtitle,
+                                    artUris = artList,
+                                    animationsEnabled = false,
+                                    onClick = {}
+                                )
+                            }
+                        )
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            itemsIndexed(
+                items = genres,
+                key = { _, g -> g.genre },
+                contentType = { _, _ -> "genre" }
+            ) { idx, g ->
+                val rowContent: @Composable () -> Unit = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Text(g.genre, style = MaterialTheme.typography.headlineMedium, color = colors.onBackground)
+                        Text("${g.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                    }
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 6.dp)
+                        .metroListEntrance(idx, animationsEnabled)
+                        .metroContextMenuAnchor(
+                            actions = { genreContextActions(g) },
+                            anchorContent = rowContent
+                        )
+                        .metroTilt(onClick = { onSelect(g) })
                 ) {
-                    Text(g.genre, style = MaterialTheme.typography.headlineMedium, color = colors.onBackground)
-                    Text("${g.trackCount} tracks", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                    rowContent()
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .metroListEntrance(idx, animationsEnabled)
-                    .metroContextMenuAnchor(
-                        actions = { genreContextActions(g) },
-                        anchorContent = rowContent
-                    )
-                    .metroTilt(onClick = { onSelect(g) })
-            ) {
-                rowContent()
             }
         }
     }
@@ -1627,6 +2091,8 @@ private fun GenresPane(
 @Composable
 private fun PlaylistsPane(
     playlists: List<PlaylistEntity>,
+    playlistTrackCounts: Map<Long, Int>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     tracks: List<TrackEntity>,
     animationsEnabled: Boolean,
     showCreateDialog: Boolean,
@@ -1661,6 +2127,7 @@ private fun PlaylistsPane(
         }
     } else {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1671,6 +2138,7 @@ private fun PlaylistsPane(
                 contentType = { _, _ -> "playlist" }
             ) { idx, pl ->
                 val plTracks by remember(pl.id) { playlistTracksFlow(pl.id) }.collectAsState(initial = emptyList())
+                val trackCount = playlistTrackCounts[pl.id] ?: plTracks.size
                 val rowContent: @Composable () -> Unit = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1696,10 +2164,21 @@ private fun PlaylistsPane(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${plTracks.size} ${if (plTracks.size == 1) "track" else "tracks"}",
+                                text = "$trackCount ${if (trackCount == 1) "track" else "tracks"}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onBackgroundMuted,
                                 maxLines = 1
+                            )
+                        }
+                        if (pl.isPinned) {
+                            Spacer(Modifier.width(12.dp))
+                            Icon(
+                                imageVector = MetroPinIcon,
+                                contentDescription = "pinned",
+                                tint = colors.accent,
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .size(18.dp)
                             )
                         }
                     }
@@ -1963,8 +2442,8 @@ private fun parseFolderDisplayInfo(
 
 @Composable
 private fun FoldersPane(
-    safFolders: List<SafFolderEntity>,
-    tracks: List<TrackEntity>,
+    folders: List<FolderRowModel>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     animationsEnabled: Boolean,
     folderContextActions: (FolderRowModel) -> List<MetroMenuOption>,
     onOpenFolder: (FolderRowModel) -> Unit,
@@ -1972,30 +2451,6 @@ private fun FoldersPane(
     onRescan: () -> Unit = {}
 ) {
     val colors = LocalMetroColors.current
-    val folders = remember(tracks, safFolders) {
-        val grouped = tracks.groupBy { it.folderPath }
-        val matchedSafUris = mutableSetOf<String>()
-        val rows = grouped.map { (rawPath, folderTracks) ->
-            val matchedSaf = safFolders.firstOrNull { saf ->
-                val root = saf.displayName.trim('/')
-                root.isNotEmpty() && (rawPath == root || rawPath.startsWith("$root/") || rawPath == saf.treeUri)
-            }
-            if (matchedSaf != null) matchedSafUris.add(matchedSaf.treeUri)
-            parseFolderDisplayInfo(rawPath, folderTracks, matchedSaf)
-        }.toMutableList()
-
-        safFolders.forEach { saf ->
-            if (saf.treeUri !in matchedSafUris) {
-                val rootName = saf.displayName.trim('/').ifBlank { "External" }
-                rows.add(parseFolderDisplayInfo(rootName, emptyList(), saf))
-            }
-        }
-
-        rows.sortedWith(
-            compareBy<FolderRowModel> { it.leafName.lowercase() }
-                .thenBy { it.parentLabel.lowercase() }
-        )
-    }
 
     if (folders.isEmpty()) {
         EmptyLibraryFolderPrompt(
@@ -2006,6 +2461,7 @@ private fun FoldersPane(
         )
     } else {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2182,6 +2638,68 @@ private fun MetroAlphabetSectionHeader(
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.onAccent
             )
+        }
+    }
+}
+
+@Composable
+private fun PersistListScrollAnchor(
+    slot: CollectionScrollSlot,
+    state: androidx.compose.foundation.lazy.LazyListState,
+    onSave: (CollectionScrollSlot, Int, Int) -> Unit
+) {
+    val currentOnSave by rememberUpdatedState(onSave)
+    LaunchedEffect(slot, state) {
+        snapshotFlow {
+            Triple(
+                state.firstVisibleItemIndex,
+                state.firstVisibleItemScrollOffset,
+                state.layoutInfo.totalItemsCount
+            )
+        }
+            .distinctUntilChanged()
+            .collect { (idx, offset, total) ->
+                if (total > 0) {
+                    currentOnSave(slot, idx, offset)
+                }
+            }
+    }
+    DisposableEffect(slot, state) {
+        onDispose {
+            if (state.layoutInfo.totalItemsCount > 0) {
+                currentOnSave(slot, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersistGridScrollAnchor(
+    slot: CollectionScrollSlot,
+    state: androidx.compose.foundation.lazy.grid.LazyGridState,
+    onSave: (CollectionScrollSlot, Int, Int) -> Unit
+) {
+    val currentOnSave by rememberUpdatedState(onSave)
+    LaunchedEffect(slot, state) {
+        snapshotFlow {
+            Triple(
+                state.firstVisibleItemIndex,
+                state.firstVisibleItemScrollOffset,
+                state.layoutInfo.totalItemsCount
+            )
+        }
+            .distinctUntilChanged()
+            .collect { (idx, offset, total) ->
+                if (total > 0) {
+                    currentOnSave(slot, idx, offset)
+                }
+            }
+    }
+    DisposableEffect(slot, state) {
+        onDispose {
+            if (state.layoutInfo.totalItemsCount > 0) {
+                currentOnSave(slot, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
+            }
         }
     }
 }
