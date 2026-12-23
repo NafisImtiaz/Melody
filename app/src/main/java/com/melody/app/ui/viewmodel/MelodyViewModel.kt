@@ -1,7 +1,9 @@
 package com.melody.app.ui.viewmodel
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
@@ -697,8 +699,11 @@ class MelodyViewModel @Inject constructor(
             val albumGradient = prefs[KEY_ALBUM_GRADIENT] ?: true
             val minDurSec = (prefs[KEY_MIN_TRACK_DURATION_SEC] ?: 0).coerceIn(0, 60)
 
-            val lastTrack = if (resumeLaunch && !lastTrackUri.isNullOrBlank()) {
-                repository.getTrackByUri(lastTrackUri)?.takeIf {
+            val canPreloadLastTrack = resumeLaunch &&
+                !lastTrackUri.isNullOrBlank() &&
+                (!lastTrackUri.startsWith("content://media/") || hasAudioStoragePermission())
+            val lastTrack = if (canPreloadLastTrack) {
+                repository.getTrackByUri(lastTrackUri!!)?.takeIf {
                     minDurSec <= 0 || it.durationMs >= minDurSec * 1000L
                 }
             } else null
@@ -1361,6 +1366,23 @@ class MelodyViewModel @Inject constructor(
                         handleMissingTrackPlaybackError(controller)
                         return
                     }
+                    if (isPermissionDeniedPlaybackError(error)) {
+                        val currentUri = _playback.value.currentTrack?.uri
+                        val friendlyMessage = if (
+                            !hasAudioStoragePermission() &&
+                            currentUri?.startsWith("content://media/") == true
+                        ) {
+                            PERMISSION_REQUIRED_ERROR_MESSAGE
+                        } else {
+                            ACCESS_DENIED_ERROR_MESSAGE
+                        }
+                        _lastPlaybackError.value = friendlyMessage
+                        _playback.value = _playback.value.copy(
+                            isPlaying = false,
+                            playbackError = friendlyMessage
+                        )
+                        return
+                    }
                     val chain = generateSequence<Throwable>(error) { it.cause }
                         .joinToString(" -> ") { "${it.javaClass.simpleName}: ${it.message}" }
                     _lastPlaybackError.value = chain
@@ -1390,6 +1412,37 @@ class MelodyViewModel @Inject constructor(
             }
             controllerReady.value = true
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun hasAudioStoragePermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun canAccessTrackUri(uriString: String): Boolean {
+        if (uriString.startsWith("content://media/") && !hasAudioStoragePermission()) {
+            return false
+        }
+        return try {
+            context.contentResolver.openAssetFileDescriptor(Uri.parse(uriString), "r")?.use { true } ?: false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: FileNotFoundException) {
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isPermissionDeniedPlaybackError(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION) return true
+        return generateSequence<Throwable>(error) { it.cause }.any { cause ->
+            cause is SecurityException
+        }
     }
 
     private fun isFileNotFoundPlaybackError(error: PlaybackException): Boolean {
@@ -1505,8 +1558,8 @@ class MelodyViewModel @Inject constructor(
                 .collect { (ready, tracks) ->
                     if (!ready || tracks.isEmpty() || restoredOnce) return@collect
                     val ctrl = mediaController ?: return@collect
-                    restoredOnce = true
                     if (ctrl.mediaItemCount > 0) {
+                        restoredOnce = true
                         // Service is already alive with an active queue
                         val trackById = tracks.associateBy { it.id }
                         val activeQueue = ArrayList<TrackEntity>(ctrl.mediaItemCount)
@@ -1536,24 +1589,36 @@ class MelodyViewModel @Inject constructor(
                             syncCurrentTrackFromPlayer()
                         }
                     } else if (!userInitiatedPlayback) {
-                        restorePlaybackState(ctrl, tracks)
+                        val completed = restorePlaybackState(ctrl, tracks)
+                        if (completed) {
+                            restoredOnce = true
+                        }
+                    } else {
+                        restoredOnce = true
                     }
                 }
         }
     }
 
-    private suspend fun restorePlaybackState(ctrl: MediaController, tracks: List<TrackEntity>) {
+    private suspend fun restorePlaybackState(ctrl: MediaController, tracks: List<TrackEntity>): Boolean {
         val prefs = withContext(Dispatchers.IO) {
             context.playbackDataStore.data.first()
         }
         val shouldResume = prefs[KEY_RESUME_ON_LAUNCH] ?: true
-        if (!shouldResume) return
-        val lastTrackUri = prefs[KEY_LAST_TRACK_URI] ?: return
+        if (!shouldResume) return true
+        val lastTrackUri = prefs[KEY_LAST_TRACK_URI] ?: return true
+        val hasAudioPerm = hasAudioStoragePermission()
+        if (lastTrackUri.startsWith("content://media/") && !hasAudioPerm) {
+            // Defer restore until audio permission is granted so we never prepare an unreadable URI.
+            return false
+        }
         val lastPosMs = (prefs[KEY_LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L)
         val queueUrisStr = prefs[KEY_LAST_QUEUE_URIS].orEmpty()
 
         val restored = withContext(Dispatchers.Default) {
-            val trackByUri = tracks.associateBy { it.uri }
+            val trackByUri = tracks
+                .filter { hasAudioPerm || !it.uri.startsWith("content://media/") }
+                .associateBy { it.uri }
             val restoredQueue = queueUrisStr.split("\n")
                 .filter { it.isNotBlank() }
                 .mapNotNull { trackByUri[it] }
@@ -1566,12 +1631,20 @@ class MelodyViewModel @Inject constructor(
             val slotIds = List(restoredQueue.size) { allocateQueueSlotUid() }
             val items = restoredQueue.mapIndexed { idx, t -> t.toMediaItem(slotIds[idx]) }
             RestoredPlaybackData(restoredQueue, slotIds, startIdx, track, safePos, items)
-        } ?: return
+        } ?: return true
+
+        val canOpenTarget = withContext(Dispatchers.IO) {
+            canAccessTrackUri(restored.track.uri)
+        }
+        if (!canOpenTarget) {
+            // Skip stale or inaccessible restored tracks without surfacing a launch error banner.
+            return true
+        }
 
         // Re-check on main thread right before mutating MediaController so user-initiated playback
         // started while suspending is never overwritten. (Do NOT check _playback.currentTrack != null
         // because loadInitialPreferences preloads lastTrack into UI state before MediaController loads.)
-        if (ctrl.mediaItemCount > 0 || ctrl.isPlaying || userInitiatedPlayback) return
+        if (ctrl.mediaItemCount > 0 || ctrl.isPlaying || userInitiatedPlayback) return true
 
         ctrl.setMediaItems(restored.items, restored.startIdx, restored.safePos)
         ctrl.prepare()
@@ -1592,6 +1665,7 @@ class MelodyViewModel @Inject constructor(
             )
         }
         loadLyricsForTrack(restored.track)
+        return true
     }
 
     private data class RestoredPlaybackData(
@@ -2222,6 +2296,24 @@ class MelodyViewModel @Inject constructor(
                     performRescanLibraryLocked()
                 } finally {
                     scanMutex.unlock()
+                }
+            }
+        }
+    }
+
+    fun onAudioPermissionGranted() {
+        if (_playback.value.playbackError == PERMISSION_REQUIRED_ERROR_MESSAGE) {
+            _playback.value = _playback.value.copy(playbackError = null)
+        }
+        rescanLibrary()
+        if (!restoredOnce && !userInitiatedPlayback) {
+            val ctrl = mediaController
+            val tracks = allTracks.value
+            if (controllerReady.value && ctrl != null && tracks.isNotEmpty() && ctrl.mediaItemCount == 0) {
+                viewModelScope.launch {
+                    if (restorePlaybackState(ctrl, tracks)) {
+                        restoredOnce = true
+                    }
                 }
             }
         }
@@ -4619,6 +4711,8 @@ class MelodyViewModel @Inject constructor(
         private val hasAutoCheckedThisProcess = AtomicBoolean(false)
         private const val MEDIASTORE_OBSERVER_DEBOUNCE_MS = 2000L
         private const val MISSING_FILE_ERROR_MESSAGE = "file not found on device — removed from library"
+        private const val PERMISSION_REQUIRED_ERROR_MESSAGE = "storage permission required to play this track"
+        private const val ACCESS_DENIED_ERROR_MESSAGE = "access denied for this track — rescan library or re-add folder"
         private const val EXTRA_QUEUE_SLOT_UID = "melody_queue_slot_uid"
     }
 }

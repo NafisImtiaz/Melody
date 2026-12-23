@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
                 val hasAudioPerm = results[audioPerm] == true ||
                     ContextCompat.checkSelfPermission(this@MainActivity, audioPerm) == PackageManager.PERMISSION_GRANTED
                 if (hasAudioPerm) {
-                    vm.rescanLibrary()
+                    vm.onAudioPermissionGranted()
                 }
             }
 
