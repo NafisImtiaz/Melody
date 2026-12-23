@@ -216,8 +216,18 @@ interface MelodyDao {
     suspend fun clearAllTracks()
 
     // Playlists
-    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT * FROM playlists ORDER BY CASE WHEN pinnedAtMs > 0 THEN 0 ELSE 1 END ASC, pinnedAtMs ASC, name COLLATE NOCASE ASC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query(
+        """
+        SELECT pt.playlistId AS playlistId, COUNT(pt.trackId) AS trackCount
+        FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.trackId
+        GROUP BY pt.playlistId
+        """
+    )
+    fun observePlaylistTrackCounts(): Flow<List<PlaylistTrackCount>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
@@ -225,11 +235,54 @@ interface MelodyDao {
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
 
-    @Query("UPDATE playlists SET name = :name WHERE id = :playlistId")
-    suspend fun renamePlaylist(playlistId: Long, name: String)
+    @Query("UPDATE playlists SET name = :name, modifiedAtMs = :modifiedAtMs WHERE id = :playlistId")
+    suspend fun renamePlaylist(
+        playlistId: Long,
+        name: String,
+        modifiedAtMs: Long = System.currentTimeMillis()
+    )
 
-    @Query("UPDATE playlists SET coverArtUri = :coverArtUri WHERE id = :playlistId")
-    suspend fun updatePlaylistCoverArt(playlistId: Long, coverArtUri: String?)
+    @Query("UPDATE playlists SET coverArtUri = :coverArtUri, modifiedAtMs = :modifiedAtMs WHERE id = :playlistId")
+    suspend fun updatePlaylistCoverArt(
+        playlistId: Long,
+        coverArtUri: String?,
+        modifiedAtMs: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE playlists SET modifiedAtMs = :modifiedAtMs WHERE id = :playlistId")
+    suspend fun touchPlaylistModified(
+        playlistId: Long,
+        modifiedAtMs: Long = System.currentTimeMillis()
+    )
+
+    @Query("SELECT COUNT(*) FROM playlists WHERE pinnedAtMs > 0")
+    suspend fun countPinnedPlaylists(): Int
+
+    @Query("SELECT pinnedAtMs FROM playlists WHERE id = :playlistId")
+    suspend fun getPlaylistPinnedAt(playlistId: Long): Long?
+
+    @Query("UPDATE playlists SET pinnedAtMs = :pinnedAtMs WHERE id = :playlistId")
+    suspend fun updatePlaylistPinnedAt(playlistId: Long, pinnedAtMs: Long)
+
+    @Transaction
+    suspend fun setPlaylistPinned(
+        playlistId: Long,
+        pinned: Boolean,
+        maxPinned: Int = PlaylistEntity.MAX_PINNED_PLAYLISTS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val currentPinnedAt = getPlaylistPinnedAt(playlistId) ?: return false
+        if (!pinned) {
+            if (currentPinnedAt > 0L) {
+                updatePlaylistPinnedAt(playlistId, 0L)
+            }
+            return true
+        }
+        if (currentPinnedAt > 0L) return true
+        if (countPinnedPlaylists() >= maxPinned) return false
+        updatePlaylistPinnedAt(playlistId, nowMs.coerceAtLeast(1L))
+        return true
+    }
 
     @Query(
         """
@@ -255,6 +308,7 @@ interface MelodyDao {
         if (trackId in getPlaylistTrackIds(playlistId)) return
         val pos = nextPlaylistPosition(playlistId)
         insertPlaylistTracks(listOf(PlaylistTrackCrossRef(playlistId, trackId, pos)))
+        touchPlaylistModified(playlistId)
     }
 
     @Transaction
@@ -268,10 +322,18 @@ interface MelodyDao {
             PlaylistTrackCrossRef(playlistId, trackId, pos++)
         }
         insertPlaylistTracks(refs)
+        touchPlaylistModified(playlistId)
     }
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
-    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+    suspend fun deletePlaylistTrackRow(playlistId: Long, trackId: Long): Int
+
+    @Transaction
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
+        if (deletePlaylistTrackRow(playlistId, trackId) > 0) {
+            touchPlaylistModified(playlistId)
+        }
+    }
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun clearPlaylistTracks(playlistId: Long)
@@ -287,6 +349,7 @@ interface MelodyDao {
                 }
             )
         }
+        touchPlaylistModified(playlistId)
     }
 
     // EQ Presets

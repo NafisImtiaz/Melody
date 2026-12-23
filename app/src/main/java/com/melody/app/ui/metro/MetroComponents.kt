@@ -1831,6 +1831,55 @@ fun MetroAppBar(
  *   4. Cover slides back down (0%) to show the full album cover
  * Each tile uses an independent randomized schedule so tiles never synchronize.
  */
+internal const val LIVE_TILE_SLIDE_MS = 1100
+internal const val LIVE_TILE_FADE_MS = 600
+internal const val LIVE_TILE_INITIAL_DELAY_MIN_MS = 600L
+internal const val LIVE_TILE_INITIAL_DELAY_MAX_MS = 4800L
+internal const val LIVE_TILE_PEEK_HOLD_MIN_MS = 2500L
+internal const val LIVE_TILE_PEEK_HOLD_MAX_MS = 4500L
+internal const val LIVE_TILE_REST_HOLD_MIN_MS = 3500L
+internal const val LIVE_TILE_REST_HOLD_MAX_MS = 6500L
+internal const val LIVE_TILE_FLIP_HOLD_MS = 4500L
+
+/**
+ * Crisp Windows Phone 8 / Metro angled pin icon (flat geometric thumbtack at 45°).
+ */
+val MetroPinIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MetroPinIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.NonZero
+        ) {
+            // Angled flat top bar
+            moveTo(14.5f, 2.5f)
+            lineTo(21.5f, 9.5f)
+            lineTo(19.8f, 11.2f)
+            lineTo(18.5f, 9.9f)
+            lineTo(14.2f, 14.2f)
+            // Wide flat flange
+            lineTo(15.6f, 15.6f)
+            lineTo(14.0f, 17.2f)
+            lineTo(10.6f, 13.8f)
+            // Sharp needle shaft to bottom-left tip
+            lineTo(4.0f, 20.4f)
+            lineTo(3.6f, 20.0f)
+            lineTo(10.2f, 13.4f)
+            lineTo(6.8f, 10.0f)
+            lineTo(8.4f, 8.4f)
+            lineTo(9.8f, 9.8f)
+            lineTo(14.1f, 5.5f)
+            lineTo(12.8f, 4.2f)
+            close()
+        }
+    }.build()
+}
+
 @Composable
 fun MetroAlbumLiveTile(
     albumTitle: String,
@@ -1861,10 +1910,10 @@ fun MetroAlbumLiveTile(
         val rng = Random(System.nanoTime() xor albumTitle.hashCode().toLong())
         slideProgress.snapTo(0f)
         // Randomize initial offset so neighboring tiles never animate together
-        delay(rng.nextLong(600L, 4800L))
+        delay(rng.nextLong(LIVE_TILE_INITIAL_DELAY_MIN_MS, LIVE_TILE_INITIAL_DELAY_MAX_MS))
         while (true) {
             // 1. Peek up (38%) to reveal album artist
-            val peekDurationMs = motionConfig.scaleDuration(610)
+            val peekDurationMs = motionConfig.scaleDuration(LIVE_TILE_SLIDE_MS)
             if (peekDurationMs > 0) {
                 slideProgress.animateTo(
                     targetValue = 0.38f,
@@ -1873,10 +1922,10 @@ fun MetroAlbumLiveTile(
             } else {
                 slideProgress.snapTo(0.38f)
             }
-            delay(rng.nextLong(2000L, 3800L))
+            delay(rng.nextLong(LIVE_TILE_PEEK_HOLD_MIN_MS, LIVE_TILE_PEEK_HOLD_MAX_MS))
 
             // 2. Slide back down (0%) to show full album cover
-            val resetDurationMs = motionConfig.scaleDuration(610)
+            val resetDurationMs = motionConfig.scaleDuration(LIVE_TILE_SLIDE_MS)
             if (resetDurationMs > 0) {
                 slideProgress.animateTo(
                     targetValue = 0f,
@@ -1885,7 +1934,7 @@ fun MetroAlbumLiveTile(
             } else {
                 slideProgress.snapTo(0f)
             }
-            delay(rng.nextLong(2600L, 5800L))
+            delay(rng.nextLong(LIVE_TILE_REST_HOLD_MIN_MS, LIVE_TILE_REST_HOLD_MAX_MS))
         }
     }
 
@@ -1974,6 +2023,181 @@ fun MetroAlbumLiveTile(
 }
 
 /**
+ * Windows Phone Live Tile for Artists and Genres grids:
+ * - When album artwork exists, slides slowly up/down to reveal [subtitle] and cycles through
+ *   distinct covers between peeks.
+ * - When no artwork exists, renders a sharp accent Metro tile with bold lowercase [title].
+ */
+@Composable
+fun MetroCollectionLiveTile(
+    title: String,
+    subtitle: String,
+    artUris: List<String>,
+    animationsEnabled: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val activeAnimations = animationsEnabled && LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val context = LocalContext.current
+    val hasArt = artUris.isNotEmpty()
+    var artIndex by remember(artUris) { mutableIntStateOf(0) }
+    val currentArtUri = if (hasArt) artUris[artIndex % artUris.size] else null
+
+    val tileAccent by produceState(initialValue = colors.accent, key1 = currentArtUri) {
+        val extracted = currentArtUri?.let { extractAlbumAccentColor(context, it) }
+        value = (extracted ?: colors.accent).forMetroTileFace()
+    }
+
+    val slideProgress = remember(title, hasArt) { Animatable(0f) }
+
+    LaunchedEffect(title, artUris, activeAnimations) {
+        if (!activeAnimations || !hasArt) {
+            slideProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val rng = Random(System.nanoTime() xor title.hashCode().toLong())
+        slideProgress.snapTo(0f)
+        delay(rng.nextLong(LIVE_TILE_INITIAL_DELAY_MIN_MS, LIVE_TILE_INITIAL_DELAY_MAX_MS))
+        while (true) {
+            // 1. Peek up (38%) smoothly to reveal subtitle
+            val peekDurationMs = motionConfig.scaleDuration(LIVE_TILE_SLIDE_MS)
+            if (peekDurationMs > 0) {
+                slideProgress.animateTo(
+                    targetValue = 0.38f,
+                    animationSpec = tween(durationMillis = peekDurationMs, easing = MetroTurnstileEaseOut)
+                )
+            } else {
+                slideProgress.snapTo(0.38f)
+            }
+            delay(rng.nextLong(LIVE_TILE_PEEK_HOLD_MIN_MS, LIVE_TILE_PEEK_HOLD_MAX_MS))
+
+            // 2. Slide back down (0%) smoothly
+            val resetDurationMs = motionConfig.scaleDuration(LIVE_TILE_SLIDE_MS)
+            if (resetDurationMs > 0) {
+                slideProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = resetDurationMs, easing = MetroTurnstileEaseOut)
+                )
+            } else {
+                slideProgress.snapTo(0f)
+            }
+
+            // Advance to next cover while resting closed
+            if (artUris.size > 1) {
+                delay(450L)
+                artIndex = (artIndex + 1) % artUris.size
+            }
+            delay(rng.nextLong(LIVE_TILE_REST_HOLD_MIN_MS, LIVE_TILE_REST_HOLD_MAX_MS))
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .metroTilt(enabled = activeAnimations, onLongClick = onLongClick, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clipToBounds()
+                .background(if (hasArt) tileAccent else colors.accent)
+        ) {
+            if (hasArt && currentArtUri != null) {
+                // Bottom peek band revealed smoothly across 0%..25%
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                        .graphicsLayer {
+                            alpha = (slideProgress.value / 0.25f).coerceIn(0f, 1f)
+                        }
+                ) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onAccent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Sliding artwork face on top
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = -slideProgress.value * size.height
+                        }
+                        .background(colors.surfaceElevated)
+                ) {
+                    if (activeAnimations && artUris.size > 1) {
+                        val fadeMs = motionConfig.scaleDuration(LIVE_TILE_FADE_MS).coerceAtLeast(1)
+                        AnimatedContent(
+                            targetState = currentArtUri,
+                            transitionSpec = {
+                                fadeIn(tween(fadeMs)) togetherWith fadeOut(tween(fadeMs))
+                            },
+                            label = "collectionLiveTileArt"
+                        ) { uri ->
+                            val req = remember(uri, context) {
+                                ImageRequest.Builder(context).data(uri).size(360).crossfade(false).build()
+                            }
+                            AsyncImage(
+                                model = req,
+                                contentDescription = title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        val req = remember(currentArtUri, context) {
+                            ImageRequest.Builder(context).data(currentArtUri).size(360).crossfade(false).build()
+                        }
+                        AsyncImage(
+                            model = req,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            } else {
+                // Sharp accent Metro fallback tile with bold lowercase name
+                Box(
+                    contentAlignment = Alignment.BottomStart,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = title.lowercase(),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onAccent,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (hasArt) title else subtitle,
+            style = if (hasArt) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            color = if (hasArt) colors.onBackground else colors.onBackgroundMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
  * Windows Phone Live Tile that periodically cycles through artwork/headlines with a slide transition.
  */
 @Composable
@@ -1989,14 +2213,14 @@ fun MetroLiveTile(
     val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
     val animationsEnabled = LocalMetroAnimationsEnabled.current && motionConfig.enabled
-    val flipDurationMs = motionConfig.scaleDuration(610)
-    val fadeDurationMs = motionConfig.scaleDuration(420)
+    val flipDurationMs = motionConfig.scaleDuration(LIVE_TILE_SLIDE_MS)
+    val fadeDurationMs = motionConfig.scaleDuration(LIVE_TILE_FADE_MS)
     var artIndex by remember(artUrls) { mutableIntStateOf(0) }
 
     LaunchedEffect(artUrls, animationsEnabled) {
         if (animationsEnabled && artUrls.size > 1) {
             while (true) {
-                delay(4200L)
+                delay(LIVE_TILE_FLIP_HOLD_MS)
                 artIndex = (artIndex + 1) % artUrls.size
             }
         }

@@ -73,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -566,11 +567,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val onTapTrack = remember(vm) {
                     { list: List<com.melody.app.data.db.TrackEntity>, idx: Int ->
-                        val shouldOpen = vm.trackTapBehavior.value != com.melody.app.audio.TrackTapBehavior.PLAY_NEXT
                         vm.handleTrackTap(list, idx)
-                        if (shouldOpen) {
-                            navigateTo(MelodyRoute.NowPlaying)
-                        }
                     }
                 }
                 val onPickSafFolder = remember { { safLauncher.launch(null) } }
@@ -602,6 +599,7 @@ class MainActivity : ComponentActivity() {
                 var collapseSignal by remember { mutableIntStateOf(0) }
                 var isAppBarExpanded by remember { mutableStateOf(false) }
                 var showHomeSearch by remember { mutableStateOf(false) }
+                var miniPlayerHeightPx by remember { mutableIntStateOf(0) }
 
                 LaunchedEffect(displayedRoute) {
                     if (!displayedRoute.hasBottomAppBar()) {
@@ -834,6 +832,8 @@ class MainActivity : ComponentActivity() {
                                         val safFolders by vm.safFolders.collectAsState()
                                         val searchQuery by vm.searchQuery.collectAsState()
                                         val albumsIsGrid by vm.albumsIsGrid.collectAsState()
+                                        val artistsIsGrid by vm.artistsIsGrid.collectAsState()
+                                        val genresIsGrid by vm.genresIsGrid.collectAsState()
                                         val albumSort by vm.albumSort.collectAsState()
                                         val artistSort by vm.artistSort.collectAsState()
                                         val trackSort by vm.trackSort.collectAsState()
@@ -848,6 +848,8 @@ class MainActivity : ComponentActivity() {
                                         val artistWatermarkEnabled by vm.artistWatermarkEnabled.collectAsState()
                                         val ignoreLeadingArticles by vm.ignoreLeadingArticles.collectAsState()
                                         val albumGridColumns by vm.albumGridColumns.collectAsState()
+                                        val scrollbarPosition by vm.scrollbarPosition.collectAsState()
+                                        val playlistTrackCounts by vm.playlistTrackCounts.collectAsState()
                                         LibraryPivotScreen(
                                             initialTab = libraryTab,
                                             initialSearchOpen = screen.openSearch,
@@ -857,11 +859,14 @@ class MainActivity : ComponentActivity() {
                                             favourites = favourites,
                                             genres = genres,
                                             playlists = playlists,
+                                            playlistTrackCounts = playlistTrackCounts,
                                             safFolders = safFolders,
                                             searchQuery = searchQuery,
                                             animationsEnabled = animationsEnabled,
                                             watermarkArtist = if (artistWatermarkEnabled) playback.currentTrack?.artist else null,
                                             albumsIsGrid = albumsIsGrid,
+                                            artistsIsGrid = artistsIsGrid,
+                                            genresIsGrid = genresIsGrid,
                                             albumSort = albumSort,
                                             artistSort = artistSort,
                                             trackSort = trackSort,
@@ -875,6 +880,8 @@ class MainActivity : ComponentActivity() {
                                             isSortSheetOpen = sortSheetTab != null,
                                             onOpenSortSheet = { tab -> if (tab in 1..5) sortSheetTab = tab },
                                             onToggleAlbumsGrid = vm::setAlbumsIsGrid,
+                                            onToggleArtistsGrid = vm::setArtistsIsGrid,
+                                            onToggleGenresGrid = vm::setGenresIsGrid,
                                             onSetAlbumSort = { vm.setAlbumSort(it) },
                                             onSetArtistSort = { vm.setArtistSort(it) },
                                             onSetTrackSort = { vm.setTrackSort(it) },
@@ -909,6 +916,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onRenamePlaylist = vm::renamePlaylist,
                                             onDeletePlaylist = vm::deletePlaylist,
+                                            onSetPlaylistPinned = vm::setPlaylistPinned,
                                             onRemoveFavourites = vm::removeFavourites,
                                             onReorderFavourites = vm::reorderFavourites,
                                             playlistTracksFlow = vm::playlistTracks,
@@ -916,7 +924,12 @@ class MainActivity : ComponentActivity() {
                                             miniPlayer = miniPlayerSlot,
                                             onTabChanged = { libraryTab = it },
                                             ignoreLeadingArticles = ignoreLeadingArticles,
-                                            albumGridColumns = albumGridColumns
+                                            albumGridColumns = albumGridColumns,
+                                            scrollbarPosition = scrollbarPosition,
+                                            miniPlayerBottomInsetPx = { miniPlayerHeightPx },
+                                            currentTrackId = playback.currentTrack?.id,
+                                            initialScrollAnchor = vm::getCollectionScrollAnchor,
+                                            onSaveScrollAnchor = vm::saveCollectionScrollAnchor
                                         )
                                     }
 
@@ -1139,7 +1152,7 @@ class MainActivity : ComponentActivity() {
                                             onRemoveTracks = vm::removeFavourites,
                                             onReorderTracks = vm::reorderFavourites,
                                             onBack = ::navigateBack,
-                                            onPlayAt = { idx -> onPlayAndOpen(favourites, idx) },
+                                            onPlayAt = { idx -> onTapTrack(favourites, idx) },
                                             onPlayAll = { onPlayAndOpen(favourites, 0) },
                                             onShuffleAll = { onPlayAndOpen(favourites.shuffled(), 0) },
                                             miniPlayer = miniPlayerSlot
@@ -1178,7 +1191,7 @@ class MainActivity : ComponentActivity() {
                                             secondaryActions = mostPlayedSecondaryActions,
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
-                                            onPlayAt = { idx -> onPlayAndOpen(mostPlayed, idx) },
+                                            onPlayAt = { idx -> onTapTrack(mostPlayed, idx) },
                                             onPlayAll = { onPlayAndOpen(mostPlayed, 0) },
                                             onShuffleAll = { onPlayAndOpen(mostPlayed.shuffled(), 0) }
                                         )
@@ -1215,7 +1228,7 @@ class MainActivity : ComponentActivity() {
                                             secondaryActions = historySecondaryActions,
                                             miniPlayer = miniPlayerSlot,
                                             onBack = ::navigateBack,
-                                            onPlayAt = { idx -> onPlayAndOpen(playHistory, idx) },
+                                            onPlayAt = { idx -> onTapTrack(playHistory, idx) },
                                             onPlayAll = { onPlayAndOpen(playHistory, 0) },
                                             onShuffleAll = { onPlayAndOpen(playHistory.shuffled(), 0) }
                                         )
@@ -1460,6 +1473,7 @@ class MainActivity : ComponentActivity() {
                                         val includeSettingsInBackup by vm.includeSettingsInBackup.collectAsState()
                                         val artworkCacheSizeBytes by vm.artworkCacheSizeBytes.collectAsState()
                                         val hiddenCollectionItems by vm.hiddenCollectionItems.collectAsState()
+                                        val scrollbarPosition by vm.scrollbarPosition.collectAsState()
                                         SettingsCategoryScreen(
                                             category = screen.category,
                                             state = SettingsCategoryState(
@@ -1481,6 +1495,7 @@ class MainActivity : ComponentActivity() {
                                                 showRemainingTime = showRemainingTime,
                                                 showUpNextPreview = showUpNextPreview,
                                                 hiddenCollectionItems = hiddenCollectionItems,
+                                                scrollbarPosition = scrollbarPosition,
                                                 outputDevice = outputDevice,
                                                 isBitExact = audioInspectionState.isBitExact,
                                                 isDirectUsbActive = audioInspectionState.directUsbActive,
@@ -1544,6 +1559,7 @@ class MainActivity : ComponentActivity() {
                                                 onSetShowRemainingTime = vm::setShowRemainingTime,
                                                 onSetShowUpNextPreview = vm::setShowUpNextPreview,
                                                 onOpenCollectionListSheet = onOpenCollectionListSheet,
+                                                onSetScrollbarPosition = vm::setScrollbarPosition,
                                                 onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                                 onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
                                                 onUpdateDspConfig = vm::updateDspConfig,
@@ -1640,6 +1656,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .align(Alignment.BottomCenter)
+                                    .onSizeChanged { miniPlayerHeightPx = it.height }
                                     .graphicsLayer {
                                         val barP = launchBarAnim.value
                                         alpha = appBarTurnstileState.alpha * barP
@@ -1928,8 +1945,9 @@ class MainActivity : ComponentActivity() {
                                         title = "sort playlists",
                                         options = listOf(
                                             PlaylistSortOption.NAME_ASC to "name",
-                                            PlaylistSortOption.DATE_CREATED to "date created",
-                                            PlaylistSortOption.TRACK_COUNT to "track count"
+                                            PlaylistSortOption.TRACK_COUNT to "song count",
+                                            PlaylistSortOption.DATE_MODIFIED to "date modified",
+                                            PlaylistSortOption.DATE_CREATED to "date added"
                                         ),
                                         selectedOption = normalized,
                                         ascending = currentAsc,

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test
+      - Fix
   workflow_dispatch:
 
 permissions:

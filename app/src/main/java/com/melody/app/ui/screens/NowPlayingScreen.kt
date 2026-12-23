@@ -213,8 +213,11 @@ fun NowPlayingScreen(
     var lastSyncedQueueIndex by remember { mutableIntStateOf(safeIndex) }
     var lastSyncedTrackId by remember { mutableStateOf(track?.id) }
     var programmaticTargetPage by remember { mutableIntStateOf(-1) }
+    var prevShowLyrics by remember { mutableStateOf(showLyrics) }
 
-    LaunchedEffect(safeIndex, queue.size, track?.id) {
+    LaunchedEffect(safeIndex, queue.size, track?.id, showLyrics) {
+        val returningFromLyrics = prevShowLyrics && !showLyrics
+        prevShowLyrics = showLyrics
         if (queue.isEmpty()) {
             lastSyncedQueueIndex = 0
             lastSyncedTrackId = null
@@ -222,12 +225,19 @@ fun NowPlayingScreen(
             return@LaunchedEffect
         }
         val currentTrackId = track?.id
+        if (showLyrics) {
+            // HorizontalPager is detached while lyrics are visible; avoid syncing against a stale page.
+            lastSyncedQueueIndex = safeIndex
+            lastSyncedTrackId = currentTrackId
+            programmaticTargetPage = -1
+            return@LaunchedEffect
+        }
         val sameTrackShifted = currentTrackId != null && currentTrackId == lastSyncedTrackId
         if (!pagerState.isScrollInProgress && pagerState.currentPage != safeIndex) {
             programmaticTargetPage = safeIndex
             try {
                 val animMs = motionConfig.scaleDuration(360, isPage = false)
-                if (!sameTrackShifted && animationsActive && animMs > 0) {
+                if (!returningFromLyrics && !sameTrackShifted && animationsActive && animMs > 0) {
                     pagerState.animateScrollToPage(
                         page = safeIndex,
                         animationSpec = tween(durationMillis = animMs, easing = MetroTurnstileEaseOut)
@@ -250,9 +260,21 @@ fun NowPlayingScreen(
     }
 
     LaunchedEffect(pagerState) {
+        var userScrolledSinceSettle = false
         snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
             .collect { (settledPage, scrolling) ->
-                if (!scrolling && programmaticTargetPage == -1 && currentQueueSize > 0) {
+                if (currentShowLyrics) {
+                    userScrolledSinceSettle = false
+                    return@collect
+                }
+                if (scrolling) {
+                    if (programmaticTargetPage == -1) {
+                        userScrolledSinceSettle = true
+                    }
+                    return@collect
+                }
+                if (userScrolledSinceSettle && programmaticTargetPage == -1 && currentQueueSize > 0) {
+                    userScrolledSinceSettle = false
                     val prevIdx = lastSyncedQueueIndex
                     if (settledPage != prevIdx && settledPage != currentSafeIndex) {
                         lastSyncedQueueIndex = settledPage

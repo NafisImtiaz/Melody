@@ -206,11 +206,14 @@ private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
 private val KEY_SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time")
 private val KEY_SHOW_UP_NEXT_PREVIEW = booleanPreferencesKey("show_up_next_preview")
 private val KEY_HIDDEN_COLLECTION_ITEMS = stringPreferencesKey("hidden_collection_items")
+private val KEY_COLLECTION_SCROLLBAR_POSITION = stringPreferencesKey("collection_scrollbar_position")
 private val KEY_AUTO_SCAN_ON_STARTUP = booleanPreferencesKey("auto_scan_on_startup")
 private val KEY_ALBUM_ART_PRIORITY = stringPreferencesKey("album_art_priority")
 private val KEY_SPLIT_MULTI_ARTIST = booleanPreferencesKey("split_multi_artist")
 private val KEY_LOCAL_LYRICS = booleanPreferencesKey("local_lyrics")
 private val KEY_ALBUMS_IS_GRID = booleanPreferencesKey("albums_is_grid")
+private val KEY_ARTISTS_IS_GRID = booleanPreferencesKey("artists_is_grid")
+private val KEY_GENRES_IS_GRID = booleanPreferencesKey("genres_is_grid")
 private val KEY_ALBUM_SORT = stringPreferencesKey("album_sort_option")
 private val KEY_ARTIST_SORT = stringPreferencesKey("artist_sort_option")
 private val KEY_TRACK_SORT = stringPreferencesKey("track_sort_option")
@@ -337,6 +340,25 @@ data class ScanProgress(
     val scanned: Int = 0,
     val total: Int = 0
 )
+
+@Immutable
+data class CollectionScrollAnchor(
+    val index: Int = 0,
+    val offset: Int = 0
+)
+
+enum class CollectionScrollSlot {
+    FAVORITES,
+    ALBUMS_GRID,
+    ALBUMS_LIST,
+    ARTISTS_GRID,
+    ARTISTS_LIST,
+    TRACKS,
+    GENRES_GRID,
+    GENRES_LIST,
+    PLAYLISTS,
+    FOLDERS
+}
 
 @Immutable
 data class PlaybackUiState(
@@ -509,6 +531,27 @@ class MelodyViewModel @Inject constructor(
     private val _hiddenCollectionItems = MutableStateFlow<Set<String>>(emptySet())
     val hiddenCollectionItems: StateFlow<Set<String>> = _hiddenCollectionItems.asStateFlow()
 
+    private val _scrollbarPosition = MutableStateFlow(com.melody.app.ui.metro.CollectionScrollbarPosition.RIGHT)
+    val scrollbarPosition: StateFlow<com.melody.app.ui.metro.CollectionScrollbarPosition> = _scrollbarPosition.asStateFlow()
+
+    // In-session Collection scroll memory (plain map so saving scroll position never triggers recomposition)
+    private val collectionScrollAnchors =
+        mutableMapOf<CollectionScrollSlot, CollectionScrollAnchor>()
+
+    fun getCollectionScrollAnchor(slot: CollectionScrollSlot): CollectionScrollAnchor =
+        collectionScrollAnchors[slot] ?: CollectionScrollAnchor()
+
+    fun saveCollectionScrollAnchor(slot: CollectionScrollSlot, index: Int, offset: Int) {
+        collectionScrollAnchors[slot] = CollectionScrollAnchor(
+            index = index.coerceAtLeast(0),
+            offset = offset.coerceAtLeast(0)
+        )
+    }
+
+    fun resetCollectionScrollAnchor(slot: CollectionScrollSlot) {
+        collectionScrollAnchors[slot] = CollectionScrollAnchor()
+    }
+
     // Library & Diagnostics Settings
     private val _autoScanOnStartup = MutableStateFlow(true)
     val autoScanOnStartup: StateFlow<Boolean> = _autoScanOnStartup.asStateFlow()
@@ -531,6 +574,12 @@ class MelodyViewModel @Inject constructor(
     // Collection Sort & View Mode
     private val _albumsIsGrid = MutableStateFlow(true)
     val albumsIsGrid: StateFlow<Boolean> = _albumsIsGrid.asStateFlow()
+
+    private val _artistsIsGrid = MutableStateFlow(true)
+    val artistsIsGrid: StateFlow<Boolean> = _artistsIsGrid.asStateFlow()
+
+    private val _genresIsGrid = MutableStateFlow(true)
+    val genresIsGrid: StateFlow<Boolean> = _genresIsGrid.asStateFlow()
 
     private val _albumSort = MutableStateFlow(AlbumSortOption.NAME_ASC)
     val albumSort: StateFlow<AlbumSortOption> = _albumSort.asStateFlow()
@@ -833,6 +882,9 @@ class MelodyViewModel @Inject constructor(
         _showRemainingTime.value = remainingTime
         _showUpNextPreview.value = upNextPreview
         _hiddenCollectionItems.value = hiddenCollection
+        _scrollbarPosition.value = com.melody.app.ui.metro.CollectionScrollbarPosition.fromKey(
+            prefs[KEY_COLLECTION_SCROLLBAR_POSITION]
+        )
 
         _autoScanOnStartup.value = prefs[KEY_AUTO_SCAN_ON_STARTUP] ?: true
         prefs[KEY_ALBUM_ART_PRIORITY]?.let { raw ->
@@ -841,6 +893,8 @@ class MelodyViewModel @Inject constructor(
         _splitMultiArtist.value = prefs[KEY_SPLIT_MULTI_ARTIST] ?: false
         _localLyrics.value = prefs[KEY_LOCAL_LYRICS] ?: true
         _albumsIsGrid.value = prefs[KEY_ALBUMS_IS_GRID] ?: true
+        _artistsIsGrid.value = prefs[KEY_ARTISTS_IS_GRID] ?: true
+        _genresIsGrid.value = prefs[KEY_GENRES_IS_GRID] ?: true
         prefs[KEY_ALBUM_SORT]?.let { raw ->
             runCatching { AlbumSortOption.valueOf(raw) }.getOrNull()?.let { _albumSort.value = it }
         }
@@ -1040,6 +1094,8 @@ class MelodyViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val playlists: StateFlow<List<PlaylistEntity>> = repository.playlists
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val playlistTrackCounts: StateFlow<Map<Long, Int>> = repository.playlistTrackCounts
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     val eqPresets: StateFlow<List<EqPresetEntity>> = repository.eqPresets
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val safFolders: StateFlow<List<SafFolderEntity>> = repository.safFolders
@@ -2036,6 +2092,13 @@ class MelodyViewModel @Inject constructor(
         viewModelScope.launch { repository.deletePlaylist(playlistId) }
     }
 
+    fun setPlaylistPinned(playlistId: Long, pinned: Boolean, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = repository.setPlaylistPinned(playlistId, pinned)
+            onResult(ok)
+        }
+    }
+
     fun playlistTracks(playlistId: Long) = repository.playlistTracks(playlistId)
 
     fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) {
@@ -2133,6 +2196,16 @@ class MelodyViewModel @Inject constructor(
 
     // Library actions
     fun setSearchQuery(query: String) {
+        if (query != _searchQuery.value) {
+            resetCollectionScrollAnchor(CollectionScrollSlot.ALBUMS_GRID)
+            resetCollectionScrollAnchor(CollectionScrollSlot.ALBUMS_LIST)
+            resetCollectionScrollAnchor(CollectionScrollSlot.ARTISTS_GRID)
+            resetCollectionScrollAnchor(CollectionScrollSlot.ARTISTS_LIST)
+            resetCollectionScrollAnchor(CollectionScrollSlot.TRACKS)
+            resetCollectionScrollAnchor(CollectionScrollSlot.GENRES_GRID)
+            resetCollectionScrollAnchor(CollectionScrollSlot.GENRES_LIST)
+            resetCollectionScrollAnchor(CollectionScrollSlot.PLAYLISTS)
+        }
         _searchQuery.value = query
     }
 
@@ -3397,6 +3470,13 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun setScrollbarPosition(position: com.melody.app.ui.metro.CollectionScrollbarPosition) {
+        _scrollbarPosition.value = position
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_COLLECTION_SCROLLBAR_POSITION] = position.key }
+        }
+    }
+
     fun setShowRemainingTime(enabled: Boolean) {
         _showRemainingTime.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
@@ -3774,11 +3854,29 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
+    fun setArtistsIsGrid(isGrid: Boolean) {
+        _artistsIsGrid.value = isGrid
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_ARTISTS_IS_GRID] = isGrid }
+        }
+    }
+
+    fun setGenresIsGrid(isGrid: Boolean) {
+        _genresIsGrid.value = isGrid
+        viewModelScope.launch(Dispatchers.IO) {
+            context.playbackDataStore.edit { it[KEY_GENRES_IS_GRID] = isGrid }
+        }
+    }
+
     fun setAlbumSort(option: AlbumSortOption, ascending: Boolean = _albumSortAsc.value) {
         val normalized = when (option) {
             AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC ->
                 if (ascending) AlbumSortOption.NAME_ASC else AlbumSortOption.NAME_DESC
             else -> option
+        }
+        if (normalized != _albumSort.value || ascending != _albumSortAsc.value) {
+            resetCollectionScrollAnchor(CollectionScrollSlot.ALBUMS_GRID)
+            resetCollectionScrollAnchor(CollectionScrollSlot.ALBUMS_LIST)
         }
         _albumSort.value = normalized
         _albumSortAsc.value = ascending
@@ -3796,6 +3894,10 @@ class MelodyViewModel @Inject constructor(
                 if (ascending) ArtistSortOption.NAME_ASC else ArtistSortOption.NAME_DESC
             else -> option
         }
+        if (normalized != _artistSort.value || ascending != _artistSortAsc.value) {
+            resetCollectionScrollAnchor(CollectionScrollSlot.ARTISTS_GRID)
+            resetCollectionScrollAnchor(CollectionScrollSlot.ARTISTS_LIST)
+        }
         _artistSort.value = normalized
         _artistSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
@@ -3811,6 +3913,9 @@ class MelodyViewModel @Inject constructor(
             TrackSortOption.TITLE_ASC, TrackSortOption.TITLE_DESC ->
                 if (ascending) TrackSortOption.TITLE_ASC else TrackSortOption.TITLE_DESC
             else -> option
+        }
+        if (normalized != _trackSort.value || ascending != _trackSortAsc.value) {
+            resetCollectionScrollAnchor(CollectionScrollSlot.TRACKS)
         }
         _trackSort.value = normalized
         _trackSortAsc.value = ascending
@@ -3828,6 +3933,10 @@ class MelodyViewModel @Inject constructor(
                 if (ascending) GenreSortOption.NAME_ASC else GenreSortOption.NAME_DESC
             else -> option
         }
+        if (normalized != _genreSort.value || ascending != _genreSortAsc.value) {
+            resetCollectionScrollAnchor(CollectionScrollSlot.GENRES_GRID)
+            resetCollectionScrollAnchor(CollectionScrollSlot.GENRES_LIST)
+        }
         _genreSort.value = normalized
         _genreSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
@@ -3843,6 +3952,9 @@ class MelodyViewModel @Inject constructor(
             PlaylistSortOption.NAME_ASC, PlaylistSortOption.NAME_DESC ->
                 if (ascending) PlaylistSortOption.NAME_ASC else PlaylistSortOption.NAME_DESC
             else -> option
+        }
+        if (normalized != _playlistSort.value || ascending != _playlistSortAsc.value) {
+            resetCollectionScrollAnchor(CollectionScrollSlot.PLAYLISTS)
         }
         _playlistSort.value = normalized
         _playlistSortAsc.value = ascending
@@ -3924,6 +4036,7 @@ class MelodyViewModel @Inject constructor(
         put("showRemainingTime", _showRemainingTime.value)
         put("showUpNextPreview", _showUpNextPreview.value)
         put("hiddenCollectionItems", _hiddenCollectionItems.value.sorted().joinToString(","))
+        put("scrollbarPosition", _scrollbarPosition.value.key)
         val dsp = _dspConfig.value
         put("eqEnabled", dsp.eqEnabled)
         put("eqMode", dsp.eqMode.name)
@@ -3998,6 +4111,9 @@ class MelodyViewModel @Inject constructor(
                 .filter { it.isNotEmpty() }
                 .toSet()
             setHiddenCollectionItems(parsedHidden)
+        }
+        obj.optString("scrollbarPosition").takeIf { it.isNotBlank() }?.let { raw ->
+            setScrollbarPosition(com.melody.app.ui.metro.CollectionScrollbarPosition.fromKey(raw))
         }
 
         val cur = _dspConfig.value

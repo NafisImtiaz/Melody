@@ -62,8 +62,17 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
     val createdAtMs: Long = System.currentTimeMillis(),
-    val coverArtUri: String? = null
-)
+    val coverArtUri: String? = null,
+    val modifiedAtMs: Long = createdAtMs,
+    val pinnedAtMs: Long = 0L
+) {
+    val isPinned: Boolean
+        get() = pinnedAtMs > 0L
+
+    companion object {
+        const val MAX_PINNED_PLAYLISTS = 3
+    }
+}
 
 @Immutable
 @Entity(
@@ -138,5 +147,11 @@ data class ArtistSummary(
 @Immutable
 data class GenreSummary(
     val genre: String,
+    val trackCount: Int
+)
+
+@Immutable
+data class PlaylistTrackCount(
+    val playlistId: Long,
     val trackCount: Int
 )
