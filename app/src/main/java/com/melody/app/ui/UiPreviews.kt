@@ -10,6 +10,7 @@ import com.melody.app.data.db.TrackEntity
 import com.melody.app.ui.metro.MetroAccent
 import com.melody.app.ui.metro.MetroTheme
 import com.melody.app.ui.metro.MetroThemeMode
+import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.screens.EqualizerDspScreen
 import com.melody.app.ui.screens.HomePanoramaScreen
 import com.melody.app.ui.screens.NowPlayingScreen
@@ -100,7 +101,7 @@ fun HomePanoramaPreview() {
     }
 }
 
-@Preview(name = "Now Playing", showBackground = true, widthDp = 412, heightDp = 915)
+@Preview(name = "Now Playing WP8.1", showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun NowPlayingPreview() {
     MetroTheme(themeMode = MetroThemeMode.DARK, accent = MetroAccent.CYAN) {
@@ -113,6 +114,38 @@ fun NowPlayingPreview() {
                 bitPerfectCapable = true
             ),
             dspConfig = DspConfig(),
+            showAudioQualityBadge = false,
+            controlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
+            onBack = {},
+            onTogglePlayPause = {},
+            onNext = {},
+            onPrevious = {},
+            onSeek = {},
+            onToggleShuffle = {},
+            onCycleRepeat = {},
+            onToggleFavourite = {},
+            onOpenQueue = {},
+            onOpenEqualizer = {},
+            onSetSleepTimer = {}
+        )
+    }
+}
+
+@Preview(name = "Now Playing WP10", showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun NowPlayingWp10Preview() {
+    MetroTheme(themeMode = MetroThemeMode.LIGHT, accent = MetroAccent.CRIMSON) {
+        NowPlayingScreen(
+            playback = samplePlayback,
+            outputDevice = ActiveOutputDevice(
+                name = "Speaker",
+                isUsbDac = false,
+                supportedSampleRates = listOf(48000),
+                bitPerfectCapable = false
+            ),
+            dspConfig = DspConfig(),
+            showAudioQualityBadge = false,
+            controlStyle = NowPlayingControlStyle.WINDOWS_PHONE_10,
             onBack = {},
             onTogglePlayPause = {},
             onNext = {},
@@ -134,7 +167,11 @@ fun EqualizerDspPreview() {
     MetroTheme(themeMode = MetroThemeMode.DARK, accent = MetroAccent.CYAN) {
         EqualizerDspScreen(
             dspConfig = DspConfig(),
-            spectrumBars = FloatArray(32) { i -> 0.2f + 0.6f * kotlin.math.abs(kotlin.math.sin(i * 0.4f)) },
+            spectrumBarsFlow = androidx.compose.runtime.remember {
+                kotlinx.coroutines.flow.MutableStateFlow(
+                    FloatArray(32) { i -> 0.2f + 0.6f * kotlin.math.abs(kotlin.math.sin(i * 0.4f)) }
+                )
+            },
             presets = emptyList(),
             onBack = {},
             onToggleEqEnabled = {},

@@ -45,7 +45,7 @@ fun BitPerfectOutputSelector(
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
     var expanded by remember { mutableStateOf(false) }
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(motionConfig.scaleDuration(220), easing = MetroTurnstileEaseOut),
         label = "trueSourceDropdownArrow"
@@ -87,7 +87,7 @@ fun BitPerfectOutputSelector(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = "Expand TrueSource output",
                     tint = colors.onBackground,
-                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
+                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotationState.value }
                 )
             }
 

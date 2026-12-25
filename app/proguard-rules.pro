@@ -34,6 +34,7 @@
 -keep class com.melody.app.data.scanner.TrackArtworkContentProvider { *; }
 -keep class com.melody.app.navigation.** { *; }
 -keep class com.melody.app.ui.screens.SettingsCategory { *; }
+-keep class com.melody.app.widget.** { *; }
 
 # ---------------------------------------------------------------------
 # Hilt / Dagger (R8 Full Mode)

@@ -120,6 +120,7 @@ import com.melody.app.ui.metro.MetroMenuOption
 import com.melody.app.ui.metro.MetroPinIcon
 import com.melody.app.ui.metro.MetroPivotEaseOut
 import com.melody.app.ui.metro.MetroPivotHeader
+import com.melody.app.ui.metro.MetroPlayingEqIndicator
 import com.melody.app.ui.metro.MetroTrackInfoDialog
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
@@ -130,6 +131,7 @@ import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
 import com.melody.app.ui.metro.rememberIsCompactLandscape
+import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -213,12 +215,13 @@ fun LibraryPivotScreen(
     onTabChanged: (Int) -> Unit = {},
     scanProgress: ScanProgress = ScanProgress(),
     ignoreLeadingArticles: Boolean = true,
-    albumGridColumns: Int = 2,
     scrollbarPosition: CollectionScrollbarPosition = CollectionScrollbarPosition.RIGHT,
     miniPlayerBottomInsetPx: () -> Int = { 0 },
     currentTrackId: Long? = null,
+    isPlaying: Boolean = false,
     initialScrollAnchor: (CollectionScrollSlot) -> CollectionScrollAnchor = { CollectionScrollAnchor() },
-    onSaveScrollAnchor: (CollectionScrollSlot, Int, Int) -> Unit = { _, _, _ -> }
+    onSaveScrollAnchor: (CollectionScrollSlot, Int, Int) -> Unit = { _, _, _ -> },
+    derivedState: LibraryDerivedState? = null
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
@@ -234,7 +237,13 @@ fun LibraryPivotScreen(
         pageCount = { virtualPageCount }
     )
     val currentLogicalTab = wrapPanoramaPageIndex(pagerState.currentPage, tabs.size)
+    val pivotHaptics = rememberMetroHaptics()
+    var lastHapticTab by remember { mutableIntStateOf(currentLogicalTab) }
     androidx.compose.runtime.LaunchedEffect(currentLogicalTab) {
+        if (currentLogicalTab != lastHapticTab) {
+            lastHapticTab = currentLogicalTab
+            pivotHaptics.tick()
+        }
         onTabChanged(currentLogicalTab)
     }
     val scope = rememberCoroutineScope()
@@ -374,159 +383,71 @@ fun LibraryPivotScreen(
         }
     }
 
-    fun sortKey(raw: String): String {
-        val lower = raw.trim().lowercase()
-        if (!ignoreLeadingArticles) return lower
-        return when {
-            lower.startsWith("the ") && lower.length > 4 -> lower.removePrefix("the ").trimStart()
-            lower.startsWith("a ") && lower.length > 2 -> lower.removePrefix("a ").trimStart()
-            else -> lower
-        }
-    }
-
-    val sortedAlbums = remember(albums, albumSort, albumSortAsc, searchQuery, ignoreLeadingArticles) {
-        val base = if (searchQuery.isBlank()) albums else albums.filter {
-            it.album.contains(searchQuery, ignoreCase = true) ||
-                it.albumArtist.contains(searchQuery, ignoreCase = true)
-        }
-        when (albumSort) {
-            AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC ->
-                if (albumSortAsc) base.sortedBy { sortKey(it.album) } else base.sortedByDescending { sortKey(it.album) }
-            AlbumSortOption.ARTIST ->
-                if (albumSortAsc) base.sortedBy { sortKey(it.albumArtist) } else base.sortedByDescending { sortKey(it.albumArtist) }
-            AlbumSortOption.YEAR ->
-                if (albumSortAsc) base.sortedBy { it.year } else base.sortedByDescending { it.year }
-            AlbumSortOption.TRACK_COUNT ->
-                if (albumSortAsc) base.sortedBy { it.trackCount } else base.sortedByDescending { it.trackCount }
-        }
-    }
-
-    val sortedArtists = remember(artists, artistSort, artistSortAsc, searchQuery, ignoreLeadingArticles) {
-        val base = if (searchQuery.isBlank()) artists else artists.filter {
-            it.artist.contains(searchQuery, ignoreCase = true)
-        }
-        when (artistSort) {
-            ArtistSortOption.NAME_ASC, ArtistSortOption.NAME_DESC ->
-                if (artistSortAsc) base.sortedBy { sortKey(it.artist) } else base.sortedByDescending { sortKey(it.artist) }
-            ArtistSortOption.ALBUM_COUNT ->
-                if (artistSortAsc) base.sortedBy { it.albumCount } else base.sortedByDescending { it.albumCount }
-            ArtistSortOption.TRACK_COUNT ->
-                if (artistSortAsc) base.sortedBy { it.trackCount } else base.sortedByDescending { it.trackCount }
-        }
-    }
-
-    val sortedTracks = remember(tracks, trackSort, trackSortAsc) {
-        when (trackSort) {
-            TrackSortOption.TITLE_ASC, TrackSortOption.TITLE_DESC ->
-                if (trackSortAsc) tracks.sortedBy { it.title.lowercase() } else tracks.sortedByDescending { it.title.lowercase() }
-            TrackSortOption.ARTIST ->
-                if (trackSortAsc) tracks.sortedBy { it.artist.lowercase() } else tracks.sortedByDescending { it.artist.lowercase() }
-            TrackSortOption.ALBUM ->
-                if (trackSortAsc) tracks.sortedBy { it.album.lowercase() } else tracks.sortedByDescending { it.album.lowercase() }
-            TrackSortOption.DATE_ADDED ->
-                if (trackSortAsc) tracks.sortedBy { it.dateAddedSec } else tracks.sortedByDescending { it.dateAddedSec }
-            TrackSortOption.DURATION ->
-                if (trackSortAsc) tracks.sortedBy { it.durationMs } else tracks.sortedByDescending { it.durationMs }
-        }
-    }
-
-    val sortedGenres = remember(genres, genreSort, genreSortAsc, searchQuery) {
-        val base = if (searchQuery.isBlank()) genres else genres.filter {
-            it.genre.contains(searchQuery, ignoreCase = true)
-        }
-        when (genreSort) {
-            GenreSortOption.NAME_ASC, GenreSortOption.NAME_DESC ->
-                if (genreSortAsc) base.sortedBy { it.genre.lowercase() } else base.sortedByDescending { it.genre.lowercase() }
-            GenreSortOption.TRACK_COUNT ->
-                if (genreSortAsc) base.sortedBy { it.trackCount } else base.sortedByDescending { it.trackCount }
-        }
-    }
-
-    val sortedPlaylists = remember(playlists, playlistTrackCounts, playlistSort, playlistSortAsc, searchQuery) {
-        sortPlaylists(
+    val resolvedDerived = derivedState ?: remember(
+        albums,
+        artists,
+        tracks,
+        genres,
+        playlists,
+        playlistTrackCounts,
+        safFolders,
+        searchQuery,
+        ignoreLeadingArticles,
+        albumsIsGrid,
+        artistsIsGrid,
+        albumSort,
+        artistSort,
+        trackSort,
+        genreSort,
+        playlistSort,
+        albumSortAsc,
+        artistSortAsc,
+        trackSortAsc,
+        genreSortAsc,
+        playlistSortAsc
+    ) {
+        computeLibraryDerivedState(
+            albums = albums,
+            artists = artists,
+            tracks = tracks,
+            genres = genres,
             playlists = playlists,
-            trackCounts = playlistTrackCounts,
-            sortOption = playlistSort,
-            ascending = playlistSortAsc,
-            searchQuery = searchQuery
+            playlistTrackCounts = playlistTrackCounts,
+            safFolders = safFolders,
+            searchQuery = searchQuery,
+            ignoreLeadingArticles = ignoreLeadingArticles,
+            albumsIsGrid = albumsIsGrid,
+            artistsIsGrid = artistsIsGrid,
+            albumSort = albumSort,
+            artistSort = artistSort,
+            trackSort = trackSort,
+            genreSort = genreSort,
+            playlistSort = playlistSort,
+            albumSortAsc = albumSortAsc,
+            artistSortAsc = artistSortAsc,
+            trackSortAsc = trackSortAsc,
+            genreSortAsc = genreSortAsc,
+            playlistSortAsc = playlistSortAsc
         )
     }
 
-    val albumsAlphabetical = !albumsIsGrid && (albumSort == AlbumSortOption.NAME_ASC || albumSort == AlbumSortOption.NAME_DESC)
-    val artistsAlphabetical = !artistsIsGrid && (artistSort == ArtistSortOption.NAME_ASC || artistSort == ArtistSortOption.NAME_DESC)
-    val tracksAlphabetical = trackSort == TrackSortOption.TITLE_ASC || trackSort == TrackSortOption.TITLE_DESC
-
-    val artistArtUris = remember(tracks) {
-        val map = LinkedHashMap<String, LinkedHashSet<String>>()
-        tracks.forEach { tr ->
-            val art = tr.albumArtUri
-            if (!art.isNullOrBlank()) {
-                val set = map.getOrPut(tr.artist) { LinkedHashSet() }
-                if (set.size < 6) set.add(art)
-            }
-        }
-        map.mapValues { it.value.toList() }
-    }
-    val genreArtUris = remember(tracks) {
-        val map = LinkedHashMap<String, LinkedHashSet<String>>()
-        tracks.forEach { tr ->
-            val art = tr.albumArtUri
-            if (!art.isNullOrBlank()) {
-                val key = tr.genre.ifBlank { "Unknown Genre" }
-                val set = map.getOrPut(key) { LinkedHashSet() }
-                if (set.size < 6) set.add(art)
-            }
-        }
-        map.mapValues { it.value.toList() }
-    }
-
-    val albumHeaderIndices = remember(sortedAlbums, albumsAlphabetical) {
-        if (!albumsAlphabetical) emptyMap()
-        else buildSectionHeaderIndexMap(sortedAlbums) { it.album }
-    }
-    val artistHeaderIndices = remember(sortedArtists, artistsAlphabetical) {
-        if (!artistsAlphabetical) emptyMap()
-        else buildSectionHeaderIndexMap(sortedArtists) { it.artist }
-    }
-    val trackHeaderIndices = remember(sortedTracks, tracksAlphabetical) {
-        if (!tracksAlphabetical) emptyMap()
-        else buildSectionHeaderIndexMap(sortedTracks) { it.title }
-    }
-
-    val albumRows = remember(sortedAlbums, albumsAlphabetical) {
-        buildGroupedRows(sortedAlbums, albumsAlphabetical) { it.album }
-    }
-    val artistRows = remember(sortedArtists, artistsAlphabetical) {
-        buildGroupedRows(sortedArtists, artistsAlphabetical) { it.artist }
-    }
-    val trackRows = remember(sortedTracks, tracksAlphabetical) {
-        buildGroupedRows(sortedTracks, tracksAlphabetical) { it.title }
-    }
-    val folderModels = remember(tracks, safFolders) {
-        val grouped = tracks.groupBy { it.folderPath }
-        val matchedSafUris = mutableSetOf<String>()
-        val rows = grouped.map { (rawPath, folderTracks) ->
-            val matchedSaf = safFolders.firstOrNull { saf ->
-                val root = saf.displayName.trim('/')
-                root.isNotEmpty() && (rawPath == root || rawPath.startsWith("$root/") || rawPath == saf.treeUri)
-            }
-            if (matchedSaf != null) matchedSafUris.add(matchedSaf.treeUri)
-            parseFolderDisplayInfo(rawPath, folderTracks, matchedSaf)
-        }.toMutableList()
-        safFolders.forEach { saf ->
-            if (saf.treeUri !in matchedSafUris) {
-                val rootName = saf.displayName.trim('/').ifBlank { "External" }
-                rows.add(parseFolderDisplayInfo(rootName, emptyList(), saf))
-            }
-        }
-        rows.sortedWith(
-            compareBy<FolderRowModel> { it.leafName.lowercase() }
-                .thenBy { it.parentLabel.lowercase() }
-        )
-    }
+    val sortedAlbums = resolvedDerived.sortedAlbums
+    val sortedArtists = resolvedDerived.sortedArtists
+    val sortedTracks = resolvedDerived.sortedTracks
+    val sortedGenres = resolvedDerived.sortedGenres
+    val sortedPlaylists = resolvedDerived.sortedPlaylists
+    val artistArtUris = resolvedDerived.artistArtUris
+    val genreArtUris = resolvedDerived.genreArtUris
+    val albumHeaderIndices = resolvedDerived.albumHeaderIndices
+    val artistHeaderIndices = resolvedDerived.artistHeaderIndices
+    val trackHeaderIndices = resolvedDerived.trackHeaderIndices
+    val albumRows = resolvedDerived.albumRows
+    val artistRows = resolvedDerived.artistRows
+    val trackRows = resolvedDerived.trackRows
+    val folderModels = resolvedDerived.folderModels
 
     val isCompactLandscapeForGrid = rememberIsCompactLandscape()
-    val effectiveAlbumGridColumns = if (isCompactLandscapeForGrid) 4 else albumGridColumns.coerceIn(2, 3)
+    val effectiveAlbumGridColumns = if (isCompactLandscapeForGrid) 4 else 2
 
     val favoriteScrollTarget = rememberMetroScrollTarget(favoriteListState)
     val albumGridScrollTarget = rememberMetroScrollTarget(albumGridState, columns = effectiveAlbumGridColumns)
@@ -561,8 +482,8 @@ fun LibraryPivotScreen(
                 }
             }
             if (album == null) "" else when (albumSort) {
-                AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC -> letterLabel(sortKey(album.album))
-                AlbumSortOption.ARTIST -> letterLabel(sortKey(album.albumArtist))
+                AlbumSortOption.NAME_ASC, AlbumSortOption.NAME_DESC -> letterLabel(album.album)
+                AlbumSortOption.ARTIST -> letterLabel(album.albumArtist)
                 AlbumSortOption.YEAR -> if (album.year > 0) album.year.toString() else "?"
                 AlbumSortOption.TRACK_COUNT -> "${album.trackCount}t"
             }
@@ -578,7 +499,7 @@ fun LibraryPivotScreen(
                 }
             }
             if (artist == null) "" else when (artistSort) {
-                ArtistSortOption.NAME_ASC, ArtistSortOption.NAME_DESC -> letterLabel(sortKey(artist.artist))
+                ArtistSortOption.NAME_ASC, ArtistSortOption.NAME_DESC -> letterLabel(artist.artist)
                 ArtistSortOption.ALBUM_COUNT -> "${artist.albumCount}a"
                 ArtistSortOption.TRACK_COUNT -> "${artist.trackCount}t"
             }
@@ -835,6 +756,7 @@ fun LibraryPivotScreen(
                         favourites = favourites,
                         listState = favoriteListState,
                         currentTrackId = currentTrackId,
+                        isPlaying = isPlaying,
                         isSelectionMode = isFavSelectionMode,
                         selectedIds = selectedFavRemoveIds,
                         animationsEnabled = featherEnabled,
@@ -871,10 +793,10 @@ fun LibraryPivotScreen(
                         albums = sortedAlbums,
                         albumRows = albumRows,
                         isGrid = albumsIsGrid,
-                        gridColumns = albumGridColumns,
+                        gridColumns = 2,
                         gridState = albumGridState,
                         listState = albumListState,
-                        showAlphabetHeaders = albumsAlphabetical,
+                        showAlphabetHeaders = albumHeaderIndices.isNotEmpty(),
                         animationsEnabled = effectiveAnimationsEnabled,
                         featherEnabled = featherEnabled,
                         onOpenJumpList = { if (!albumsIsGrid) openJumpList() },
@@ -905,10 +827,10 @@ fun LibraryPivotScreen(
                         artistRows = artistRows,
                         artistArtUris = artistArtUris,
                         isGrid = artistsIsGrid,
-                        gridColumns = albumGridColumns,
+                        gridColumns = 2,
                         gridState = artistGridState,
                         listState = artistListState,
-                        showAlphabetHeaders = artistsAlphabetical,
+                        showAlphabetHeaders = artistHeaderIndices.isNotEmpty(),
                         animationsEnabled = featherEnabled,
                         onOpenJumpList = { if (!artistsIsGrid) openJumpList() },
                         artistContextActions = { artist ->
@@ -940,7 +862,8 @@ fun LibraryPivotScreen(
                         trackRows = trackRows,
                         listState = trackListState,
                         currentTrackId = currentTrackId,
-                        showAlphabetHeaders = tracksAlphabetical,
+                        isPlaying = isPlaying,
+                        showAlphabetHeaders = trackHeaderIndices.isNotEmpty(),
                         animationsEnabled = featherEnabled,
                         onOpenJumpList = ::openJumpList,
                         trackContextActions = { tr ->
@@ -975,7 +898,7 @@ fun LibraryPivotScreen(
                         genres = sortedGenres,
                         genreArtUris = genreArtUris,
                         isGrid = genresIsGrid,
-                        gridColumns = albumGridColumns,
+                        gridColumns = 2,
                         gridState = genreGridState,
                         listState = genreListState,
                         animationsEnabled = featherEnabled,
@@ -1443,6 +1366,7 @@ private fun FavoritesPane(
     favourites: List<TrackEntity>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     currentTrackId: Long? = null,
+    isPlaying: Boolean = false,
     isSelectionMode: Boolean,
     selectedIds: Set<Long>,
     animationsEnabled: Boolean,
@@ -1547,10 +1471,14 @@ private fun FavoritesPane(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
+                    if (isCurrentTrack) {
+                        MetroPlayingEqIndicator(isPlaying = isPlaying)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(
                         text = formatDurationMs(track.durationMs),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onBackgroundMuted
+                        color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                     )
                     if (isSelectionMode && !reorderController.isDragging) {
                         Spacer(Modifier.width(12.dp))
@@ -1894,6 +1822,7 @@ private fun TracksPane(
     trackRows: List<GroupedRow<TrackEntity>>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     currentTrackId: Long? = null,
+    isPlaying: Boolean = false,
     showAlphabetHeaders: Boolean,
     animationsEnabled: Boolean,
     onOpenJumpList: () -> Unit,
@@ -1957,10 +1886,14 @@ private fun TracksPane(
                                 }
                             }
                             Spacer(Modifier.width(8.dp))
+                            if (isCurrentTrack) {
+                                MetroPlayingEqIndicator(isPlaying = isPlaying)
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Text(
                                 text = formatTrackDurationMs(track.durationMs),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted
+                                color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                             )
                         }
                     }
@@ -2360,86 +2293,6 @@ internal fun MetroPlaylistNameSheet(
     }
 }
 
-private data class FolderRowModel(
-    val rawPath: String,
-    val leafName: String,
-    val parentLabel: String,
-    val subtitle: String,
-    val tracks: List<TrackEntity>,
-    val isExternal: Boolean,
-    val safTreeUri: String?
-)
-
-private fun parseFolderDisplayInfo(
-    rawPath: String,
-    tracks: List<TrackEntity>,
-    matchedSaf: SafFolderEntity?
-): FolderRowModel {
-    val trimmed = rawPath.trim().trimEnd('/')
-    val countLabel = if (tracks.size == 1) "1 track" else "${tracks.size} tracks"
-    val leafName: String
-    val parentLabel: String
-    val isExternal: Boolean
-    val safTreeUri: String?
-
-    if (matchedSaf != null) {
-        val segments = trimmed.split('/').filter { it.isNotBlank() }
-        leafName = segments.lastOrNull() ?: matchedSaf.displayName.ifBlank { "External" }
-        parentLabel = if (segments.size > 1) {
-            segments.dropLast(1).joinToString("/")
-        } else {
-            "external"
-        }
-        isExternal = true
-        safTreeUri = matchedSaf.treeUri
-    } else {
-        val lower = trimmed.lowercase()
-        val stripped = when {
-            lower.startsWith("/storage/emulated/0/") -> trimmed.substring("/storage/emulated/0/".length)
-            lower == "/storage/emulated/0" -> ""
-            lower.startsWith("/storage/self/primary/") -> trimmed.substring("/storage/self/primary/".length)
-            lower == "/storage/self/primary" -> ""
-            lower.startsWith("/sdcard/") -> trimmed.substring("/sdcard/".length)
-            lower == "/sdcard" -> ""
-            lower.startsWith("/storage/") -> {
-                val afterStorage = trimmed.substring("/storage/".length)
-                val slashIdx = afterStorage.indexOf('/')
-                if (slashIdx >= 0) afterStorage.substring(slashIdx + 1) else ""
-            }
-            else -> trimmed.trimStart('/')
-        }
-        val isSdVolume = lower.startsWith("/storage/") &&
-            !lower.startsWith("/storage/emulated/") &&
-            !lower.startsWith("/storage/self/")
-        val segments = stripped.split('/').filter { it.isNotBlank() }
-        if (segments.isEmpty()) {
-            leafName = if (isSdVolume) "SD card" else "Internal storage"
-            parentLabel = if (isSdVolume) "external" else "internal"
-        } else {
-            leafName = segments.last()
-            parentLabel = if (segments.size > 1) {
-                segments.dropLast(1).joinToString("/")
-            } else if (isSdVolume) {
-                "SD card"
-            } else {
-                "internal"
-            }
-        }
-        isExternal = false
-        safTreeUri = null
-    }
-
-    return FolderRowModel(
-        rawPath = rawPath,
-        leafName = leafName,
-        parentLabel = parentLabel,
-        subtitle = "$countLabel · $parentLabel",
-        tracks = tracks,
-        isExternal = isExternal,
-        safTreeUri = safTreeUri
-    )
-}
-
 @Composable
 private fun FoldersPane(
     folders: List<FolderRowModel>,
@@ -2560,53 +2413,6 @@ private fun formatTrackDurationMs(ms: Long): String {
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return "$mins:${secs.toString().padStart(2, '0')}"
-}
-
-private sealed interface GroupedRow<out T> {
-    data class Header(val letter: Char) : GroupedRow<Nothing>
-    data class Entry<T>(val item: T, val flatIndex: Int) : GroupedRow<T>
-}
-
-private fun jumpCharFor(name: String): Char {
-    val c = name.trimStart().firstOrNull()?.uppercaseChar()
-    return if (c != null && c in 'A'..'Z') c else '#'
-}
-
-private fun <T> buildSectionHeaderIndexMap(items: List<T>, keySelector: (T) -> String): Map<Char, Int> {
-    val map = LinkedHashMap<Char, Int>()
-    var rowIdx = 0
-    var lastLetter: Char? = null
-    for (item in items) {
-        val letter = jumpCharFor(keySelector(item))
-        if (letter != lastLetter) {
-            map.putIfAbsent(letter, rowIdx)
-            rowIdx++
-            lastLetter = letter
-        }
-        rowIdx++
-    }
-    return map
-}
-
-private fun <T> buildGroupedRows(
-    items: List<T>,
-    showHeaders: Boolean,
-    keySelector: (T) -> String
-): List<GroupedRow<T>> {
-    if (!showHeaders) {
-        return items.mapIndexed { idx, item -> GroupedRow.Entry(item, idx) }
-    }
-    val rows = ArrayList<GroupedRow<T>>(items.size + 27)
-    var lastLetter: Char? = null
-    items.forEachIndexed { idx, item ->
-        val letter = jumpCharFor(keySelector(item))
-        if (letter != lastLetter) {
-            rows.add(GroupedRow.Header(letter))
-            lastLetter = letter
-        }
-        rows.add(GroupedRow.Entry(item, idx))
-    }
-    return rows
 }
 
 @Composable

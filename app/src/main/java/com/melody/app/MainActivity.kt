@@ -104,11 +104,12 @@ import com.melody.app.ui.metro.MetroMotionConfig
 import com.melody.app.ui.metro.MetroOverlayHost
 import com.melody.app.ui.metro.MetroTheme
 import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
-import com.melody.app.ui.metro.TurnstileAppBarState
+import com.melody.app.ui.metro.TurnstileAppBarMotionState
 import com.melody.app.ui.metro.TurnstilePhase
 import com.melody.app.ui.metro.TurnstileTransition
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
+import com.melody.app.ui.metro.metroAmbientBackdrop
 import com.melody.app.ui.metro.metroAppLaunchEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
@@ -116,7 +117,9 @@ import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.decent.usbaudio.UsbAudioPermissionHelper
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import com.melody.app.widget.MelodyWidgetContract
 import com.melody.app.ui.screens.AudioInspectionScreen
 import com.melody.app.ui.screens.EqualizerDspScreen
 import com.melody.app.ui.screens.FolderDetailScreen
@@ -150,6 +153,14 @@ import java.io.File
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MelodyViewModel by viewModels()
+    private val pendingWidgetDestination = MutableStateFlow<String?>(null)
+    private val pendingShortcutAction = MutableStateFlow<String?>(null)
+
+    companion object {
+        const val ACTION_SHORTCUT_SEARCH = "com.melody.app.shortcut.SEARCH"
+        const val ACTION_SHORTCUT_FAVOURITES = "com.melody.app.shortcut.FAVOURITES"
+        const val ACTION_SHORTCUT_MOST_PLAYED = "com.melody.app.shortcut.MOST_PLAYED"
+    }
 
     private fun applyThemeEdgeToEdge(isDark: Boolean) {
         if (isDark) {
@@ -199,6 +210,27 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDirectUsbIntent(intent)
+        handleWidgetDestinationIntent(intent)
+        handleLauncherShortcutIntent(intent)
+    }
+
+    private fun handleWidgetDestinationIntent(intent: Intent?) {
+        val destination = intent?.getStringExtra(MelodyWidgetContract.EXTRA_WIDGET_DESTINATION)
+            ?.takeIf { it.isNotBlank() }
+            ?: return
+        intent.removeExtra(MelodyWidgetContract.EXTRA_WIDGET_DESTINATION)
+        pendingWidgetDestination.value = destination
+    }
+
+    private fun handleLauncherShortcutIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == ACTION_SHORTCUT_SEARCH ||
+            action == ACTION_SHORTCUT_FAVOURITES ||
+            action == ACTION_SHORTCUT_MOST_PLAYED
+        ) {
+            intent.action = null
+            pendingShortcutAction.value = action
+        }
     }
 
     private fun handleDirectUsbIntent(intent: Intent?) {
@@ -217,6 +249,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         splashScreen.setKeepOnScreenCondition { !viewModel.uiReady.value }
         handleDirectUsbIntent(intent)
+        handleWidgetDestinationIntent(intent)
+        handleLauncherShortcutIntent(intent)
         val isSystemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         applyThemeEdgeToEdge(isDark = isSystemNight)
 
@@ -270,7 +304,6 @@ class MainActivity : ComponentActivity() {
             val keepScreenOn by vm.keepScreenOn.collectAsState()
             val swipeMiniPlayerToSkip by vm.swipeMiniPlayerToSkip.collectAsState()
             val hapticFeedback by vm.hapticFeedback.collectAsState()
-            val albumDominantColor by vm.albumDominantColor.collectAsState()
 
             var libraryStatusMessage by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(libraryStatusMessage) {
@@ -521,12 +554,30 @@ class MainActivity : ComponentActivity() {
                 navigateBack()
             }
 
+            val widgetDestination by pendingWidgetDestination.collectAsState()
+            LaunchedEffect(uiReady, widgetDestination) {
+                val dest = widgetDestination ?: return@LaunchedEffect
+                if (!uiReady) return@LaunchedEffect
+                pendingWidgetDestination.value = null
+                val targetRoute = when (dest) {
+                    MelodyWidgetContract.WIDGET_DEST_NOW_PLAYING -> MelodyRoute.NowPlaying
+                    MelodyWidgetContract.WIDGET_DEST_HOME -> MelodyRoute.Home
+                    else -> MelodyRoute.Home
+                }
+                if (targetRoute != MelodyRoute.Home) {
+                    startupScanTriggered = true
+                    vm.markStartupAutoScanConsumed()
+                    vm.onHomeEntranceComplete()
+                }
+                navigateTo(targetRoute)
+            }
+
             MetroTheme(
                 themeMode = themeMode,
                 accent = accent,
                 customAccentHex = customAccentHex,
                 amoledPureBlack = amoledPureBlack,
-                albumDominantColor = albumDominantColor,
+                albumDominantColorFlow = vm.albumDominantColor,
                 albumGradientEnabled = albumGradientEnabled,
                 animationsEnabled = animationsEnabled,
                 hapticsEnabled = hapticFeedback,
@@ -592,18 +643,42 @@ class MainActivity : ComponentActivity() {
                     applyThemeEdgeToEdge(isDark = metroColors.isDark)
                 }
 
-                var displayedRoute by remember { mutableStateOf(route) }
-                var turnstilePhase by remember { mutableStateOf(TurnstilePhase.Idle) }
-                var appBarTurnstileState by remember { mutableStateOf(TurnstileAppBarState()) }
-                var bottomBarConfig by remember { mutableStateOf(MetroBottomBarConfig()) }
-                var collapseSignal by remember { mutableIntStateOf(0) }
-                var isAppBarExpanded by remember { mutableStateOf(false) }
+                val displayedRouteState = remember { mutableStateOf(route) }
+                val hasAppBar by remember { androidx.compose.runtime.derivedStateOf { displayedRouteState.value.hasBottomAppBar() } }
+                val appBarMotionState = remember { TurnstileAppBarMotionState() }
+                val bottomBarConfigState = remember { mutableStateOf(MetroBottomBarConfig()) }
+                val collapseSignalState = remember { mutableIntStateOf(0) }
+                val isAppBarExpandedState = remember { mutableStateOf(false) }
                 var showHomeSearch by remember { mutableStateOf(false) }
-                var miniPlayerHeightPx by remember { mutableIntStateOf(0) }
+                val miniPlayerHeightPxState = remember { mutableIntStateOf(0) }
 
-                LaunchedEffect(displayedRoute) {
-                    if (!displayedRoute.hasBottomAppBar()) {
-                        isAppBarExpanded = false
+                val shortcutAction by pendingShortcutAction.collectAsState()
+                LaunchedEffect(uiReady, shortcutAction) {
+                    val action = shortcutAction ?: return@LaunchedEffect
+                    if (!uiReady) return@LaunchedEffect
+                    pendingShortcutAction.value = null
+                    startupScanTriggered = true
+                    vm.markStartupAutoScanConsumed()
+                    vm.onHomeEntranceComplete()
+                    when (action) {
+                        ACTION_SHORTCUT_SEARCH -> {
+                            navigateTo(MelodyRoute.Home)
+                            showHomeSearch = true
+                        }
+                        ACTION_SHORTCUT_FAVOURITES -> {
+                            showHomeSearch = false
+                            navigateTo(MelodyRoute.Favourites)
+                        }
+                        ACTION_SHORTCUT_MOST_PLAYED -> {
+                            showHomeSearch = false
+                            navigateTo(MelodyRoute.MostPlayed)
+                        }
+                    }
+                }
+
+                LaunchedEffect(hasAppBar) {
+                    if (!hasAppBar) {
+                        isAppBarExpandedState.value = false
                     }
                 }
 
@@ -611,14 +686,8 @@ class MainActivity : ComponentActivity() {
                     showHomeSearch = false
                 }
 
-                LaunchedEffect(turnstilePhase) {
-                    if (turnstilePhase == TurnstilePhase.Exiting) {
-                        collapseSignal++
-                    }
-                }
-
                 CompositionLocalProvider(
-                    LocalMetroBottomBarRegistrar provides { bottomBarConfig = it },
+                    LocalMetroBottomBarRegistrar provides { bottomBarConfigState.value = it },
                     LocalMetroBackdropHosted provides true
                 ) {
                     val shouldAnimateHostedBar = remember(appOpenTrigger) {
@@ -691,7 +760,6 @@ class MainActivity : ComponentActivity() {
                     ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         val isCompactLandscape = rememberIsCompactLandscape()
-                        val hasAppBar = displayedRoute.hasBottomAppBar()
                         val useVerticalAppBar = isCompactLandscape && hasAppBar
 
                         val contentAndMiniPlayerSlot: @Composable (Modifier) -> Unit = { contentBoxModifier ->
@@ -706,9 +774,13 @@ class MainActivity : ComponentActivity() {
                                 animationType = animationType,
                                 motionConfig = motionConfig,
                                 backgroundColor = Color.Transparent,
-                                onPhaseChanged = { turnstilePhase = it },
-                                onAppBarStateChanged = { appBarTurnstileState = it },
-                                onDisplayedStateChanged = { displayedRoute = it },
+                                onPhaseChanged = {
+                                    if (it == TurnstilePhase.Exiting) {
+                                        collapseSignalState.intValue++
+                                    }
+                                },
+                                appBarMotionState = appBarMotionState,
+                                onDisplayedStateChanged = { displayedRouteState.value = it },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .metroAppLaunchEntrance(
@@ -847,9 +919,9 @@ class MainActivity : ComponentActivity() {
                                         val scanProgress by vm.scanProgress.collectAsState()
                                         val artistWatermarkEnabled by vm.artistWatermarkEnabled.collectAsState()
                                         val ignoreLeadingArticles by vm.ignoreLeadingArticles.collectAsState()
-                                        val albumGridColumns by vm.albumGridColumns.collectAsState()
                                         val scrollbarPosition by vm.scrollbarPosition.collectAsState()
                                         val playlistTrackCounts by vm.playlistTrackCounts.collectAsState()
+                                        val libraryDerivedState by vm.libraryDerivedState.collectAsState()
                                         LibraryPivotScreen(
                                             initialTab = libraryTab,
                                             initialSearchOpen = screen.openSearch,
@@ -924,18 +996,20 @@ class MainActivity : ComponentActivity() {
                                             miniPlayer = miniPlayerSlot,
                                             onTabChanged = { libraryTab = it },
                                             ignoreLeadingArticles = ignoreLeadingArticles,
-                                            albumGridColumns = albumGridColumns,
                                             scrollbarPosition = scrollbarPosition,
-                                            miniPlayerBottomInsetPx = { miniPlayerHeightPx },
+                                            miniPlayerBottomInsetPx = { miniPlayerHeightPxState.intValue },
                                             currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying,
                                             initialScrollAnchor = vm::getCollectionScrollAnchor,
-                                            onSaveScrollAnchor = vm::saveCollectionScrollAnchor
+                                            onSaveScrollAnchor = vm::saveCollectionScrollAnchor,
+                                            derivedState = libraryDerivedState
                                         )
                                     }
 
                                     is MelodyRoute.PlaylistDetail -> {
                                         val playlists by vm.playlists.collectAsState()
                                         val allTracks by vm.allTracks.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val playlist = remember(playlists, screen.playlistId) {
                                             playlists.find { it.id == screen.playlistId }
                                         }
@@ -974,7 +1048,9 @@ class MainActivity : ComponentActivity() {
                                                     vm.deletePlaylist(playlist.id)
                                                     navigateBack()
                                                 },
-                                                miniPlayer = miniPlayerSlot
+                                                miniPlayer = miniPlayerSlot,
+                                                currentTrackId = playback.currentTrack?.id,
+                                                isPlaying = playback.isPlaying
                                             )
                                         } else {
                                             Box(
@@ -993,6 +1069,7 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.AlbumDetail -> {
                                         val allTracks by vm.allTracks.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val albumTracks = remember(allTracks, screen.albumName, screen.albumArtist) {
                                             allTracks
                                                 .filter { track ->
@@ -1022,6 +1099,8 @@ class MainActivity : ComponentActivity() {
                                             landscapeDualPane = true,
                                             landscapeEyebrow = "ALBUMS",
                                             miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onTapTrack(albumTracks, idx) },
                                             onPlayAll = { onPlayAndOpen(albumTracks, 0) },
@@ -1031,6 +1110,7 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.ArtistDetail -> {
                                         val allTracks by vm.allTracks.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val artistTracks = remember(allTracks, screen.artistName) {
                                             allTracks
                                                 .filter { it.artist == screen.artistName }
@@ -1062,6 +1142,8 @@ class MainActivity : ComponentActivity() {
                                             landscapeDualPane = true,
                                             landscapeEyebrow = "ARTISTS",
                                             miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onTapTrack(artistTracks, idx) },
                                             onPlayAll = { onPlayAndOpen(artistTracks, 0) },
@@ -1071,6 +1153,7 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.GenreDetail -> {
                                         val allTracks by vm.allTracks.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val genreTracks = remember(allTracks, screen.genreName) {
                                             allTracks
                                                 .filter { it.genre.ifBlank { "Unknown Genre" } == screen.genreName }
@@ -1103,6 +1186,8 @@ class MainActivity : ComponentActivity() {
                                             landscapeDualPane = true,
                                             landscapeEyebrow = "GENRES",
                                             miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onTapTrack(genreTracks, idx) },
                                             onPlayAll = { onPlayAndOpen(genreTracks, 0) },
@@ -1112,6 +1197,7 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.FolderDetail -> {
                                         val allTracks by vm.allTracks.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val folderTracks = remember(allTracks, screen.folderPath) {
                                             allTracks
                                                 .filter { it.folderPath == screen.folderPath }
@@ -1137,12 +1223,15 @@ class MainActivity : ComponentActivity() {
                                                     navigateBack()
                                                 }
                                             },
-                                            miniPlayer = miniPlayerSlot
+                                            miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying
                                         )
                                     }
 
                                     is MelodyRoute.Favourites -> {
                                         val favourites by vm.favourites.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         TrackCollectionScreen(
                                             title = "favourites",
                                             emptyMessage = "no favourite tracks yet\ntap the heart icon in now playing",
@@ -1155,12 +1244,15 @@ class MainActivity : ComponentActivity() {
                                             onPlayAt = { idx -> onTapTrack(favourites, idx) },
                                             onPlayAll = { onPlayAndOpen(favourites, 0) },
                                             onShuffleAll = { onPlayAndOpen(favourites.shuffled(), 0) },
-                                            miniPlayer = miniPlayerSlot
+                                            miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying
                                         )
                                     }
 
                                     is MelodyRoute.MostPlayed -> {
                                         val mostPlayed by vm.mostPlayed.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val clearMostPlayedAction = remember(mostPlayed.isNotEmpty()) {
                                             listOf(
                                                 MetroAppBarAction(
@@ -1190,6 +1282,8 @@ class MainActivity : ComponentActivity() {
                                             extraPrimaryActions = clearMostPlayedAction,
                                             secondaryActions = mostPlayedSecondaryActions,
                                             miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onTapTrack(mostPlayed, idx) },
                                             onPlayAll = { onPlayAndOpen(mostPlayed, 0) },
@@ -1199,6 +1293,7 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.History -> {
                                         val playHistory by vm.playHistory.collectAsState()
+                                        val playback by vm.playback.collectAsState()
                                         val clearHistoryAction = remember(playHistory.isNotEmpty()) {
                                             listOf(
                                                 MetroAppBarAction(
@@ -1227,6 +1322,8 @@ class MainActivity : ComponentActivity() {
                                             extraPrimaryActions = clearHistoryAction,
                                             secondaryActions = historySecondaryActions,
                                             miniPlayer = miniPlayerSlot,
+                                            currentTrackId = playback.currentTrack?.id,
+                                            isPlaying = playback.isPlaying,
                                             onBack = ::navigateBack,
                                             onPlayAt = { idx -> onTapTrack(playHistory, idx) },
                                             onPlayAll = { onPlayAndOpen(playHistory, 0) },
@@ -1241,7 +1338,6 @@ class MainActivity : ComponentActivity() {
                                         val wp10ButtonPlacement by vm.wp10ButtonPlacement.collectAsState()
                                         val nowPlayingArtworkGestures by vm.nowPlayingArtworkGestures.collectAsState()
                                         val showRemainingTime by vm.showRemainingTime.collectAsState()
-                                        val showUpNextPreview by vm.showUpNextPreview.collectAsState()
                                         val defaultSleepTimer by vm.defaultSleepTimer.collectAsState()
                                         val fadeOutOnSleepTimer by vm.fadeOutOnSleepTimer.collectAsState()
                                         val sleepTimerFinishCurrentSong by vm.sleepTimerFinishCurrentSong.collectAsState()
@@ -1256,7 +1352,6 @@ class MainActivity : ComponentActivity() {
                                             wp10ButtonPlacement = wp10ButtonPlacement,
                                             artworkGesturesEnabled = nowPlayingArtworkGestures,
                                             showRemainingTime = showRemainingTime,
-                                            showUpNextPreview = showUpNextPreview,
                                             defaultSleepTimerOption = defaultSleepTimer,
                                             fadeOutOnSleepTimer = fadeOutOnSleepTimer,
                                             sleepTimerFinishCurrentSong = sleepTimerFinishCurrentSong,
@@ -1313,7 +1408,6 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         val dspConfig by vm.dspConfig.collectAsState()
-                                        val spectrumBars by vm.spectrumBars.collectAsState()
                                         val presets by vm.eqPresets.collectAsState()
                                         val activePresetName by vm.activePresetName.collectAsState()
                                         val parametricPresets by vm.parametricPresets.collectAsState()
@@ -1321,7 +1415,7 @@ class MainActivity : ComponentActivity() {
                                         val autoHeadroomDb by vm.autoHeadroomDb.collectAsState()
                                         EqualizerDspScreen(
                                             dspConfig = dspConfig,
-                                            spectrumBars = spectrumBars,
+                                            spectrumBarsFlow = vm.spectrumBars,
                                             presets = presets,
                                             activePresetName = activePresetName,
                                             parametricPresets = parametricPresets,
@@ -1372,6 +1466,7 @@ class MainActivity : ComponentActivity() {
                                             queue = playback.queue,
                                             queueItemIds = playback.queueItemIds,
                                             currentIndex = playback.currentIndex,
+                                            isPlaying = playback.isPlaying,
                                             onBack = ::navigateBack,
                                             onPlayAt = vm::skipToQueueIndex,
                                             onRemoveAt = vm::removeFromQueue,
@@ -1433,9 +1528,7 @@ class MainActivity : ComponentActivity() {
                                         val artistWatermarkEnabled by vm.artistWatermarkEnabled.collectAsState()
                                         val startupTab by vm.startupTab.collectAsState()
                                         val wp10ButtonPlacement by vm.wp10ButtonPlacement.collectAsState()
-                                        val albumGridColumns by vm.albumGridColumns.collectAsState()
                                         val showRemainingTime by vm.showRemainingTime.collectAsState()
-                                        val showUpNextPreview by vm.showUpNextPreview.collectAsState()
                                         val outputDevice by vm.outputDevice.collectAsState()
                                         val audioInspectionState by vm.audioInspectionState.collectAsState()
                                         val dspConfig by vm.dspConfig.collectAsState()
@@ -1491,9 +1584,7 @@ class MainActivity : ComponentActivity() {
                                                 wp10ButtonPlacement = wp10ButtonPlacement,
                                                 showAudioQualityBadge = showAudioQualityBadge,
                                                 keepScreenOn = keepScreenOn,
-                                                albumGridColumns = albumGridColumns,
                                                 showRemainingTime = showRemainingTime,
-                                                showUpNextPreview = showUpNextPreview,
                                                 hiddenCollectionItems = hiddenCollectionItems,
                                                 scrollbarPosition = scrollbarPosition,
                                                 outputDevice = outputDevice,
@@ -1555,9 +1646,7 @@ class MainActivity : ComponentActivity() {
                                                 onSetWp10ButtonPlacement = vm::setWp10ButtonPlacement,
                                                 onSetShowAudioQualityBadge = vm::setShowAudioQualityBadge,
                                                 onSetKeepScreenOn = vm::setKeepScreenOn,
-                                                onSetAlbumGridColumns = vm::setAlbumGridColumns,
                                                 onSetShowRemainingTime = vm::setShowRemainingTime,
-                                                onSetShowUpNextPreview = vm::setShowUpNextPreview,
                                                 onOpenCollectionListSheet = onOpenCollectionListSheet,
                                                 onSetScrollbarPosition = vm::setScrollbarPosition,
                                                 onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
@@ -1649,97 +1738,42 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            val currentPlayback by vm.playback.collectAsState()
-                            val showMini = currentPlayback.currentTrack != null &&
-                                displayedRoute.allowsMiniPlayer(homePage)
-                            Box(
+                            HostedMiniPlayerOverlay(
+                                vm = vm,
+                                displayedRouteState = displayedRouteState,
+                                homePage = homePage,
+                                showAudioQualityBadge = showAudioQualityBadge,
+                                swipeMiniPlayerToSkip = swipeMiniPlayerToSkip,
+                                nowPlayingControlStyle = nowPlayingControlStyle,
+                                useVerticalAppBar = useVerticalAppBar,
+                                appBarMotionState = appBarMotionState,
+                                launchBarAnim = launchBarAnim,
+                                onHeightMeasured = { miniPlayerHeightPxState.intValue = it },
+                                onOpenNowPlayingFromMiniPlayer = onOpenNowPlayingFromMiniPlayer,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .align(Alignment.BottomCenter)
-                                    .onSizeChanged { miniPlayerHeightPx = it.height }
-                                    .graphicsLayer {
-                                        val barP = launchBarAnim.value
-                                        alpha = appBarTurnstileState.alpha * barP
-                                        translationY = (
-                                            appBarTurnstileState.translationYDp +
-                                                (1f - barP) * 18f
-                                            ).dp.toPx()
-                                    }
-                            ) {
-                                MetroMiniPlayer(
-                                    visible = showMini,
-                                    playback = currentPlayback,
-                                    positionMsFlow = vm.positionMs,
-                                    showAudioQualityBadge = showAudioQualityBadge,
-                                    swipeToSkipEnabled = swipeMiniPlayerToSkip,
-                                    controlStyle = nowPlayingControlStyle,
-                                    onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
-                                    onTogglePlayPause = vm::togglePlayPause,
-                                    onPrevious = vm::skipPrevious,
-                                    onNext = vm::skipNext,
-                                    trailingAppBarDocked = useVerticalAppBar
-                                )
-                            }
+                            )
 
-                            if (isAppBarExpanded && hasAppBar) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            collapseSignal++
-                                        }
-                                )
-                            }
+                            HostedAppBarDismissScrim(
+                                hasAppBar = hasAppBar,
+                                isAppBarExpandedState = isAppBarExpandedState,
+                                onDismiss = { collapseSignalState.intValue++ }
+                            )
                             }
                         }
 
                         val appBarSlot: @Composable (Boolean) -> Unit = { vertical ->
                             if (hasAppBar) {
-                                val hideOverflow = bottomBarConfig.hideOverflow ||
-                                    displayedRoute is MelodyRoute.AudioInspection
-                                val effectiveSecondaryActions = remember(
-                                    bottomBarConfig.secondaryActions,
-                                    hideOverflow,
-                                    onOpenSettings,
-                                    onExitApp
-                                ) {
-                                    if (hideOverflow) {
-                                        emptyList()
-                                    } else {
-                                        val withSettings = if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
-                                            bottomBarConfig.secondaryActions
-                                        } else {
-                                            bottomBarConfig.secondaryActions + MetroAppBarAction(
-                                                icon = Icons.Default.Settings,
-                                                label = "settings",
-                                                onClick = onOpenSettings
-                                            )
-                                        }
-                                        if (withSettings.any { it.label.equals("exit", ignoreCase = true) }) {
-                                            withSettings
-                                        } else {
-                                            withSettings + MetroAppBarAction(
-                                                icon = Icons.AutoMirrored.Filled.ExitToApp,
-                                                label = "exit",
-                                                onClick = onExitApp
-                                            )
-                                        }
-                                    }
-                                }
-                                MetroAppBar(
-                                    primaryActions = bottomBarConfig.primaryActions,
-                                    secondaryActions = effectiveSecondaryActions,
-                                    hideOverflow = hideOverflow,
-                                    iconAlpha = { appBarTurnstileState.alpha * launchBarAnim.value },
-                                    iconTranslationYDp = {
-                                        appBarTurnstileState.translationYDp +
-                                            (1f - launchBarAnim.value) * 18f
-                                    },
-                                    collapseSignal = collapseSignal,
-                                    onExpandedChange = { isAppBarExpanded = it },
+                                HostedMetroAppBar(
+                                    bottomBarConfigState = bottomBarConfigState,
+                                    displayedRouteState = displayedRouteState,
+                                    appBarMotionState = appBarMotionState,
+                                    launchBarAnim = launchBarAnim,
+                                    collapseSignalState = collapseSignalState,
+                                    onExpandedChange = { isAppBarExpandedState.value = it },
+                                    onOpenSettings = onOpenSettings,
+                                    onExitApp = onExitApp,
                                     vertical = vertical
                                 )
                             }
@@ -1749,8 +1783,7 @@ class MainActivity : ComponentActivity() {
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(metroColors.background)
-                                    .background(metroColors.ambientGradient)
+                                    .metroAmbientBackdrop()
                             ) {
                                 contentAndMiniPlayerSlot(
                                     Modifier
@@ -1768,8 +1801,7 @@ class MainActivity : ComponentActivity() {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(metroColors.background)
-                                    .background(metroColors.ambientGradient)
+                                    .metroAmbientBackdrop()
                             ) {
                                 contentAndMiniPlayerSlot(
                                     Modifier
@@ -1781,181 +1813,48 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Global WP8 system-tray scan progress strip (overlays right below status bar across all screens)
-                        val globalScanProgress by vm.scanProgress.collectAsState()
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = globalScanProgress.isScanning,
-                            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) +
-                                androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(180)) { -it },
-                            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +
-                                androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(180)) { -it },
+                        // Global WP8 system-tray scan progress strip (isolated in its own composable scope)
+                        HostedScanProgressOverlay(
+                            scanProgressFlow = vm.scanProgress,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(metroColors.background.copy(alpha = 0.94f), RectangleShape)
-                                    .statusBarsPadding()
-                                    .padding(horizontal = 20.dp, vertical = 4.dp)
-                            ) {
-                                MetroScanProgressStrip(scanProgress = globalScanProgress)
-                            }
-                        }
+                        )
 
                         if (showHomeSearch) {
-                            val allTracks by vm.allTracks.collectAsState()
-                            HomeInstantSearchOverlay(
-                                allTracks = allTracks,
-                                onPlayTrack = { list, idx -> vm.playTracks(list, idx) },
+                            HostedHomeSearchOverlay(
+                                vm = vm,
                                 onDismiss = { showHomeSearch = false }
                             )
                         }
 
                         if (showQueueSheet) {
-                            val playback by vm.playback.collectAsState()
-                            MetroQueueBottomSheet(
-                                queue = playback.queue,
-                                queueItemIds = playback.queueItemIds,
-                                currentIndex = playback.currentIndex,
-                                onDismiss = { showQueueSheet = false },
-                                onPlayAt = vm::skipToQueueIndex,
-                                onRemoveAt = vm::removeFromQueue,
-                                onMoveItem = vm::moveQueueItem,
-                                onUndoRemove = vm::insertQueueItem,
-                                onClearAfterCurrent = vm::clearQueueAfterCurrent,
-                                onClearQueue = vm::clearQueue,
-                                onSaveAsPlaylist = vm::saveQueueAsPlaylist
+                            HostedQueueSheet(
+                                vm = vm,
+                                onDismiss = { showQueueSheet = false }
                             )
                         }
 
                         if (showSleepTimerSheet) {
-                            val playback by vm.playback.collectAsState()
-                            val positionMs by vm.positionMs.collectAsState()
-                            val sleepTimerRemainingSec by vm.sleepTimerRemainingSec.collectAsState()
-                            val defaultSleepTimer by vm.defaultSleepTimer.collectAsState()
-                            val fadeOutOnSleepTimer by vm.fadeOutOnSleepTimer.collectAsState()
-                            val sleepTimerFinishCurrentSong by vm.sleepTimerFinishCurrentSong.collectAsState()
-                            val currentTrackRemainingSec = if (playback.currentTrack != null && playback.durationMs > 0L) {
-                                (((playback.durationMs - positionMs).coerceAtLeast(0L) + 999L) / 1000L).toInt()
-                            } else {
-                                0
-                            }
-                            MetroSleepTimerSheet(
-                                sleepTimerRemainingSec = sleepTimerRemainingSec,
-                                currentTrackRemainingSec = currentTrackRemainingSec,
-                                defaultSleepTimerOption = defaultSleepTimer,
-                                fadeOutOnSleepTimer = fadeOutOnSleepTimer,
-                                finishCurrentSong = sleepTimerFinishCurrentSong,
-                                onToggleFadeOut = vm::setFadeOutOnSleepTimer,
-                                onToggleFinishCurrentSong = vm::setSleepTimerFinishCurrentSong,
-                                onStartSleepTimer = { mins, finish -> vm.setSleepTimer(mins, finish) },
-                                onCancelSleepTimer = { vm.setSleepTimer(0, finishCurrentSong = false) },
-                                onDismissRequest = { showSleepTimerSheet = false }
+                            HostedSleepTimerSheet(
+                                vm = vm,
+                                onDismiss = { showSleepTimerSheet = false }
                             )
                         }
 
                         if (showCollectionListSheet) {
-                            val hiddenCollectionItems by vm.hiddenCollectionItems.collectAsState()
-                            MetroCollectionListSheet(
-                                hiddenItems = hiddenCollectionItems,
-                                onSetItemVisible = vm::setCollectionItemVisible,
-                                onDismissRequest = { showCollectionListSheet = false }
+                            HostedCollectionListSheet(
+                                vm = vm,
+                                onDismiss = { showCollectionListSheet = false }
                             )
                         }
 
                         sortSheetTab?.let { activeSortTab ->
-                            when (activeSortTab) {
-                                1 -> {
-                                    val currentSort by vm.albumSort.collectAsState()
-                                    val currentAsc by vm.albumSortAsc.collectAsState()
-                                    val normalized = if (currentSort == AlbumSortOption.NAME_DESC) AlbumSortOption.NAME_ASC else currentSort
-                                    MetroSortSheet(
-                                        title = "sort albums",
-                                        options = listOf(
-                                            AlbumSortOption.NAME_ASC to "name",
-                                            AlbumSortOption.ARTIST to "artist",
-                                            AlbumSortOption.YEAR to "year",
-                                            AlbumSortOption.TRACK_COUNT to "track count"
-                                        ),
-                                        selectedOption = normalized,
-                                        ascending = currentAsc,
-                                        onApply = { opt, asc -> vm.setAlbumSort(opt, asc) },
-                                        onDismissRequest = { sortSheetTab = null }
-                                    )
-                                }
-                                2 -> {
-                                    val currentSort by vm.artistSort.collectAsState()
-                                    val currentAsc by vm.artistSortAsc.collectAsState()
-                                    val normalized = if (currentSort == ArtistSortOption.NAME_DESC) ArtistSortOption.NAME_ASC else currentSort
-                                    MetroSortSheet(
-                                        title = "sort artists",
-                                        options = listOf(
-                                            ArtistSortOption.NAME_ASC to "name",
-                                            ArtistSortOption.ALBUM_COUNT to "album count",
-                                            ArtistSortOption.TRACK_COUNT to "track count"
-                                        ),
-                                        selectedOption = normalized,
-                                        ascending = currentAsc,
-                                        onApply = { opt, asc -> vm.setArtistSort(opt, asc) },
-                                        onDismissRequest = { sortSheetTab = null }
-                                    )
-                                }
-                                3 -> {
-                                    val currentSort by vm.trackSort.collectAsState()
-                                    val currentAsc by vm.trackSortAsc.collectAsState()
-                                    val normalized = if (currentSort == TrackSortOption.TITLE_DESC) TrackSortOption.TITLE_ASC else currentSort
-                                    MetroSortSheet(
-                                        title = "sort tracks",
-                                        options = listOf(
-                                            TrackSortOption.TITLE_ASC to "title",
-                                            TrackSortOption.ARTIST to "artist",
-                                            TrackSortOption.ALBUM to "album",
-                                            TrackSortOption.DATE_ADDED to "date added",
-                                            TrackSortOption.DURATION to "duration"
-                                        ),
-                                        selectedOption = normalized,
-                                        ascending = currentAsc,
-                                        onApply = { opt, asc -> vm.setTrackSort(opt, asc) },
-                                        onDismissRequest = { sortSheetTab = null }
-                                    )
-                                }
-                                4 -> {
-                                    val currentSort by vm.genreSort.collectAsState()
-                                    val currentAsc by vm.genreSortAsc.collectAsState()
-                                    val normalized = if (currentSort == GenreSortOption.NAME_DESC) GenreSortOption.NAME_ASC else currentSort
-                                    MetroSortSheet(
-                                        title = "sort genres",
-                                        options = listOf(
-                                            GenreSortOption.NAME_ASC to "name",
-                                            GenreSortOption.TRACK_COUNT to "track count"
-                                        ),
-                                        selectedOption = normalized,
-                                        ascending = currentAsc,
-                                        onApply = { opt, asc -> vm.setGenreSort(opt, asc) },
-                                        onDismissRequest = { sortSheetTab = null }
-                                    )
-                                }
-                                5 -> {
-                                    val currentSort by vm.playlistSort.collectAsState()
-                                    val currentAsc by vm.playlistSortAsc.collectAsState()
-                                    val normalized = if (currentSort == PlaylistSortOption.NAME_DESC) PlaylistSortOption.NAME_ASC else currentSort
-                                    MetroSortSheet(
-                                        title = "sort playlists",
-                                        options = listOf(
-                                            PlaylistSortOption.NAME_ASC to "name",
-                                            PlaylistSortOption.TRACK_COUNT to "song count",
-                                            PlaylistSortOption.DATE_MODIFIED to "date modified",
-                                            PlaylistSortOption.DATE_CREATED to "date added"
-                                        ),
-                                        selectedOption = normalized,
-                                        ascending = currentAsc,
-                                        onApply = { opt, asc -> vm.setPlaylistSort(opt, asc) },
-                                        onDismissRequest = { sortSheetTab = null }
-                                    )
-                                }
-                            }
+                            HostedSortSheet(
+                                vm = vm,
+                                activeSortTab = activeSortTab,
+                                onDismiss = { sortSheetTab = null }
+                            )
                         }
                     }
                     }
@@ -2163,4 +2062,332 @@ private fun MetroUpdateWindowCard(
                 }
             }
         }
+}
+
+@Composable
+private fun HostedMiniPlayerOverlay(
+    vm: MelodyViewModel,
+    displayedRouteState: androidx.compose.runtime.State<MelodyRoute>,
+    homePage: Int,
+    showAudioQualityBadge: Boolean,
+    swipeMiniPlayerToSkip: Boolean,
+    nowPlayingControlStyle: com.melody.app.ui.metro.NowPlayingControlStyle,
+    useVerticalAppBar: Boolean,
+    appBarMotionState: TurnstileAppBarMotionState,
+    launchBarAnim: Animatable<Float, *>,
+    onHeightMeasured: (Int) -> Unit,
+    onOpenNowPlayingFromMiniPlayer: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currentPlayback by vm.playback.collectAsState()
+    val showMini = currentPlayback.currentTrack != null &&
+        displayedRouteState.value.allowsMiniPlayer(homePage)
+    Box(
+        modifier = modifier
+            .onSizeChanged { onHeightMeasured(it.height) }
+            .graphicsLayer {
+                val barP = launchBarAnim.value
+                alpha = appBarMotionState.alpha() * barP
+                translationY = (
+                    appBarMotionState.translationYDp() +
+                        (1f - barP) * 18f
+                    ).dp.toPx()
+            }
+    ) {
+        MetroMiniPlayer(
+            visible = showMini,
+            playback = currentPlayback,
+            positionMsFlow = vm.positionMs,
+            showAudioQualityBadge = showAudioQualityBadge,
+            swipeToSkipEnabled = swipeMiniPlayerToSkip,
+            controlStyle = nowPlayingControlStyle,
+            onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
+            onTogglePlayPause = vm::togglePlayPause,
+            onPrevious = vm::skipPrevious,
+            onNext = vm::skipNext,
+            trailingAppBarDocked = useVerticalAppBar
+        )
+    }
+}
+
+@Composable
+private fun HostedAppBarDismissScrim(
+    hasAppBar: Boolean,
+    isAppBarExpandedState: androidx.compose.runtime.State<Boolean>,
+    onDismiss: () -> Unit
+) {
+    if (isAppBarExpandedState.value && hasAppBar) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        )
+    }
+}
+
+@Composable
+private fun HostedMetroAppBar(
+    bottomBarConfigState: androidx.compose.runtime.State<MetroBottomBarConfig>,
+    displayedRouteState: androidx.compose.runtime.State<MelodyRoute>,
+    appBarMotionState: TurnstileAppBarMotionState,
+    launchBarAnim: Animatable<Float, *>,
+    collapseSignalState: androidx.compose.runtime.IntState,
+    onExpandedChange: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
+    onExitApp: () -> Unit,
+    vertical: Boolean
+) {
+    val bottomBarConfig = bottomBarConfigState.value
+    val hideOverflow = bottomBarConfig.hideOverflow ||
+        displayedRouteState.value is MelodyRoute.AudioInspection
+    val effectiveSecondaryActions = remember(
+        bottomBarConfig.secondaryActions,
+        hideOverflow,
+        onOpenSettings,
+        onExitApp
+    ) {
+        if (hideOverflow) {
+            emptyList()
+        } else {
+            val withSettings = if (bottomBarConfig.secondaryActions.any { it.label.equals("settings", ignoreCase = true) }) {
+                bottomBarConfig.secondaryActions
+            } else {
+                bottomBarConfig.secondaryActions + MetroAppBarAction(
+                    icon = Icons.Default.Settings,
+                    label = "settings",
+                    onClick = onOpenSettings
+                )
+            }
+            if (withSettings.any { it.label.equals("exit", ignoreCase = true) }) {
+                withSettings
+            } else {
+                withSettings + MetroAppBarAction(
+                    icon = Icons.AutoMirrored.Filled.ExitToApp,
+                    label = "exit",
+                    onClick = onExitApp
+                )
+            }
+        }
+    }
+    MetroAppBar(
+        primaryActions = bottomBarConfig.primaryActions,
+        secondaryActions = effectiveSecondaryActions,
+        hideOverflow = hideOverflow,
+        iconAlpha = { appBarMotionState.alpha() * launchBarAnim.value },
+        iconTranslationYDp = {
+            appBarMotionState.translationYDp() +
+                (1f - launchBarAnim.value) * 18f
+        },
+        collapseSignal = collapseSignalState.intValue,
+        onExpandedChange = onExpandedChange,
+        vertical = vertical,
+        suppressSlotTransitions = appBarMotionState.isTransitioning
+    )
+}
+
+@Composable
+private fun HostedScanProgressOverlay(
+    scanProgressFlow: kotlinx.coroutines.flow.StateFlow<com.melody.app.ui.viewmodel.ScanProgress>,
+    modifier: Modifier = Modifier
+) {
+    val metroColors = LocalMetroColors.current
+    val globalScanProgress by scanProgressFlow.collectAsState()
+    androidx.compose.animation.AnimatedVisibility(
+        visible = globalScanProgress.isScanning,
+        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) +
+            androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(180)) { -it },
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +
+            androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(180)) { -it },
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(metroColors.background.copy(alpha = 0.94f), RectangleShape)
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+        ) {
+            MetroScanProgressStrip(scanProgress = globalScanProgress)
+        }
+    }
+}
+
+@Composable
+private fun HostedHomeSearchOverlay(
+    vm: MelodyViewModel,
+    onDismiss: () -> Unit
+) {
+    val allTracks by vm.allTracks.collectAsState()
+    HomeInstantSearchOverlay(
+        allTracks = allTracks,
+        onPlayTrack = { list, idx -> vm.playTracks(list, idx) },
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun HostedQueueSheet(
+    vm: MelodyViewModel,
+    onDismiss: () -> Unit
+) {
+    val playback by vm.playback.collectAsState()
+    MetroQueueBottomSheet(
+        queue = playback.queue,
+        queueItemIds = playback.queueItemIds,
+        currentIndex = playback.currentIndex,
+        isPlaying = playback.isPlaying,
+        onDismiss = onDismiss,
+        onPlayAt = vm::skipToQueueIndex,
+        onRemoveAt = vm::removeFromQueue,
+        onMoveItem = vm::moveQueueItem,
+        onUndoRemove = vm::insertQueueItem,
+        onClearAfterCurrent = vm::clearQueueAfterCurrent,
+        onClearQueue = vm::clearQueue,
+        onSaveAsPlaylist = vm::saveQueueAsPlaylist
+    )
+}
+
+@Composable
+private fun HostedSleepTimerSheet(
+    vm: MelodyViewModel,
+    onDismiss: () -> Unit
+) {
+    val playback by vm.playback.collectAsState()
+    val positionMs by vm.positionMs.collectAsState()
+    val sleepTimerRemainingSec by vm.sleepTimerRemainingSec.collectAsState()
+    val defaultSleepTimer by vm.defaultSleepTimer.collectAsState()
+    val fadeOutOnSleepTimer by vm.fadeOutOnSleepTimer.collectAsState()
+    val sleepTimerFinishCurrentSong by vm.sleepTimerFinishCurrentSong.collectAsState()
+    val currentTrackRemainingSec = if (playback.currentTrack != null && playback.durationMs > 0L) {
+        (((playback.durationMs - positionMs).coerceAtLeast(0L) + 999L) / 1000L).toInt()
+    } else {
+        0
+    }
+    MetroSleepTimerSheet(
+        sleepTimerRemainingSec = sleepTimerRemainingSec,
+        currentTrackRemainingSec = currentTrackRemainingSec,
+        defaultSleepTimerOption = defaultSleepTimer,
+        fadeOutOnSleepTimer = fadeOutOnSleepTimer,
+        finishCurrentSong = sleepTimerFinishCurrentSong,
+        onToggleFadeOut = vm::setFadeOutOnSleepTimer,
+        onToggleFinishCurrentSong = vm::setSleepTimerFinishCurrentSong,
+        onStartSleepTimer = { mins, finish -> vm.setSleepTimer(mins, finish) },
+        onCancelSleepTimer = { vm.setSleepTimer(0, finishCurrentSong = false) },
+        onDismissRequest = onDismiss
+    )
+}
+
+@Composable
+private fun HostedCollectionListSheet(
+    vm: MelodyViewModel,
+    onDismiss: () -> Unit
+) {
+    val hiddenCollectionItems by vm.hiddenCollectionItems.collectAsState()
+    MetroCollectionListSheet(
+        hiddenItems = hiddenCollectionItems,
+        onSetItemVisible = vm::setCollectionItemVisible,
+        onDismissRequest = onDismiss
+    )
+}
+
+@Composable
+private fun HostedSortSheet(
+    vm: MelodyViewModel,
+    activeSortTab: Int,
+    onDismiss: () -> Unit
+) {
+    when (activeSortTab) {
+        1 -> {
+            val currentSort by vm.albumSort.collectAsState()
+            val currentAsc by vm.albumSortAsc.collectAsState()
+            val normalized = if (currentSort == AlbumSortOption.NAME_DESC) AlbumSortOption.NAME_ASC else currentSort
+            MetroSortSheet(
+                title = "sort albums",
+                options = listOf(
+                    AlbumSortOption.NAME_ASC to "name",
+                    AlbumSortOption.ARTIST to "artist",
+                    AlbumSortOption.YEAR to "year",
+                    AlbumSortOption.TRACK_COUNT to "track count"
+                ),
+                selectedOption = normalized,
+                ascending = currentAsc,
+                onApply = { opt, asc -> vm.setAlbumSort(opt, asc) },
+                onDismissRequest = onDismiss
+            )
+        }
+        2 -> {
+            val currentSort by vm.artistSort.collectAsState()
+            val currentAsc by vm.artistSortAsc.collectAsState()
+            val normalized = if (currentSort == ArtistSortOption.NAME_DESC) ArtistSortOption.NAME_ASC else currentSort
+            MetroSortSheet(
+                title = "sort artists",
+                options = listOf(
+                    ArtistSortOption.NAME_ASC to "name",
+                    ArtistSortOption.ALBUM_COUNT to "album count",
+                    ArtistSortOption.TRACK_COUNT to "track count"
+                ),
+                selectedOption = normalized,
+                ascending = currentAsc,
+                onApply = { opt, asc -> vm.setArtistSort(opt, asc) },
+                onDismissRequest = onDismiss
+            )
+        }
+        3 -> {
+            val currentSort by vm.trackSort.collectAsState()
+            val currentAsc by vm.trackSortAsc.collectAsState()
+            val normalized = if (currentSort == TrackSortOption.TITLE_DESC) TrackSortOption.TITLE_ASC else currentSort
+            MetroSortSheet(
+                title = "sort tracks",
+                options = listOf(
+                    TrackSortOption.TITLE_ASC to "title",
+                    TrackSortOption.ARTIST to "artist",
+                    TrackSortOption.ALBUM to "album",
+                    TrackSortOption.DATE_ADDED to "date added",
+                    TrackSortOption.DURATION to "duration"
+                ),
+                selectedOption = normalized,
+                ascending = currentAsc,
+                onApply = { opt, asc -> vm.setTrackSort(opt, asc) },
+                onDismissRequest = onDismiss
+            )
+        }
+        4 -> {
+            val currentSort by vm.genreSort.collectAsState()
+            val currentAsc by vm.genreSortAsc.collectAsState()
+            val normalized = if (currentSort == GenreSortOption.NAME_DESC) GenreSortOption.NAME_ASC else currentSort
+            MetroSortSheet(
+                title = "sort genres",
+                options = listOf(
+                    GenreSortOption.NAME_ASC to "name",
+                    GenreSortOption.TRACK_COUNT to "track count"
+                ),
+                selectedOption = normalized,
+                ascending = currentAsc,
+                onApply = { opt, asc -> vm.setGenreSort(opt, asc) },
+                onDismissRequest = onDismiss
+            )
+        }
+        5 -> {
+            val currentSort by vm.playlistSort.collectAsState()
+            val currentAsc by vm.playlistSortAsc.collectAsState()
+            val normalized = if (currentSort == PlaylistSortOption.NAME_DESC) PlaylistSortOption.NAME_ASC else currentSort
+            MetroSortSheet(
+                title = "sort playlists",
+                options = listOf(
+                    PlaylistSortOption.NAME_ASC to "name",
+                    PlaylistSortOption.TRACK_COUNT to "song count",
+                    PlaylistSortOption.DATE_MODIFIED to "date modified",
+                    PlaylistSortOption.DATE_CREATED to "date added"
+                ),
+                selectedOption = normalized,
+                ascending = currentAsc,
+                onApply = { opt, asc -> vm.setPlaylistSort(opt, asc) },
+                onDismissRequest = onDismiss
+            )
+        }
+    }
 }

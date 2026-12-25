@@ -144,7 +144,7 @@ fun MetroOverlayHost(
     var isDismissing by remember { mutableStateOf(false) }
     var openJob by remember { mutableStateOf<Job?>(null) }
     var dismissJob by remember { mutableStateOf<Job?>(null) }
-    var hostBounds by remember { mutableStateOf(Rect.Zero) }
+    val hostBoundsHolder = remember { AnchorBoundsHolder() }
 
     val isAnyOverlayVisible = activeContextMenu != null || mountedUpdateWindow
 
@@ -276,7 +276,7 @@ fun MetroOverlayHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .onGloballyPositioned { hostBounds = it.boundsInRoot() }
+                .onGloballyPositioned { hostBoundsHolder.rect = it.boundsInRoot() }
         ) {
             // Root content (TurnstileTransition, MetroMiniPlayer, and MetroAppBar)
             Box(
@@ -293,12 +293,15 @@ fun MetroOverlayHost(
                 content()
             }
 
-            // Scrim above the root content
-            if (bgProgress.value > 0f) {
+            // Scrim above the root content (opacity driven purely in draw phase — zero host recompositions)
+            if (isAnyOverlayVisible) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = SCRIM_MAX_ALPHA * bgProgress.value))
+                        .graphicsLayer {
+                            alpha = bgProgress.value
+                        }
+                        .background(Color.Black.copy(alpha = SCRIM_MAX_ALPHA))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -351,6 +354,7 @@ fun MetroOverlayHost(
                     }
                 } else {
                 SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
+                    val hostBounds = hostBoundsHolder.rect
                     val anchorTopPx = (req.anchorBounds.top - hostBounds.top).roundToInt()
                     val anchorBottomPx = (req.anchorBounds.bottom - hostBounds.top).roundToInt()
                     val anchorLeftPx = (req.anchorBounds.left - hostBounds.left).roundToInt()
@@ -557,7 +561,7 @@ fun Modifier.metroContextMenuAnchor(
     if (!enabled) return@composed this
 
     val controller = LocalMetroContextMenuController.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberMetroHaptics()
     val colors = LocalMetroColors.current
     val animationsEnabled = LocalMetroAnimationsEnabled.current && LocalMetroMotionConfig.current.enabled
     val scope = rememberCoroutineScope()
@@ -635,7 +639,7 @@ fun Modifier.metroContextMenuAnchor(
                 if (triggered) {
                     val menuActions = currentActions()
                     if (menuActions.isNotEmpty()) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        haptics.longPress()
                         controller.showContextMenu(
                             anchorBounds = boundsHolder.rect,
                             anchorContent = currentAnchorContent,

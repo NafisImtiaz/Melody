@@ -9,19 +9,27 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +39,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,19 +83,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -94,7 +107,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,6 +130,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -124,6 +140,7 @@ import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -163,6 +180,7 @@ fun MetroPanoramaScaffold(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val isCompactLandscape = rememberIsCompactLandscape()
     val effectiveRealPageCount = realPageCount.coerceAtLeast(1)
     val parallaxMultiplier = WP8_DEFAULT_PARALLAX_MULTIPLIER
@@ -1282,10 +1300,12 @@ fun MetroAppBar(
     collapseSignal: Int = 0,
     onExpandedChange: (Boolean) -> Unit = {},
     vertical: Boolean = false,
+    suppressSlotTransitions: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val isCompactLandscape = rememberIsCompactLandscape()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val iconOutMs = motionConfig.scaleDuration(140, isPage = false)
@@ -1442,7 +1462,7 @@ fun MetroAppBar(
                                         targetState = action,
                                         contentKey = { it.label },
                                         transitionSpec = {
-                                            if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
+                                            if (!animationsActive || suppressSlotTransitions || (iconOutMs <= 0 && iconInMs <= 0)) {
                                                 EnterTransition.None togetherWith ExitTransition.None
                                             } else {
                                                 (slideInVertically(
@@ -1475,11 +1495,39 @@ fun MetroAppBar(
                                         label = "verticalAppBarSlot_$idx"
                                     ) { item ->
                                         val tint = if (item.active) colors.accent else colors.onBackground
+                                        val btnInteraction = remember { MutableInteractionSource() }
+                                        val isBtnPressed by btnInteraction.collectIsPressedAsState()
+                                        val btnPress = remember { Animatable(0f) }
+                                        LaunchedEffect(btnInteraction, animationsActive) {
+                                            if (!animationsActive) {
+                                                btnPress.snapTo(0f)
+                                                return@LaunchedEffect
+                                            }
+                                            btnInteraction.interactions.collect { interaction ->
+                                                when (interaction) {
+                                                    is PressInteraction.Press -> {
+                                                        val d = motionConfig.scaleDuration(80)
+                                                        if (d <= 0) btnPress.snapTo(1f)
+                                                        else btnPress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                                                    }
+                                                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                                                        val d = motionConfig.scaleDuration(135)
+                                                        if (d <= 0) btnPress.snapTo(0f)
+                                                        else btnPress.animateTo(0f, tween(d, easing = MetroEaseOut))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        val iconTint = if (isBtnPressed) colors.onAccent else tint
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
+                                                .clickable(
+                                                    interactionSource = btnInteraction,
+                                                    indication = null
+                                                ) {
+                                                    haptics.tap()
                                                     expanded = false
                                                     item.onClick()
                                                 }
@@ -1489,12 +1537,32 @@ fun MetroAppBar(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
                                                     .size(32.dp)
-                                                    .border(1.5.dp, tint, CircleShape)
+                                                    .graphicsLayer {
+                                                        val s = 1f - 0.08f * btnPress.value
+                                                        scaleX = s
+                                                        scaleY = s
+                                                    }
+                                                    .drawBehind {
+                                                        val p = if (animationsActive) btnPress.value else if (isBtnPressed) 1f else 0f
+                                                        val strokePx = 1.5.dp.toPx()
+                                                        val radius = (size.minDimension - strokePx) * 0.5f
+                                                        if (p > 0.005f) {
+                                                            drawCircle(
+                                                                color = colors.accent.copy(alpha = p),
+                                                                radius = radius
+                                                            )
+                                                        }
+                                                        drawCircle(
+                                                            color = lerp(tint, colors.accent, p),
+                                                            radius = radius,
+                                                            style = Stroke(width = strokePx)
+                                                        )
+                                                    }
                                             ) {
                                                 Icon(
                                                     imageVector = item.icon,
                                                     contentDescription = item.label,
-                                                    tint = tint,
+                                                    tint = iconTint,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -1657,7 +1725,7 @@ fun MetroAppBar(
                             targetState = action,
                             contentKey = { it.label },
                             transitionSpec = {
-                                if (!animationsActive || (iconOutMs <= 0 && iconInMs <= 0)) {
+                                if (!animationsActive || suppressSlotTransitions || (iconOutMs <= 0 && iconInMs <= 0)) {
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
                                     (slideInVertically(
@@ -1690,11 +1758,39 @@ fun MetroAppBar(
                             label = "appBarSlot_$idx"
                         ) { item ->
                             val tint = if (item.active) colors.accent else colors.onBackground
+                            val btnInteraction = remember { MutableInteractionSource() }
+                            val isBtnPressed by btnInteraction.collectIsPressedAsState()
+                            val btnPress = remember { Animatable(0f) }
+                            LaunchedEffect(btnInteraction, animationsActive) {
+                                if (!animationsActive) {
+                                    btnPress.snapTo(0f)
+                                    return@LaunchedEffect
+                                }
+                                btnInteraction.interactions.collect { interaction ->
+                                    when (interaction) {
+                                        is PressInteraction.Press -> {
+                                            val d = motionConfig.scaleDuration(80)
+                                            if (d <= 0) btnPress.snapTo(1f)
+                                            else btnPress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                                        }
+                                        is PressInteraction.Release, is PressInteraction.Cancel -> {
+                                            val d = motionConfig.scaleDuration(135)
+                                            if (d <= 0) btnPress.snapTo(0f)
+                                            else btnPress.animateTo(0f, tween(d, easing = MetroEaseOut))
+                                        }
+                                    }
+                                }
+                            }
+                            val iconTint = if (isBtnPressed) colors.onAccent else tint
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .clickable(
+                                        interactionSource = btnInteraction,
+                                        indication = null
+                                    ) {
+                                        haptics.tap()
                                         expanded = false
                                         item.onClick()
                                     }
@@ -1704,12 +1800,32 @@ fun MetroAppBar(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(if (isCompactLandscape) 30.dp else 34.dp)
-                                        .border(1.5.dp, tint, CircleShape)
+                                        .graphicsLayer {
+                                            val s = 1f - 0.08f * btnPress.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .drawBehind {
+                                            val p = if (animationsActive) btnPress.value else if (isBtnPressed) 1f else 0f
+                                            val strokePx = 1.5.dp.toPx()
+                                            val radius = (size.minDimension - strokePx) * 0.5f
+                                            if (p > 0.005f) {
+                                                drawCircle(
+                                                    color = colors.accent.copy(alpha = p),
+                                                    radius = radius
+                                                )
+                                            }
+                                            drawCircle(
+                                                color = lerp(tint, colors.accent, p),
+                                                radius = radius,
+                                                style = Stroke(width = strokePx)
+                                            )
+                                        }
                                 ) {
                                     Icon(
                                         imageVector = item.icon,
                                         contentDescription = item.label,
-                                        tint = tint,
+                                        tint = iconTint,
                                         modifier = Modifier.size(if (isCompactLandscape) 16.dp else 18.dp)
                                     )
                                 }
@@ -1893,20 +2009,27 @@ fun MetroAlbumLiveTile(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
     val activeAnimations = animationsEnabled && LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val context = LocalContext.current
-    val tileAccent by produceState(initialValue = colors.accent, key1 = artUri) {
-        val extracted = artUri?.let { extractAlbumAccentColor(context, it) }
-        value = (extracted ?: colors.accent).forMetroTileFace()
+    var tileAccent by remember(artUri, colors.accent) { mutableStateOf(colors.accent.forMetroTileFace()) }
+    LaunchedEffect(artUri, isTransitionIdle) {
+        if (!isTransitionIdle || artUri == null) return@LaunchedEffect
+        val extracted = extractAlbumAccentColor(context, artUri)
+        if (extracted != null) {
+            tileAccent = extracted.forMetroTileFace()
+        }
     }
 
     val slideProgress = remember(albumTitle, albumArtist, artUri) { Animatable(0f) }
 
-    LaunchedEffect(albumTitle, albumArtist, artUri, activeAnimations) {
+    LaunchedEffect(albumTitle, albumArtist, artUri, activeAnimations, isTransitionIdle) {
         if (!activeAnimations) {
             slideProgress.snapTo(0f)
             return@LaunchedEffect
         }
+        if (!isTransitionIdle) return@LaunchedEffect
         val rng = Random(System.nanoTime() xor albumTitle.hashCode().toLong())
         slideProgress.snapTo(0f)
         // Randomize initial offset so neighboring tiles never animate together
@@ -2040,24 +2163,31 @@ fun MetroCollectionLiveTile(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
     val activeAnimations = animationsEnabled && LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val context = LocalContext.current
     val hasArt = artUris.isNotEmpty()
     var artIndex by remember(artUris) { mutableIntStateOf(0) }
     val currentArtUri = if (hasArt) artUris[artIndex % artUris.size] else null
 
-    val tileAccent by produceState(initialValue = colors.accent, key1 = currentArtUri) {
-        val extracted = currentArtUri?.let { extractAlbumAccentColor(context, it) }
-        value = (extracted ?: colors.accent).forMetroTileFace()
+    var tileAccent by remember(currentArtUri, colors.accent) { mutableStateOf(colors.accent.forMetroTileFace()) }
+    LaunchedEffect(currentArtUri, isTransitionIdle) {
+        if (!isTransitionIdle || currentArtUri == null) return@LaunchedEffect
+        val extracted = extractAlbumAccentColor(context, currentArtUri)
+        if (extracted != null) {
+            tileAccent = extracted.forMetroTileFace()
+        }
     }
 
     val slideProgress = remember(title, hasArt) { Animatable(0f) }
 
-    LaunchedEffect(title, artUris, activeAnimations) {
+    LaunchedEffect(title, artUris, activeAnimations, isTransitionIdle) {
         if (!activeAnimations || !hasArt) {
             slideProgress.snapTo(0f)
             return@LaunchedEffect
         }
+        if (!isTransitionIdle) return@LaunchedEffect
         val rng = Random(System.nanoTime() xor title.hashCode().toLong())
         slideProgress.snapTo(0f)
         delay(rng.nextLong(LIVE_TILE_INITIAL_DELAY_MIN_MS, LIVE_TILE_INITIAL_DELAY_MAX_MS))
@@ -2212,13 +2342,15 @@ fun MetroLiveTile(
     val colors = LocalMetroColors.current
     val context = LocalContext.current
     val motionConfig = LocalMetroMotionConfig.current
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
     val animationsEnabled = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val flipDurationMs = motionConfig.scaleDuration(LIVE_TILE_SLIDE_MS)
     val fadeDurationMs = motionConfig.scaleDuration(LIVE_TILE_FADE_MS)
     var artIndex by remember(artUrls) { mutableIntStateOf(0) }
 
-    LaunchedEffect(artUrls, animationsEnabled) {
-        if (animationsEnabled && artUrls.size > 1) {
+    LaunchedEffect(artUrls, animationsEnabled, isTransitionIdle) {
+        if (animationsEnabled && isTransitionIdle && artUrls.size > 1) {
             while (true) {
                 delay(LIVE_TILE_FLIP_HOLD_MS)
                 artIndex = (artIndex + 1) % artUrls.size
@@ -2445,12 +2577,24 @@ fun MetroSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    hapticSteps: Int = 32,
+    detentValue: Float? = null
 ) {
     val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val haptics = rememberMetroHaptics()
+    val scope = rememberCoroutineScope()
+    val dragProgress = remember { Animatable(0f) }
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val currentFraction by rememberUpdatedState(fraction)
+    val detentFraction = remember(detentValue, valueRange) {
+        detentValue?.let { ((it - valueRange.start) / span).coerceIn(0f, 1f) }
+    }
+    val hapticTracker = remember { SliderHapticTracker() }
     val thumbWidthDp = 10.dp
     val thumbHeightDp = 22.dp
 
@@ -2459,22 +2603,52 @@ fun MetroSlider(
         modifier = modifier
             .fillMaxWidth()
             .height(32.dp)
-            .pointerInput(enabled, valueRange) {
+            .pointerInput(enabled, valueRange, hapticSteps, detentFraction) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     val w = size.width.toFloat().coerceAtLeast(1f)
                     val f = (offset.x / w).coerceIn(0f, 1f)
+                    if (detentFraction != null && kotlin.math.abs(f - detentFraction) <= 0.03f) {
+                        haptics.detent()
+                    } else {
+                        haptics.tap()
+                    }
                     currentOnValueChange(valueRange.start + f * span)
                 }
             }
-            .pointerInput(enabled, valueRange) {
+            .pointerInput(enabled, valueRange, hapticSteps, detentFraction, animationsActive) {
                 if (!enabled) return@pointerInput
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    val f = (change.position.x / w).coerceIn(0f, 1f)
-                    currentOnValueChange(valueRange.start + f * span)
-                }
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        hapticTracker.reset(currentFraction, hapticSteps, detentFraction)
+                        scope.launch {
+                            val d = if (animationsActive) motionConfig.scaleDuration(110) else 0
+                            if (d <= 0) dragProgress.snapTo(1f)
+                            else dragProgress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                        }
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val f = (change.position.x / w).coerceIn(0f, 1f)
+                        hapticTracker.onDragFraction(f, hapticSteps, detentFraction, haptics)
+                        currentOnValueChange(valueRange.start + f * span)
+                    },
+                    onDragEnd = {
+                        scope.launch {
+                            val d = if (animationsActive) motionConfig.scaleDuration(140) else 0
+                            if (d <= 0) dragProgress.snapTo(0f)
+                            else dragProgress.animateTo(0f, tween(d, easing = MetroTurnstileEaseOut))
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            val d = if (animationsActive) motionConfig.scaleDuration(140) else 0
+                            if (d <= 0) dragProgress.snapTo(0f)
+                            else dragProgress.animateTo(0f, tween(d, easing = MetroTurnstileEaseOut))
+                        }
+                    }
+                )
             }
     ) {
         // Background track
@@ -2512,6 +2686,22 @@ fun MetroSlider(
                         placeable.placeRelative(x = x, y = 0)
                     }
                 }
+                .graphicsLayer {
+                    val p = dragProgress.value
+                    scaleX = 1f + 0.30f * p
+                    scaleY = 1f + 0.18f * p
+                }
+                .drawBehind {
+                    val p = dragProgress.value
+                    if (p > 0.005f) {
+                        val haloPad = 3.dp.toPx()
+                        drawRect(
+                            color = colors.accent.copy(alpha = 0.28f * p),
+                            topLeft = Offset(-haloPad, -haloPad),
+                            size = Size(size.width + haloPad * 2f, size.height + haloPad * 2f)
+                        )
+                    }
+                }
                 .background(if (enabled) colors.onBackground else colors.onBackgroundMuted)
         )
     }
@@ -2529,6 +2719,7 @@ fun MetroToggleSwitch(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsEnabled = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val toggleDurationMs = if (animationsEnabled) motionConfig.scaleDuration(180) else 0
     val density = LocalDensity.current
@@ -2537,12 +2728,12 @@ fun MetroToggleSwitch(
         checked -> colors.accent
         else -> Color.Transparent
     }
-    val trackColor by animateColorAsState(
+    val trackColorState = animateColorAsState(
         targetValue = targetTrackColor,
         animationSpec = tween(durationMillis = toggleDurationMs, easing = MetroEaseOut),
         label = "toggleTrack"
     )
-    val thumbProgress by animateFloatAsState(
+    val thumbProgressState = animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = tween(durationMillis = toggleDurationMs, easing = MetroEaseOut),
         label = "toggleThumb"
@@ -2555,19 +2746,429 @@ fun MetroToggleSwitch(
             .size(width = 50.dp, height = 24.dp)
             .border(2.dp, borderColor, RectangleShape)
             .padding(3.dp)
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) {
+                val next = !checked
+                haptics.toggle(next)
+                onCheckedChange(next)
+            }
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(trackColor)
+                .drawBehind {
+                    drawRect(color = trackColorState.value)
+                }
         )
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .offset { IntOffset((thumbProgress * travelPx).roundToInt(), 0) }
+                .graphicsLayer {
+                    translationX = thumbProgressState.value * travelPx
+                }
                 .size(width = 14.dp, height = 18.dp)
                 .background(if (enabled) colors.onBackground else colors.onBackgroundMuted)
         )
+    }
+}
+
+/**
+ * Authentic WP8 / WP10 Metro playback transport button (Previous / Next / generic transport):
+ * - Tactile draw-phase press depression + circular accent fill/border flash (WP8.1) or soft accent halo (WP10).
+ * - Optional directional glyph nudge (-1 for Previous, +1 for Next) on tap.
+ * - Zero per-frame recompositions; respects [LocalMetroAnimationsEnabled] and [LocalMetroMotionConfig].
+ */
+@Composable
+fun MetroTransportButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    iconSize: Dp = 24.dp,
+    circularBorder: Boolean = false,
+    borderWidth: Dp = 1.5.dp,
+    nudgeDirection: Int = 0,
+    isPrimaryAction: Boolean = false
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val haptics = rememberMetroHaptics()
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressProgress = remember { Animatable(0f) }
+    val nudgeAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(interactionSource, animationsActive) {
+        if (!animationsActive) {
+            pressProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    val d = motionConfig.scaleDuration(80)
+                    if (d <= 0) pressProgress.snapTo(1f)
+                    else pressProgress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    val d = motionConfig.scaleDuration(140)
+                    if (d <= 0) pressProgress.snapTo(0f)
+                    else pressProgress.animateTo(0f, tween(d, easing = MetroEaseOut))
+                }
+            }
+        }
+    }
+
+    val iconTint = if (circularBorder && isPressed) colors.onAccent else colors.onBackground
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                val s = 1f - (if (circularBorder) 0.08f else 0.10f) * pressProgress.value
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val p = if (animationsActive) pressProgress.value else if (isPressed) 1f else 0f
+                if (circularBorder) {
+                    val strokePx = borderWidth.toPx()
+                    val radius = (this.size.minDimension - strokePx) * 0.5f
+                    if (p > 0.005f) {
+                        drawCircle(
+                            color = colors.accent.copy(alpha = p),
+                            radius = radius
+                        )
+                    }
+                    drawCircle(
+                        color = lerp(colors.onBackground, colors.accent, p),
+                        radius = radius,
+                        style = Stroke(width = strokePx)
+                    )
+                } else if (p > 0.005f) {
+                    drawCircle(
+                        color = colors.accent.copy(alpha = 0.16f * p),
+                        radius = this.size.minDimension * 0.48f
+                    )
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (isPrimaryAction) haptics.confirm() else haptics.tap()
+                    if (animationsActive && nudgeDirection != 0) {
+                        scope.launch {
+                            val outMs = motionConfig.scaleDuration(65)
+                            val backMs = motionConfig.scaleDuration(160)
+                            if (outMs > 0 && backMs > 0) {
+                                nudgeAnim.snapTo(0f)
+                                nudgeAnim.animateTo(1f, tween(outMs, easing = MetroEaseOut))
+                                nudgeAnim.animateTo(0f, tween(backMs, easing = MetroTurnstileEaseOut))
+                            }
+                        }
+                    }
+                    onClick()
+                }
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    if (nudgeDirection != 0) {
+                        translationX = nudgeDirection * 4.dp.toPx() * nudgeAnim.value
+                    }
+                }
+        )
+    }
+}
+
+/**
+ * Authentic WP8 / WP10 Metro Play ↔ Pause button with tactile press depression, circular accent flash,
+ * and crisp 140ms Metro cross-scale + fade glyph transition.
+ */
+@Composable
+fun MetroPlayPauseButton(
+    isPlaying: Boolean,
+    playIcon: ImageVector,
+    pauseIcon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 50.dp,
+    iconSize: Dp = 26.dp,
+    circularBorder: Boolean = false,
+    borderWidth: Dp = 2.dp
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val haptics = rememberMetroHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressProgress = remember { Animatable(0f) }
+    val morphMs = if (animationsActive) motionConfig.scaleDuration(140) else 0
+
+    LaunchedEffect(interactionSource, animationsActive) {
+        if (!animationsActive) {
+            pressProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    val d = motionConfig.scaleDuration(80)
+                    if (d <= 0) pressProgress.snapTo(1f)
+                    else pressProgress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    val d = motionConfig.scaleDuration(140)
+                    if (d <= 0) pressProgress.snapTo(0f)
+                    else pressProgress.animateTo(0f, tween(d, easing = MetroEaseOut))
+                }
+            }
+        }
+    }
+
+    val iconTint = if (circularBorder && isPressed) colors.onAccent else colors.onBackground
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                val s = 1f - (if (circularBorder) 0.08f else 0.10f) * pressProgress.value
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val p = if (animationsActive) pressProgress.value else if (isPressed) 1f else 0f
+                if (circularBorder) {
+                    val strokePx = borderWidth.toPx()
+                    val radius = (this.size.minDimension - strokePx) * 0.5f
+                    if (p > 0.005f) {
+                        drawCircle(
+                            color = colors.accent.copy(alpha = p),
+                            radius = radius
+                        )
+                    }
+                    drawCircle(
+                        color = lerp(colors.onBackground, colors.accent, p),
+                        radius = radius,
+                        style = Stroke(width = strokePx)
+                    )
+                } else if (p > 0.005f) {
+                    drawCircle(
+                        color = colors.accent.copy(alpha = 0.16f * p),
+                        radius = this.size.minDimension * 0.48f
+                    )
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptics.confirm()
+                    onClick()
+                }
+            )
+    ) {
+        AnimatedContent(
+            targetState = isPlaying,
+            transitionSpec = {
+                if (!animationsActive || morphMs <= 0) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val outMs = (morphMs * 0.8f).roundToInt().coerceAtLeast(1)
+                    (scaleIn(
+                        animationSpec = tween(morphMs, easing = MetroTurnstileEaseOut),
+                        initialScale = 0.72f
+                    ) + fadeIn(tween(morphMs, easing = MetroTurnstileEaseOut))) togetherWith
+                        (scaleOut(
+                            animationSpec = tween(outMs, easing = MetroEaseIn),
+                            targetScale = 0.72f
+                        ) + fadeOut(tween(outMs, easing = MetroEaseIn)))
+                }
+            },
+            label = "metroPlayPauseGlyph"
+        ) { playing ->
+            Icon(
+                imageVector = if (playing) pauseIcon else playIcon,
+                contentDescription = if (playing) "Pause" else "Play",
+                tint = iconTint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+/**
+ * Metro toggle action button (Favourite heart, Shuffle, Repeat):
+ * - Tactile draw-phase press depression + subtle active-state pulse when toggled on/cycled.
+ * - Skips initial composition so Frame 0 never pops on screen entry.
+ */
+@Composable
+fun MetroToggleActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    pulseKey: Any = active,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    iconSize: Dp = 24.dp,
+    inactiveTint: Color = LocalMetroColors.current.onBackgroundMuted,
+    activeTint: Color = LocalMetroColors.current.accent,
+    hapticOnActive: Boolean = !active
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val haptics = rememberMetroHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressProgress = remember { Animatable(0f) }
+    val pulseAnim = remember { Animatable(0f) }
+    var hasInitialized by remember { mutableStateOf(false) }
+
+    val tintDurationMs = if (animationsActive) motionConfig.scaleDuration(140) else 0
+    val iconTint by animateColorAsState(
+        targetValue = if (active) activeTint else inactiveTint,
+        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs, easing = MetroEaseOut),
+        label = "metroToggleActionTint"
+    )
+
+    LaunchedEffect(interactionSource, animationsActive) {
+        if (!animationsActive) {
+            pressProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    val d = motionConfig.scaleDuration(80)
+                    if (d <= 0) pressProgress.snapTo(1f)
+                    else pressProgress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    val d = motionConfig.scaleDuration(140)
+                    if (d <= 0) pressProgress.snapTo(0f)
+                    else pressProgress.animateTo(0f, tween(d, easing = MetroEaseOut))
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pulseKey) {
+        if (!hasInitialized) {
+            hasInitialized = true
+            return@LaunchedEffect
+        }
+        if (animationsActive && active) {
+            val upMs = motionConfig.scaleDuration(70)
+            val downMs = motionConfig.scaleDuration(150)
+            if (upMs > 0 && downMs > 0) {
+                pulseAnim.snapTo(0f)
+                pulseAnim.animateTo(1f, tween(upMs, easing = MetroEaseOut))
+                pulseAnim.animateTo(0f, tween(downMs, easing = MetroTurnstileEaseOut))
+            }
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                val s = (1f - 0.10f * pressProgress.value) * (1f + 0.18f * pulseAnim.value)
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val p = pressProgress.value
+                if (p > 0.005f) {
+                    drawCircle(
+                        color = colors.accent.copy(alpha = 0.16f * p),
+                        radius = this.size.minDimension * 0.46f
+                    )
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptics.toggle(hapticOnActive)
+                    onClick()
+                }
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/**
+ * Sharp-edged 3-bar Metro EQ indicator for the currently playing track row.
+ * - Drawn strictly inside [Canvas] (zero per-frame recompositions).
+ * - Automatically rests flat when paused, when Metro animations are off, or during Turnstile transitions.
+ */
+@Composable
+fun MetroPlayingEqIndicator(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = LocalMetroColors.current.accent
+) {
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
+    val isAnimating = isPlaying && animationsActive && isTransitionIdle
+
+    val phaseState: State<Float>? = if (isAnimating) {
+        val transition = rememberInfiniteTransition(label = "metroEqBars")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (kotlin.math.PI * 2.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "metroEqPhase"
+        )
+    } else {
+        null
+    }
+
+    Canvas(modifier = modifier.size(width = 14.dp, height = 13.dp)) {
+        val barCount = 3
+        val gapPx = 2.dp.toPx()
+        val barW = ((size.width - gapPx * (barCount - 1)) / barCount).coerceAtLeast(1.5.dp.toPx())
+        val h = size.height
+        val heights = if (phaseState != null) {
+            val ph = phaseState.value.toDouble()
+            val h0 = (0.24 + 0.76 * (0.5 + 0.5 * kotlin.math.sin(ph))).toFloat()
+            val h1 = (0.24 + 0.76 * (0.5 + 0.5 * kotlin.math.sin(ph * 1.5 + 1.9))).toFloat()
+            val h2 = (0.24 + 0.76 * (0.5 + 0.5 * kotlin.math.sin(ph + 3.8))).toFloat()
+            floatArrayOf(h0, h1, h2)
+        } else {
+            floatArrayOf(0.28f, 0.52f, 0.24f)
+        }
+        for (i in 0 until barCount) {
+            val barH = (h * heights[i]).coerceAtLeast(2.dp.toPx())
+            drawRect(
+                color = color,
+                topLeft = Offset(x = i * (barW + gapPx), y = h - barH),
+                size = Size(width = barW, height = barH)
+            )
+        }
     }
 }

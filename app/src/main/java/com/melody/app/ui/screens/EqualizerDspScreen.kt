@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +94,7 @@ import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.LocalMetroHapticsEnabled
 import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.LocalMetroTurnstilePhase
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
@@ -102,11 +104,13 @@ import com.melody.app.ui.metro.MetroPivotEaseOut
 import com.melody.app.ui.metro.MetroPivotHeader
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroToggleSwitch
+import com.melody.app.ui.metro.TurnstilePhase
 import com.melody.app.ui.metro.WP8_PIVOT_SWIPE_SETTLE_MS
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.rememberMetroPivotFlingBehavior
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.ln
@@ -129,7 +133,7 @@ private val BUILT_IN_EQ_PRESETS = listOf(
 @Composable
 fun EqualizerDspScreen(
     dspConfig: DspConfig,
-    spectrumBars: FloatArray,
+    spectrumBarsFlow: StateFlow<FloatArray>,
     presets: List<EqPresetEntity>,
     activePresetName: String? = "Flat",
     parametricPresets: List<ParametricEqPreset> = emptyList(),
@@ -537,7 +541,7 @@ fun EqualizerDspScreen(
                     // 2. Live FFT Spectrum + Interactive Combined EQ Response Graph (+12 / 0 dB / -12)
                     EqResponseGraph(
                         dspConfig = dspConfig,
-                        spectrumBars = spectrumBars,
+                        spectrumBarsFlow = spectrumBarsFlow,
                         selectedBandIndex = selectedBandIndex,
                         accentColor = colors.accent,
                         gridColor = colors.border,
@@ -1578,16 +1582,21 @@ private fun VerticalEqFaderColumn(
     }
 }
 
+private val EMPTY_SPECTRUM_BARS = FloatArray(0)
+
 @Composable
 private fun EqResponseGraph(
     dspConfig: DspConfig,
-    spectrumBars: FloatArray,
+    spectrumBarsFlow: StateFlow<FloatArray>,
     selectedBandIndex: Int,
     accentColor: Color,
     gridColor: Color,
     labelColor: Color,
     surfaceColor: Color
 ) {
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
+    val spectrumBarsState = spectrumBarsFlow.collectAsState()
     val previewFilters = remember(dspConfig) {
         dspConfig.bands.map { band ->
             BiquadFilter().apply {
@@ -1647,15 +1656,18 @@ private fun EqResponseGraph(
                     )
                 }
 
-                // 32-bar live FFT spectrum overlay
-                val barWidth = w / spectrumBars.size.coerceAtLeast(1)
-                spectrumBars.forEachIndexed { idx, mag ->
-                    val barH = mag * h * 0.88f
-                    drawRect(
-                        color = accentColor.copy(alpha = 0.24f),
-                        topLeft = Offset(idx * barWidth + 1f, h - barH),
-                        size = Size((barWidth - 2f).coerceAtLeast(1f), barH)
-                    )
+                // 32-bar live FFT spectrum overlay (read strictly inside draw phase, paused mid-transition)
+                val spectrumBars = if (isTransitionIdle) spectrumBarsState.value else EMPTY_SPECTRUM_BARS
+                if (spectrumBars.isNotEmpty()) {
+                    val barWidth = w / spectrumBars.size
+                    spectrumBars.forEachIndexed { idx, mag ->
+                        val barH = mag * h * 0.88f
+                        drawRect(
+                            color = accentColor.copy(alpha = 0.24f),
+                            topLeft = Offset(idx * barWidth + 1f, h - barH),
+                            size = Size((barWidth - 2f).coerceAtLeast(1f), barH)
+                        )
+                    }
                 }
 
                 // Combined EQ frequency response curve (20 Hz .. 20 kHz log scale)

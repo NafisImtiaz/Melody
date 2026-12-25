@@ -62,6 +62,9 @@
             <meta-data
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/usb_device_filter" />
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <service
@@ -73,6 +76,47 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <!-- Metro Home-Screen Widgets (Options 1a, 1b, 2, 3) -->
+        <receiver
+            android:name=".widget.ClassicLiveTileSmallWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_classic_small_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_classic_small_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.ClassicLiveTileWideWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_classic_wide_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_classic_wide_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MinimalStripWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_minimal_strip_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_minimal_strip_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MelodyWidgetActionReceiver"
+            android:exported="false" />
 
     </application>
 </manifest>

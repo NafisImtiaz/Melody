@@ -66,6 +66,7 @@ fun <T> MetroSortSheet(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val isFadeOnly = motionConfig.animationType == MetroAnimationType.FADE
     val isCompactLandscape = rememberIsCompactLandscape()
@@ -310,6 +311,7 @@ fun <T> MetroSortSheet(
                         .border(2.dp, colors.accent, RectangleShape)
                         .metroTilt(
                             onClick = {
+                                haptics.confirm()
                                 dismissAnimated {
                                     onApply(draftOption, draftAscending)
                                 }

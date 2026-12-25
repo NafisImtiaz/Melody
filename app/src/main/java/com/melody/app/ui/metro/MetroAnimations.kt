@@ -21,9 +21,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,6 +53,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -266,6 +269,7 @@ private const val TURNSTILE_CAMERA_DISTANCE = 9.0f
 enum class TurnstilePhase {
     Idle,
     Exiting,
+    PreEnter,
     Entering
 }
 
@@ -275,6 +279,22 @@ data class TurnstileAppBarState(
     val isTransitioning: Boolean = false
 )
 
+/**
+ * Draw-phase motion holder for the Bottom App Bar and Mini-Player during page transitions.
+ * Reading [alpha] and [translationYDp] strictly inside `Modifier.graphicsLayer { ... }`
+ * eliminates per-frame root recompositions across the 75ms drop and 65ms rise.
+ */
+@Stable
+class TurnstileAppBarMotionState {
+    internal val anim = Animatable(1f)
+    internal var offsetDp: Float = TURNSTILE_APPBAR_OFFSET_DP
+    var isTransitioning by mutableStateOf(false)
+        internal set
+
+    fun alpha(): Float = anim.value
+    fun translationYDp(): Float = offsetDp * (1f - anim.value)
+}
+
 val LocalMetroAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
 val LocalMetroTurnstilePhase = staticCompositionLocalOf<TurnstilePhase?> { null }
 val LocalMetroTurnstileEnterProgress = staticCompositionLocalOf<(() -> Float)?> { null }
@@ -282,10 +302,12 @@ val LocalMetroTurnstileForward = staticCompositionLocalOf<Boolean> { true }
 
 /**
  * 1:1 Windows Phone 8 / METROV sequential 3D Turnstile page transition engine:
+ * - Renders active and outgoing screens in one stable keyed loop so neither the exiting screen
+ *   nor the pre-composed incoming screen is ever disposed and recreated mid-transition.
  * - Pre-composes incoming screen at alpha = 0f during Exit so layout finishes before frame 1 of Enter.
  * - Supports Turnstile (deep whole-page exit + deep swing with subtle row feather on enter), Classic slide, Zoom, and Fade.
  * - Uses empirical METROV timings: Forward 109ms exit / 17ms gap / 238ms enter; Back 224ms exit / 10ms gap / 505ms enter.
- * - Drives decoupled Bottom App Bar icon drop (75ms) and rise (+124ms post-enter over 65ms).
+ * - Drives decoupled Bottom App Bar icon drop (75ms) and rise (+124ms post-enter over 65ms) purely in draw phase.
  */
 @androidx.compose.runtime.Composable
 fun <T> TurnstileTransition(
@@ -296,7 +318,7 @@ fun <T> TurnstileTransition(
     slideDownToBottom: Boolean = false,
     backgroundColor: Color = Color.Transparent,
     onPhaseChanged: (TurnstilePhase) -> Unit = {},
-    onAppBarStateChanged: (TurnstileAppBarState) -> Unit = {},
+    appBarMotionState: TurnstileAppBarMotionState = remember { TurnstileAppBarMotionState() },
     onDisplayedStateChanged: (T) -> Unit = {},
     modifier: Modifier = Modifier,
     motionConfig: MetroMotionConfig = LocalMetroMotionConfig.current,
@@ -318,7 +340,6 @@ fun <T> TurnstileTransition(
     val currentSlideDown by rememberUpdatedState(slideDownToBottom)
     val currentConfig by rememberUpdatedState(effectiveConfig)
     val currentOnPhaseChanged by rememberUpdatedState(onPhaseChanged)
-    val currentOnAppBarStateChanged by rememberUpdatedState(onAppBarStateChanged)
     val currentOnDisplayedStateChanged by rememberUpdatedState(onDisplayedStateChanged)
 
     var activeState by remember { mutableStateOf(targetState) }
@@ -329,13 +350,11 @@ fun <T> TurnstileTransition(
     var activeSlideUp by remember { mutableStateOf(false) }
     var activeSlideDown by remember { mutableStateOf(false) }
     var activeType by remember { mutableStateOf(animationType) }
-    var boxWidthPx by remember { mutableFloatStateOf(1080f) }
-    var boxHeightPx by remember { mutableFloatStateOf(2000f) }
 
     val animProgress = remember { Animatable(1f) }
     val enterTimeline = remember { Animatable(1f) }
     val alphaAnim = remember { Animatable(1f) }
-    val appBarAnim = remember { Animatable(1f) }
+    val enterProgressProvider = remember(enterTimeline) { { enterTimeline.value } }
 
     LaunchedEffect(Unit) {
         suspend fun settleIdle(settledState: T) {
@@ -348,11 +367,10 @@ fun <T> TurnstileTransition(
             animProgress.snapTo(1f)
             enterTimeline.snapTo(1f)
             alphaAnim.snapTo(1f)
-            appBarAnim.snapTo(1f)
+            appBarMotionState.offsetDp = TURNSTILE_APPBAR_OFFSET_DP
+            appBarMotionState.anim.snapTo(1f)
+            appBarMotionState.isTransitioning = false
             currentOnPhaseChanged(TurnstilePhase.Idle)
-            currentOnAppBarStateChanged(
-                TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
-            )
             currentOnDisplayedStateChanged(settledState)
         }
 
@@ -384,6 +402,7 @@ fun <T> TurnstileTransition(
 
                 if (useSlideUp) {
                     activeSlideUp = true
+                    activeSlideDown = false
                     activeForward = true
                     activeType = style
                     outgoingState = fromState
@@ -394,10 +413,9 @@ fun <T> TurnstileTransition(
                     alphaAnim.snapTo(1f)
                     phase = TurnstilePhase.Entering
                     currentOnPhaseChanged(TurnstilePhase.Entering)
-                    val appBarOffsetDp = TURNSTILE_APPBAR_OFFSET_DP
-                    currentOnAppBarStateChanged(
-                        TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-                    )
+                    appBarMotionState.offsetDp = TURNSTILE_APPBAR_OFFSET_DP
+                    appBarMotionState.isTransitioning = true
+                    appBarMotionState.anim.snapTo(0f)
                     val slideUpMs = cfg.scaleDuration(MINI_PLAYER_SLIDE_UP_MS)
                     val barDelayMs = cfg.scaleDelay(80L)
                     val barRiseMs = cfg.scaleDuration(140)
@@ -414,26 +432,16 @@ fun <T> TurnstileTransition(
                         }
                         launch {
                             if (barDelayMs > 0L) delay(barDelayMs)
-                            appBarAnim.snapTo(0f)
+                            appBarMotionState.anim.snapTo(0f)
                             if (barRiseMs <= 0) {
-                                appBarAnim.snapTo(1f)
-                                currentOnAppBarStateChanged(
-                                    TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
-                                )
+                                appBarMotionState.anim.snapTo(1f)
                             } else {
-                                appBarAnim.animateTo(
+                                appBarMotionState.anim.animateTo(
                                     targetValue = 1f,
                                     animationSpec = tween(durationMillis = barRiseMs, easing = FastOutSlowInEasing)
-                                ) {
-                                    currentOnAppBarStateChanged(
-                                        TurnstileAppBarState(
-                                            alpha = value,
-                                            translationYDp = appBarOffsetDp * (1f - value),
-                                            isTransitioning = value < 1f
-                                        )
-                                    )
-                                }
+                                )
                             }
+                            appBarMotionState.isTransitioning = false
                         }
                     }
                     settleIdle(nextTarget)
@@ -453,10 +461,9 @@ fun <T> TurnstileTransition(
                     alphaAnim.snapTo(1f)
                     phase = TurnstilePhase.Exiting
                     currentOnPhaseChanged(TurnstilePhase.Exiting)
-                    val appBarOffsetDp = TURNSTILE_APPBAR_OFFSET_DP
-                    currentOnAppBarStateChanged(
-                        TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-                    )
+                    appBarMotionState.offsetDp = TURNSTILE_APPBAR_OFFSET_DP
+                    appBarMotionState.isTransitioning = true
+                    appBarMotionState.anim.snapTo(0f)
                     val slideDownMs = cfg.scaleDuration(340, isPage = true)
                     val barDelayMs = cfg.scaleDelay(80L)
                     val barRiseMs = cfg.scaleDuration(140)
@@ -473,26 +480,16 @@ fun <T> TurnstileTransition(
                         }
                         launch {
                             if (barDelayMs > 0L) delay(barDelayMs)
-                            appBarAnim.snapTo(0f)
+                            appBarMotionState.anim.snapTo(0f)
                             if (barRiseMs <= 0) {
-                                appBarAnim.snapTo(1f)
-                                currentOnAppBarStateChanged(
-                                    TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
-                                )
+                                appBarMotionState.anim.snapTo(1f)
                             } else {
-                                appBarAnim.animateTo(
+                                appBarMotionState.anim.animateTo(
                                     targetValue = 1f,
                                     animationSpec = tween(durationMillis = barRiseMs, easing = FastOutSlowInEasing)
-                                ) {
-                                    currentOnAppBarStateChanged(
-                                        TurnstileAppBarState(
-                                            alpha = value,
-                                            translationYDp = appBarOffsetDp * (1f - value),
-                                            isTransitioning = value < 1f
-                                        )
-                                    )
-                                }
+                                )
                             }
+                            appBarMotionState.isTransitioning = false
                         }
                     }
                     settleIdle(nextTarget)
@@ -515,7 +512,9 @@ fun <T> TurnstileTransition(
                 currentOnPhaseChanged(TurnstilePhase.Exiting)
                 animProgress.snapTo(0f)
                 alphaAnim.snapTo(1f)
-                appBarAnim.snapTo(1f)
+                appBarMotionState.offsetDp = appBarOffsetDp
+                appBarMotionState.isTransitioning = true
+                appBarMotionState.anim.snapTo(1f)
 
                 val exitMs = when (style) {
                     MetroAnimationType.TURNSTILE ->
@@ -548,23 +547,12 @@ fun <T> TurnstileTransition(
                     // Drop outgoing AppBar icons over 75ms (scaled)
                     launch {
                         if (appBarDropMs <= 0) {
-                            appBarAnim.snapTo(0f)
-                            currentOnAppBarStateChanged(
-                                TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-                            )
+                            appBarMotionState.anim.snapTo(0f)
                         } else {
-                            appBarAnim.animateTo(
+                            appBarMotionState.anim.animateTo(
                                 targetValue = 0f,
                                 animationSpec = tween(durationMillis = appBarDropMs, easing = LinearEasing)
-                            ) {
-                                currentOnAppBarStateChanged(
-                                    TurnstileAppBarState(
-                                        alpha = value,
-                                        translationYDp = appBarOffsetDp * (1f - value),
-                                        isTransitioning = true
-                                    )
-                                )
-                            }
+                            )
                         }
                     }
                     launch {
@@ -624,9 +612,9 @@ fun <T> TurnstileTransition(
                 alphaAnim.snapTo(0f)
                 phase = TurnstilePhase.Entering
                 currentOnPhaseChanged(TurnstilePhase.Entering)
-                currentOnAppBarStateChanged(
-                    TurnstileAppBarState(alpha = 0f, translationYDp = appBarOffsetDp, isTransitioning = true)
-                )
+                appBarMotionState.offsetDp = appBarOffsetDp
+                appBarMotionState.isTransitioning = true
+                appBarMotionState.anim.snapTo(0f)
 
                 coroutineScope {
                     launch {
@@ -667,26 +655,16 @@ fun <T> TurnstileTransition(
                     // Slide/fade new screen's circular AppBar icons in at +124ms post-enter over 65ms
                     launch {
                         if (appBarEnterDelayMs > 0L) delay(appBarEnterDelayMs)
-                        appBarAnim.snapTo(0f)
+                        appBarMotionState.anim.snapTo(0f)
                         if (appBarRiseMs <= 0) {
-                            appBarAnim.snapTo(1f)
-                            currentOnAppBarStateChanged(
-                                TurnstileAppBarState(alpha = 1f, translationYDp = 0f, isTransitioning = false)
-                            )
+                            appBarMotionState.anim.snapTo(1f)
                         } else {
-                            appBarAnim.animateTo(
+                            appBarMotionState.anim.animateTo(
                                 targetValue = 1f,
                                 animationSpec = tween(durationMillis = appBarRiseMs, easing = FastOutSlowInEasing)
-                            ) {
-                                currentOnAppBarStateChanged(
-                                    TurnstileAppBarState(
-                                        alpha = value,
-                                        translationYDp = appBarOffsetDp * (1f - value),
-                                        isTransitioning = value < 1f
-                                    )
-                                )
-                            }
+                            )
                         }
+                        appBarMotionState.isTransitioning = false
                     }
                 }
 
@@ -696,213 +674,195 @@ fun <T> TurnstileTransition(
     }
 
     val colors = LocalMetroColors.current
+    val ambientBackdrop = LocalMetroAmbientBackdrop.current
+    val currentRegistrar = LocalMetroBottomBarRegistrar.current
+    val out = outgoingState
+    val mountedStates = remember(activeState, out) {
+        if (out != null && out != activeState) {
+            listOf(out, activeState)
+        } else {
+            listOf(activeState)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .then(if (backgroundColor != Color.Transparent) Modifier.background(backgroundColor) else Modifier)
-            .onSizeChanged {
-                boxWidthPx = it.width.toFloat().coerceAtLeast(1f)
-                boxHeightPx = it.height.toFloat().coerceAtLeast(1f)
-            }
     ) {
-        // Pre-composed incoming slot (alpha = 0f during Exiting so it measures/lays out without rendering)
-        val activeModifier = when (phase) {
-            TurnstilePhase.Idle -> Modifier.fillMaxSize()
-            TurnstilePhase.Exiting -> if (activeSlideDown) {
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = 0.65f + 0.35f * animProgress.value
-                    }
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = 0f }
-            }
-            TurnstilePhase.Entering -> if (activeSlideUp) {
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        clip = false
-                        translationY = boxHeightPx * (1f - animProgress.value)
-                        alpha = 1f
-                    }
-                    .background(colors.background)
-                    .background(colors.ambientGradient)
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                    val p = animProgress.value
-                    val w = boxWidthPx
-                    when (activeType) {
-                        MetroAnimationType.TURNSTILE -> {
-                            clip = false
-                            cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            if (activeForward) {
-                                rotationY = 74f * (1f - p)
-                                translationX = 0.16f * w * (1f - p)
-                                val s = 0.95f + 0.05f * p
-                                scaleX = s
-                                scaleY = s
-                            } else {
-                                rotationY = -64f * (1f - p)
-                                translationX = -0.18f * w * (1f - p)
-                            }
-                            alpha = alphaAnim.value
-                        }
-                        MetroAnimationType.CLASSIC -> {
-                            clip = false
-                            translationX = if (activeForward) {
-                                0.95f * w * (1f - p)
-                            } else {
-                                -0.35f * w * (1f - p)
-                            }
-                            alpha = alphaAnim.value
-                        }
-                        MetroAnimationType.ZOOM -> {
-                            clip = false
-                            transformOrigin = TransformOrigin.Center
-                            val s = if (activeForward) {
-                                0.90f + 0.10f * p
-                            } else {
-                                1.08f - 0.08f * p
-                            }
-                            scaleX = s
-                            scaleY = s
-                            alpha = p
-                        }
-                        MetroAnimationType.FADE -> {
-                            alpha = p
-                        }
-                    }
+        for (slotState in mountedStates) {
+            key(slotState) {
+                val isOutgoing = out != null && slotState == out && slotState != activeState
+                val slotZIndex = when {
+                    isOutgoing && activeSlideUp && phase == TurnstilePhase.Entering -> 0f
+                    isOutgoing -> 1f
+                    activeSlideUp && phase == TurnstilePhase.Entering -> 1f
+                    else -> 0f
                 }
-            }
-        }
-
-        val activeSlot: @androidx.compose.runtime.Composable () -> Unit = {
-            Box(modifier = activeModifier) {
-                key(activeState) {
-                    val slotEnterProgress: (() -> Float)? =
-                        if (phase == TurnstilePhase.Entering && !activeSlideUp && !activeSlideDown) {
-                            { enterTimeline.value }
-                        } else {
-                            null
-                        }
-                    if (phase == TurnstilePhase.Exiting && !activeSlideDown) {
-                        CompositionLocalProvider(
-                            LocalMetroBottomBarRegistrar provides null,
-                            LocalMetroMotionConfig provides effectiveConfig,
-                            LocalMetroTurnstilePhase provides phase,
-                            LocalMetroTurnstileEnterProgress provides null,
-                            LocalMetroTurnstileForward provides activeForward
-                        ) {
-                            content(activeState)
-                        }
+                val needsOpaqueBackdrop =
+                    (!isOutgoing && activeSlideUp && phase == TurnstilePhase.Entering) ||
+                        (isOutgoing && activeSlideDown && phase == TurnstilePhase.Exiting)
+                val slotPhase = when {
+                    isOutgoing -> if (activeSlideUp) TurnstilePhase.Idle else TurnstilePhase.Exiting
+                    activeSlideDown -> TurnstilePhase.Idle
+                    phase == TurnstilePhase.Exiting -> TurnstilePhase.PreEnter
+                    else -> phase
+                }
+                val slotRegistrar = if (isOutgoing || slotPhase == TurnstilePhase.PreEnter) {
+                    null
+                } else {
+                    currentRegistrar
+                }
+                val slotEnterProgress: (() -> Float)? =
+                    if (!isOutgoing && phase == TurnstilePhase.Entering && !activeSlideUp && !activeSlideDown) {
+                        enterProgressProvider
                     } else {
-                        CompositionLocalProvider(
-                            LocalMetroMotionConfig provides effectiveConfig,
-                            LocalMetroTurnstilePhase provides (if (activeSlideDown) TurnstilePhase.Idle else phase),
-                            LocalMetroTurnstileEnterProgress provides slotEnterProgress,
-                            LocalMetroTurnstileForward provides activeForward
-                        ) {
-                            content(activeState)
-                        }
+                        null
                     }
-                }
-            }
-        }
-        val out = outgoingState
-        if (activeSlideUp && phase == TurnstilePhase.Entering && out != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = 1f - 0.35f * animProgress.value
-                    }
-            ) {
-                key(out) {
-                    content(out)
-                }
-            }
-        }
-        activeSlot()
 
-        // Outgoing slot (rendered on top during Exiting or slide-down dismiss)
-        if (activeSlideDown && phase == TurnstilePhase.Exiting && out != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        clip = false
-                        translationY = boxHeightPx * animProgress.value
-                        alpha = 1f
-                    }
-                    .background(colors.background)
-                    .background(colors.ambientGradient)
-            ) {
-                key(out) {
-                    CompositionLocalProvider(
-                        LocalMetroBottomBarRegistrar provides null
-                    ) {
-                        content(out)
-                    }
-                }
-            }
-        } else if (!activeSlideUp && !activeSlideDown && phase == TurnstilePhase.Exiting && out != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val p = animProgress.value
-                        val w = boxWidthPx
-                        when (activeType) {
-                            MetroAnimationType.TURNSTILE -> {
-                                clip = false
-                                cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                                if (activeForward) {
-                                    rotationY = -58f * p
-                                    translationX = -0.18f * w * p
-                                } else {
-                                    rotationY = 82f * p
-                                    translationX = 0.12f * w * p
-                                    val s = 1f - 0.08f * p
-                                    scaleX = s
-                                    scaleY = s
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(slotZIndex)
+                        .graphicsLayer {
+                            clip = false
+                            alpha = 1f
+                            translationX = 0f
+                            translationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            rotationY = 0f
+                            val w = size.width.coerceAtLeast(1f)
+                            val h = size.height.coerceAtLeast(1f)
+                            if (isOutgoing) {
+                                when {
+                                    activeSlideUp && phase == TurnstilePhase.Entering -> {
+                                        alpha = 1f - 0.35f * animProgress.value
+                                    }
+                                    activeSlideDown && phase == TurnstilePhase.Exiting -> {
+                                        translationY = h * animProgress.value
+                                    }
+                                    phase == TurnstilePhase.Exiting -> {
+                                        val p = animProgress.value
+                                        when (activeType) {
+                                            MetroAnimationType.TURNSTILE -> {
+                                                cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
+                                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                                if (activeForward) {
+                                                    rotationY = -58f * p
+                                                    translationX = -0.18f * w * p
+                                                } else {
+                                                    rotationY = 82f * p
+                                                    translationX = 0.12f * w * p
+                                                    val s = 1f - 0.08f * p
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                                alpha = alphaAnim.value
+                                            }
+                                            MetroAnimationType.CLASSIC -> {
+                                                translationX = if (activeForward) {
+                                                    -0.35f * w * p
+                                                } else {
+                                                    0.95f * w * p
+                                                }
+                                                alpha = alphaAnim.value
+                                            }
+                                            MetroAnimationType.ZOOM -> {
+                                                transformOrigin = TransformOrigin.Center
+                                                val s = if (activeForward) {
+                                                    1f + 0.08f * p
+                                                } else {
+                                                    1f - 0.10f * p
+                                                }
+                                                scaleX = s
+                                                scaleY = s
+                                                alpha = 1f - p
+                                            }
+                                            MetroAnimationType.FADE -> {
+                                                alpha = 1f - p
+                                            }
+                                        }
+                                    }
                                 }
-                                alpha = alphaAnim.value
-                            }
-                            MetroAnimationType.CLASSIC -> {
-                                clip = false
-                                translationX = if (activeForward) {
-                                    -0.35f * w * p
-                                } else {
-                                    0.95f * w * p
+                            } else {
+                                when (phase) {
+                                    TurnstilePhase.Idle, TurnstilePhase.PreEnter -> Unit
+                                    TurnstilePhase.Exiting -> {
+                                        alpha = if (activeSlideDown) 0.65f + 0.35f * animProgress.value else 0f
+                                    }
+                                    TurnstilePhase.Entering -> {
+                                        val p = animProgress.value
+                                        if (activeSlideUp) {
+                                            translationY = h * (1f - p)
+                                        } else {
+                                            when (activeType) {
+                                                MetroAnimationType.TURNSTILE -> {
+                                                    cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
+                                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                                    if (activeForward) {
+                                                        rotationY = 74f * (1f - p)
+                                                        translationX = 0.16f * w * (1f - p)
+                                                        val s = 0.95f + 0.05f * p
+                                                        scaleX = s
+                                                        scaleY = s
+                                                    } else {
+                                                        rotationY = -64f * (1f - p)
+                                                        translationX = -0.18f * w * (1f - p)
+                                                    }
+                                                    alpha = alphaAnim.value
+                                                }
+                                                MetroAnimationType.CLASSIC -> {
+                                                    translationX = if (activeForward) {
+                                                        0.95f * w * (1f - p)
+                                                    } else {
+                                                        -0.35f * w * (1f - p)
+                                                    }
+                                                    alpha = alphaAnim.value
+                                                }
+                                                MetroAnimationType.ZOOM -> {
+                                                    transformOrigin = TransformOrigin.Center
+                                                    val s = if (activeForward) {
+                                                        0.90f + 0.10f * p
+                                                    } else {
+                                                        1.08f - 0.08f * p
+                                                    }
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    alpha = p
+                                                }
+                                                MetroAnimationType.FADE -> {
+                                                    alpha = p
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                alpha = alphaAnim.value
-                            }
-                            MetroAnimationType.ZOOM -> {
-                                clip = false
-                                transformOrigin = TransformOrigin.Center
-                                val s = if (activeForward) {
-                                    1f + 0.08f * p
-                                } else {
-                                    1f - 0.10f * p
-                                }
-                                scaleX = s
-                                scaleY = s
-                                alpha = 1f - p
-                            }
-                            MetroAnimationType.FADE -> {
-                                alpha = 1f - p
                             }
                         }
+                        .drawBehind {
+                            if (needsOpaqueBackdrop) {
+                                val bg = colors.background
+                                drawRect(color = bg)
+                                if (ambientBackdrop != null && ambientBackdrop.enabled) {
+                                    val top = ambientBackdrop.topTintState.value
+                                    val mid = ambientBackdrop.midTintState.value
+                                    if (top != bg || mid != bg) {
+                                        drawRect(brush = Brush.verticalGradient(listOf(top, mid, bg)))
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    CompositionLocalProvider(
+                        LocalMetroBottomBarRegistrar provides slotRegistrar,
+                        LocalMetroMotionConfig provides effectiveConfig,
+                        LocalMetroTurnstilePhase provides slotPhase,
+                        LocalMetroTurnstileEnterProgress provides slotEnterProgress,
+                        LocalMetroTurnstileForward provides activeForward
+                    ) {
+                        content(slotState)
                     }
-            ) {
-                key(out) {
-                    content(out)
                 }
             }
         }
@@ -1017,11 +977,9 @@ fun Modifier.metroSwivelEntrance(enabled: Boolean = true): Modifier = composed {
         )
     }
 
-    val p = progress.value
-    if (p >= 0.999f) {
-        this
-    } else {
-        this.graphicsLayer {
+    this.graphicsLayer {
+        val p = progress.value
+        if (p < 0.999f) {
             alpha = p
             if (!isFade) {
                 rotationX = (1f - p) * 62f
@@ -1099,11 +1057,9 @@ fun Modifier.metroAppLaunchEntrance(
         }
     }
 
-    val p = progress.value
-    if (p >= 0.999f) {
-        this
-    } else {
-        this.graphicsLayer {
+    this.graphicsLayer {
+        val p = progress.value
+        if (p < 0.999f) {
             alpha = (p / 0.16f).coerceIn(0f, 1f)
             when (motionConfig.animationType) {
                 MetroAnimationType.FADE -> Unit
@@ -1328,6 +1284,12 @@ fun Modifier.metroListEntrance(
 
         LaunchedEffect(animationsActive, turnstilePhase) {
             when (turnstilePhase) {
+                TurnstilePhase.PreEnter -> {
+                    exitProgress.snapTo(0f)
+                    if (!hasAnimated && !startedIdle) {
+                        progress.snapTo(0f)
+                    }
+                }
                 TurnstilePhase.Exiting -> {
                     if (progress.value < 1f) {
                         progress.snapTo(1f)
@@ -1372,11 +1334,6 @@ fun Modifier.metroListEntrance(
                 }
             }
         }
-
-        val isSettledIdle = turnstilePhase == TurnstilePhase.Idle &&
-            progress.value >= 0.999f &&
-            exitProgress.value <= 0.001f
-        if (isSettledIdle) return@composed this
 
         this.graphicsLayer {
             val ep = exitProgress.value
@@ -1452,11 +1409,9 @@ fun Modifier.metroAppBarEntrance(
         hasAnimated = true
     }
 
-    val p = progress.value
-    if (p >= 0.999f) {
-        this
-    } else {
-        this.graphicsLayer {
+    this.graphicsLayer {
+        val p = progress.value
+        if (p < 0.999f) {
             alpha = (p / 0.25f).coerceIn(0f, 1f)
             if (motionConfig.animationType != MetroAnimationType.FADE) {
                 translationY = (1f - p) * (60f * density)

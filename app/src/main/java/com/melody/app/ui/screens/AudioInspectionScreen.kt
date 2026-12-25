@@ -47,12 +47,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -84,13 +84,17 @@ import com.melody.app.audio.AudioInspectionState
 import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DirectUsbVolumeMode
 import com.melody.app.ui.metro.BitPerfectOutputSelector
+import com.melody.app.ui.metro.LocalMetroAnimationsEnabled
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
 import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.LocalMetroMotionConfig
+import com.melody.app.ui.metro.LocalMetroTurnstilePhase
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
 import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroToggleSwitch
+import com.melody.app.ui.metro.TurnstilePhase
 import com.melody.app.ui.metro.metroScreenBackground
 import java.util.Locale
 import kotlin.math.abs
@@ -632,9 +636,14 @@ private fun VerticalSignalFlowRail(
     baseColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val progress: Float = if (isPlaying) {
+    val animationsEnabled = LocalMetroAnimationsEnabled.current && LocalMetroMotionConfig.current.enabled
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
+    val isFlowActive = isPlaying && animationsEnabled && isTransitionIdle
+
+    val progressState: State<Float>? = if (isFlowActive) {
         val infiniteTransition = rememberInfiniteTransition(label = "signal_flow")
-        val animated by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -643,9 +652,8 @@ private fun VerticalSignalFlowRail(
             ),
             label = "signal_flow_progress"
         )
-        animated
     } else {
-        -1f
+        null
     }
 
     val lastIdx = (stages.size - 1).coerceAtLeast(1)
@@ -653,23 +661,25 @@ private fun VerticalSignalFlowRail(
 
     val cascadeEnd = 0.78f
     val holdEnd = 0.88f
-    val isAnimating = isPlaying && progress >= 0f
-    val headIndex: Float = if (isAnimating) {
-        (progress / cascadeEnd).coerceIn(0f, 1f) * lastIdx.toFloat()
-    } else {
-        -1f
-    }
-    val trailFade: Float = when {
-        !isAnimating -> 0f
-        progress <= holdEnd -> 1f
-        else -> (1f - (progress - holdEnd) / (1f - holdEnd)).coerceIn(0f, 1f)
-    }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        // Left rail Canvas aligned pixel-accurately to each measured row center Y
+        // Left rail Canvas aligned pixel-accurately to each measured row center Y (reads progress strictly in draw phase)
         Canvas(modifier = Modifier.matchParentSize()) {
             val allMeasured = nodeY.all { it >= 0f }
             if (!allMeasured || stages.isEmpty()) return@Canvas
+
+            val progress = progressState?.value ?: -1f
+            val isAnimating = isFlowActive && progress >= 0f
+            val headIndex = if (isAnimating) {
+                (progress / cascadeEnd).coerceIn(0f, 1f) * lastIdx.toFloat()
+            } else {
+                -1f
+            }
+            val trailFade = when {
+                !isAnimating -> 0f
+                progress <= holdEnd -> 1f
+                else -> (1f - (progress - holdEnd) / (1f - holdEnd)).coerceIn(0f, 1f)
+            }
 
             val centerX = 12.dp.toPx()
             val circleRadius = 4.dp.toPx()
@@ -783,17 +793,6 @@ private fun VerticalSignalFlowRail(
             modifier = Modifier.fillMaxWidth()
         ) {
             stages.forEachIndexed { index, stage ->
-                val highlightFraction = if (isAnimating) {
-                    val dist = abs(headIndex - index.toFloat())
-                    (1f - dist / 0.45f).coerceIn(0f, 1f) * trailFade
-                } else {
-                    0f
-                }
-                val labelColor = lerp(
-                    baseColor.copy(alpha = 0.55f),
-                    accentColor,
-                    highlightFraction
-                )
                 val valueColor = if (stage.isAccent) accentColor else baseColor
 
                 Row(
@@ -809,15 +808,16 @@ private fun VerticalSignalFlowRail(
                 ) {
                     Spacer(Modifier.width(24.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stage.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.sp,
-                            color = labelColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                        SignalStageLabelText(
+                            label = stage.label,
+                            index = index,
+                            lastIdx = lastIdx,
+                            cascadeEnd = cascadeEnd,
+                            holdEnd = holdEnd,
+                            isFlowActive = isFlowActive,
+                            progressState = progressState,
+                            baseColor = baseColor,
+                            accentColor = accentColor
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -834,6 +834,45 @@ private fun VerticalSignalFlowRail(
             }
         }
     }
+}
+
+@Composable
+private fun SignalStageLabelText(
+    label: String,
+    index: Int,
+    lastIdx: Int,
+    cascadeEnd: Float,
+    holdEnd: Float,
+    isFlowActive: Boolean,
+    progressState: State<Float>?,
+    baseColor: Color,
+    accentColor: Color
+) {
+    val progress = progressState?.value ?: -1f
+    val isAnimating = isFlowActive && progress >= 0f
+    val highlightFraction = if (isAnimating) {
+        val headIndex = (progress / cascadeEnd).coerceIn(0f, 1f) * lastIdx.toFloat()
+        val trailFade = if (progress <= holdEnd) 1f else (1f - (progress - holdEnd) / (1f - holdEnd)).coerceIn(0f, 1f)
+        val dist = abs(headIndex - index.toFloat())
+        (1f - dist / 0.45f).coerceIn(0f, 1f) * trailFade
+    } else {
+        0f
+    }
+    val labelColor = lerp(
+        baseColor.copy(alpha = 0.55f),
+        accentColor,
+        highlightFraction
+    )
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontSize = 10.sp,
+        letterSpacing = 1.sp,
+        color = labelColor,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable

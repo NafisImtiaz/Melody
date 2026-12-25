@@ -90,7 +90,10 @@ import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
 import com.melody.app.ui.metro.MetroEyebrowStyle
+import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.metro.MetroMenuOption
+import com.melody.app.ui.metro.MetroPlayingEqIndicator
+import com.melody.app.ui.metro.metroAmbientBackdrop
 import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
@@ -221,6 +224,8 @@ fun TrackCollectionScreen(
     extraPrimaryActions: List<MetroAppBarAction> = emptyList(),
     secondaryActions: List<MetroAppBarAction> = emptyList(),
     miniPlayer: (@Composable () -> Unit)? = null,
+    currentTrackId: Long? = null,
+    isPlaying: Boolean = false,
     onBack: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onPlayAll: () -> Unit,
@@ -232,7 +237,7 @@ fun TrackCollectionScreen(
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
     val featherEnabled = effectiveAnimationsEnabled
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberMetroHaptics()
     val heroBoxHeight = if (isCompactLandscape) 144.dp else 232.dp
     val heroArtSize = if (isCompactLandscape) 136.dp else 220.dp
 
@@ -467,11 +472,12 @@ fun TrackCollectionScreen(
                                     }
                                 }
                                 Spacer(Modifier.width(12.dp))
+                                val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.title,
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = colors.onBackground,
+                                        color = if (isCurrentTrack) colors.accent else colors.onBackground,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -489,10 +495,14 @@ fun TrackCollectionScreen(
                                     )
                                 }
                                 Spacer(Modifier.width(10.dp))
+                                if (isCurrentTrack) {
+                                    MetroPlayingEqIndicator(isPlaying = isPlaying)
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 Text(
                                     text = formatDurationMs(track.durationMs),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onBackgroundMuted
+                                    color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                                 )
                                 if (onRemoveTrack != null) {
                                     IconButton(onClick = { onRemoveTrack(track) }) {
@@ -651,13 +661,13 @@ fun TrackCollectionScreen(
                             .pointerInput(track.id) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptics.longPress()
                                         reorderController.startDrag(track.id)
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         reorderController.dragBy(dragAmount.y) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.tick()
                                         }
                                     },
                                     onDragEnd = { reorderController.finishDrag() },
@@ -731,11 +741,12 @@ fun TrackCollectionScreen(
                             }
                         }
                         Spacer(Modifier.width(12.dp))
+                        val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = track.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = colors.onBackground,
+                                color = if (isCurrentTrack) colors.accent else colors.onBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -753,10 +764,14 @@ fun TrackCollectionScreen(
                             )
                         }
                         Spacer(Modifier.width(10.dp))
+                        if (isCurrentTrack) {
+                            MetroPlayingEqIndicator(isPlaying = isPlaying)
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(
                             text = formatDurationMs(track.durationMs),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackgroundMuted
+                            color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                         )
                         if (enableSelectionReorder && isSelectionMode && !reorderController.isDragging) {
                             Spacer(Modifier.width(12.dp))
@@ -815,7 +830,9 @@ fun PlaylistDetailScreen(
     onResetArt: () -> Unit,
     onRenamePlaylist: (String) -> Unit = {},
     onDeletePlaylist: () -> Unit,
-    miniPlayer: (@Composable () -> Unit)? = null
+    miniPlayer: (@Composable () -> Unit)? = null,
+    currentTrackId: Long? = null,
+    isPlaying: Boolean = false
 ) {
     val colors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
@@ -1087,7 +1104,7 @@ fun PlaylistDetailScreen(
 
                 // Scrollable right pane: playlist tracks (with selection mode, drag-to-reorder & long-press context menu)
                 val landscapeListState = rememberLazyListState()
-                val landscapeHaptic = LocalHapticFeedback.current
+                val landscapeHaptics = rememberMetroHaptics()
                 val landscapeReorder = rememberTrackReorderController(
                     tracks = playlistTracks,
                     headerItemCount = 0,
@@ -1153,11 +1170,12 @@ fun PlaylistDetailScreen(
                                             .background(colors.surfaceElevated)
                                     )
                                     Spacer(Modifier.width(12.dp))
+                                    val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = track.title,
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = colors.onBackground,
+                                            color = if (isCurrentTrack) colors.accent else colors.onBackground,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1170,10 +1188,14 @@ fun PlaylistDetailScreen(
                                         )
                                     }
                                     Spacer(Modifier.width(10.dp))
+                                    if (isCurrentTrack) {
+                                        MetroPlayingEqIndicator(isPlaying = isPlaying)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Text(
                                         text = formatDurationMs(track.durationMs),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onBackgroundMuted
+                                        color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                                     )
                                     if (isSelectionMode && !landscapeReorder.isDragging) {
                                         Spacer(Modifier.width(12.dp))
@@ -1186,13 +1208,13 @@ fun PlaylistDetailScreen(
                                     .pointerInput(track.id) {
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
-                                                landscapeHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                landscapeHaptics.longPress()
                                                 landscapeReorder.startDrag(track.id)
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 landscapeReorder.dragBy(dragAmount.y) {
-                                                    landscapeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    landscapeHaptics.tick()
                                                 }
                                             },
                                             onDragEnd = { landscapeReorder.finishDrag() },
@@ -1262,7 +1284,7 @@ fun PlaylistDetailScreen(
         }
     } else {
         val portraitListState = rememberLazyListState()
-        val portraitHaptic = LocalHapticFeedback.current
+        val portraitHaptics = rememberMetroHaptics()
         val portraitReorder = rememberTrackReorderController(
             tracks = playlistTracks,
             headerItemCount = 1,
@@ -1378,11 +1400,12 @@ fun PlaylistDetailScreen(
                                         .background(colors.surfaceElevated)
                                 )
                                 Spacer(Modifier.width(12.dp))
+                                val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.title,
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = colors.onBackground,
+                                        color = if (isCurrentTrack) colors.accent else colors.onBackground,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1395,10 +1418,14 @@ fun PlaylistDetailScreen(
                                     )
                                 }
                                 Spacer(Modifier.width(10.dp))
+                                if (isCurrentTrack) {
+                                    MetroPlayingEqIndicator(isPlaying = isPlaying)
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 Text(
                                     text = formatDurationMs(track.durationMs),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onBackgroundMuted
+                                    color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                                 )
                                 if (isSelectionMode && !portraitReorder.isDragging) {
                                     Spacer(Modifier.width(12.dp))
@@ -1411,13 +1438,13 @@ fun PlaylistDetailScreen(
                                 .pointerInput(track.id) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            portraitHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            portraitHaptics.longPress()
                                             portraitReorder.startDrag(track.id)
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             portraitReorder.dragBy(dragAmount.y) {
-                                                portraitHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                portraitHaptics.tick()
                                             }
                                         },
                                         onDragEnd = { portraitReorder.finishDrag() },
@@ -1526,8 +1553,7 @@ private fun AddSongsToPlaylistView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
-            .background(colors.ambientGradient)
+            .metroAmbientBackdrop()
             .statusBarsPadding()
             .then(if (bottomBar == null) Modifier.imePadding() else Modifier.navigationBarsPadding().imePadding())
     ) {
@@ -1886,7 +1912,9 @@ fun FolderDetailScreen(
     onPlayNext: (List<TrackEntity>) -> Unit = {},
     onAddToQueue: (List<TrackEntity>) -> Unit = {},
     onRemoveSafFolder: (() -> Unit)? = null,
-    miniPlayer: (@Composable () -> Unit)? = null
+    miniPlayer: (@Composable () -> Unit)? = null,
+    currentTrackId: Long? = null,
+    isPlaying: Boolean = false
 ) {
     val colors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
@@ -2045,11 +2073,12 @@ fun FolderDetailScreen(
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
+                            val isCurrentTrack = currentTrackId != null && track.id == currentTrackId
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = track.title,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = colors.onBackground,
+                                    color = if (isCurrentTrack) colors.accent else colors.onBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2062,10 +2091,14 @@ fun FolderDetailScreen(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
+                            if (isCurrentTrack) {
+                                MetroPlayingEqIndicator(isPlaying = isPlaying)
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Text(
                                 text = formatDurationMs(track.durationMs),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.onBackgroundMuted
+                                color = if (isCurrentTrack) colors.accent else colors.onBackgroundMuted
                             )
                         }
                     }

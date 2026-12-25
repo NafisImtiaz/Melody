@@ -84,8 +84,10 @@ import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroEaseIn
 import com.melody.app.ui.metro.MetroEaseOut
+import com.melody.app.ui.metro.MetroPlayingEqIndicator
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.metroScreenBackground
+import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.metro.metroTilt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -98,6 +100,7 @@ import kotlin.math.abs
 fun QueueScreen(
     queue: List<TrackEntity>,
     currentIndex: Int,
+    isPlaying: Boolean = true,
     onBack: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onRemoveAt: (Int) -> Unit,
@@ -112,6 +115,7 @@ fun QueueScreen(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -249,6 +253,7 @@ fun QueueScreen(
                             val liveKeyIdx = currentItemKeys.indexOf(expectedKey)
                             val targetIdx = if (liveKeyIdx in currentQueue.indices) liveKeyIdx else latestIdx
                             if (targetIdx in currentQueue.indices && currentQueue[targetIdx].id == removeTrack.id) {
+                                haptics.tap()
                                 removedEntry = targetIdx to removeTrack
                                 onRemoveAt(targetIdx)
                             } else {
@@ -356,6 +361,7 @@ fun QueueScreen(
                                 .pointerInput(Unit) {
                                     detectDragGestures(
                                         onDragStart = {
+                                            haptics.longPress()
                                             settlingIndex = -1
                                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                 settleOffsetY.snapTo(0f)
@@ -373,12 +379,14 @@ fun QueueScreen(
                                             if (dragOffsetY > step && draggedIndex in 0 until (currentQueueSize - 1)) {
                                                 val from = draggedIndex
                                                 val to = from + 1
+                                                haptics.tick()
                                                 onMoveItem(from, to)
                                                 draggedIndex = to
                                                 dragOffsetY -= itemH
                                             } else if (dragOffsetY < -step && draggedIndex > 0) {
                                                 val from = draggedIndex
                                                 val to = from - 1
+                                                haptics.tick()
                                                 onMoveItem(from, to)
                                                 draggedIndex = to
                                                 dragOffsetY += itemH
@@ -419,6 +427,10 @@ fun QueueScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (isCurrent) {
+                            Spacer(Modifier.width(8.dp))
+                            MetroPlayingEqIndicator(isPlaying = isPlaying)
                         }
                         Box(
                             contentAlignment = Alignment.Center,
@@ -549,6 +561,7 @@ fun QueueScreen(
 fun MetroQueueBottomSheet(
     queue: List<TrackEntity>,
     currentIndex: Int,
+    isPlaying: Boolean = true,
     onDismiss: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onRemoveAt: (Int) -> Unit,
@@ -561,6 +574,7 @@ fun MetroQueueBottomSheet(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -779,6 +793,7 @@ fun MetroQueueBottomSheet(
                 queue = queue,
                 queueItemIds = queueItemIds,
                 currentIndex = currentIndex,
+                isPlaying = isPlaying,
                 onBack = ::dismissAnimated,
                 onPlayAt = onPlayAt,
                 onRemoveAt = onRemoveAt,

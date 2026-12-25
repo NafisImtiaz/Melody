@@ -3,14 +3,20 @@ package com.melody.app.ui.metro
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.Animatable as ColorAnimatable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -20,11 +26,16 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -43,6 +54,10 @@ import coil.request.SuccessResult
 import com.melody.app.R
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class MetroAccent(val label: String, val color: Color) {
@@ -166,17 +181,43 @@ val LocalMetroColors = compositionLocalOf {
     )
 }
 
+@Stable
+class MetroAmbientBackdropState(
+    val background: Color,
+    val enabled: Boolean,
+    val topTintState: State<Color>,
+    val midTintState: State<Color>
+)
+
 val LocalMetroAnimationsEnabled = staticCompositionLocalOf { true }
 val LocalMetroHapticsEnabled = staticCompositionLocalOf { true }
 val LocalMetroBackdropHosted = staticCompositionLocalOf { false }
+val LocalMetroAmbientBackdrop = staticCompositionLocalOf<MetroAmbientBackdropState?> { null }
+
+@Composable
+fun Modifier.metroAmbientBackdrop(): Modifier {
+    val bg = LocalMetroColors.current.background
+    val backdrop = LocalMetroAmbientBackdrop.current
+    return this.drawBehind {
+        drawRect(color = bg)
+        if (backdrop != null && backdrop.enabled) {
+            val top = backdrop.topTintState.value
+            val mid = backdrop.midTintState.value
+            if (top != bg || mid != bg) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(top, mid, bg)
+                    )
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun Modifier.metroScreenBackground(): Modifier {
     if (LocalMetroBackdropHosted.current) return this
-    val colors = LocalMetroColors.current
-    return this
-        .background(colors.background)
-        .background(colors.ambientGradient)
+    return this.metroAmbientBackdrop()
 }
 
 val MetroShapes = Shapes(
@@ -342,11 +383,20 @@ val MetroEyebrowStyle = TextStyle(
 )
 
 // Shared Lyrics Typography (used across LyricsScreen and NowPlayingScreen)
+// Active lyric renders at 1.0x Metro SemiBold (28.sp); unfocused lines scale to ~0.78x Light (~22.sp)
 val MetroLyricsSyncedStyle = TextStyle(
     fontFamily = MetroFontFamily,
     fontWeight = FontWeight.Light,
-    fontSize = 24.sp,
-    lineHeight = 32.sp,
+    fontSize = 28.sp,
+    lineHeight = 36.sp,
+    platformStyle = MetroPlatformStyle
+)
+
+val MetroLyricsSyncedActiveStyle = TextStyle(
+    fontFamily = MetroFontFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 28.sp,
+    lineHeight = 36.sp,
     platformStyle = MetroPlatformStyle
 )
 
@@ -367,7 +417,13 @@ val MetroSettingTitleStyle = TextStyle(
     platformStyle = MetroPlatformStyle
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+private object MetroNoIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = object : Modifier.Node() {}
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = 0
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MetroTheme(
     themeMode: MetroThemeMode = MetroThemeMode.SYSTEM,
@@ -375,6 +431,7 @@ fun MetroTheme(
     customAccentHex: String? = null,
     amoledPureBlack: Boolean = true,
     albumDominantColor: Color? = null,
+    albumDominantColorFlow: StateFlow<Color?>? = null,
     albumGradientEnabled: Boolean = true,
     animationsEnabled: Boolean = true,
     hapticsEnabled: Boolean = true,
@@ -407,37 +464,82 @@ fun MetroTheme(
     }
     val isAmoledActive = isDark && amoledPureBlack
     val effectiveAlbumGradientEnabled = albumGradientEnabled && !isAmoledActive
-    val targetTopTint = if (effectiveAlbumGradientEnabled && albumDominantColor != null) {
-        if (isDark) {
-            albumDominantColor.copy(alpha = 0.52f)
-        } else {
-            albumDominantColor.copy(alpha = 0.34f).compositeOver(Color.White)
-        }
-    } else {
-        bg
-    }
-    val targetMidTint = if (effectiveAlbumGradientEnabled && albumDominantColor != null) {
-        if (isDark) {
-            albumDominantColor.copy(alpha = 0.18f)
-        } else {
-            albumDominantColor.copy(alpha = 0.12f).compositeOver(Color.White)
-        }
-    } else {
-        bg
-    }
     val tintDurationMs = effectiveMotionConfig.scaleDuration(700)
-    val topTintColor by animateColorAsState(
-        targetValue = targetTopTint,
-        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs, easing = MetroEaseOut),
-        label = "albumTopTint"
-    )
-    val midTintColor by animateColorAsState(
-        targetValue = targetMidTint,
-        animationSpec = if (tintDurationMs <= 0) snap() else tween(tintDurationMs, easing = MetroEaseOut),
-        label = "albumMidTint"
-    )
+    val initialDominant = albumDominantColorFlow?.value ?: albumDominantColor
+    val initialTopTint = if (effectiveAlbumGradientEnabled && initialDominant != null) {
+        if (isDark) initialDominant.copy(alpha = 0.52f)
+        else initialDominant.copy(alpha = 0.34f).compositeOver(Color.White)
+    } else bg
+    val initialMidTint = if (effectiveAlbumGradientEnabled && initialDominant != null) {
+        if (isDark) initialDominant.copy(alpha = 0.18f)
+        else initialDominant.copy(alpha = 0.12f).compositeOver(Color.White)
+    } else bg
+    val topTintAnim = remember { ColorAnimatable(initialTopTint) }
+    val midTintAnim = remember { ColorAnimatable(initialMidTint) }
+    val topTintState = remember(topTintAnim) { topTintAnim.asState() }
+    val midTintState = remember(midTintAnim) { midTintAnim.asState() }
 
-    val metroColors = remember(isDark, bg, animatedAccent, onAccent, topTintColor, midTintColor, effectiveAlbumGradientEnabled) {
+    LaunchedEffect(
+        albumDominantColorFlow,
+        albumDominantColor,
+        isDark,
+        bg,
+        effectiveAlbumGradientEnabled,
+        tintDurationMs
+    ) {
+        suspend fun animateTintTo(dominant: Color?) {
+            val targetTop = if (effectiveAlbumGradientEnabled && dominant != null) {
+                if (isDark) dominant.copy(alpha = 0.52f)
+                else dominant.copy(alpha = 0.34f).compositeOver(Color.White)
+            } else {
+                bg
+            }
+            val targetMid = if (effectiveAlbumGradientEnabled && dominant != null) {
+                if (isDark) dominant.copy(alpha = 0.18f)
+                else dominant.copy(alpha = 0.12f).compositeOver(Color.White)
+            } else {
+                bg
+            }
+            coroutineScope {
+                launch {
+                    if (tintDurationMs <= 0) {
+                        topTintAnim.snapTo(targetTop)
+                    } else {
+                        topTintAnim.animateTo(
+                            targetValue = targetTop,
+                            animationSpec = tween(tintDurationMs, easing = MetroEaseOut)
+                        )
+                    }
+                }
+                launch {
+                    if (tintDurationMs <= 0) {
+                        midTintAnim.snapTo(targetMid)
+                    } else {
+                        midTintAnim.animateTo(
+                            targetValue = targetMid,
+                            animationSpec = tween(tintDurationMs, easing = MetroEaseOut)
+                        )
+                    }
+                }
+            }
+        }
+        if (albumDominantColorFlow != null) {
+            albumDominantColorFlow.collectLatest { dominant -> animateTintTo(dominant) }
+        } else {
+            animateTintTo(albumDominantColor)
+        }
+    }
+
+    val ambientBackdropState = remember(bg, effectiveAlbumGradientEnabled, topTintState, midTintState) {
+        MetroAmbientBackdropState(
+            background = bg,
+            enabled = effectiveAlbumGradientEnabled,
+            topTintState = topTintState,
+            midTintState = midTintState
+        )
+    }
+
+    val metroColors = remember(isDark, bg, animatedAccent, onAccent, effectiveAlbumGradientEnabled) {
         MetroColors(
             background = bg,
             surface = if (isDark) Color(0xFF101010) else Color(0xFFF3F3F3),
@@ -457,13 +559,7 @@ fun MetroTheme(
             miniPlayerSubtitle = if (isDark) Color(0xA6FFFFFF) else Color(0xA6111111),
             isDark = isDark,
             albumGradientEnabled = effectiveAlbumGradientEnabled,
-            ambientGradient = Brush.verticalGradient(
-                colors = listOf(
-                    topTintColor,
-                    midTintColor,
-                    bg
-                )
-            )
+            ambientGradient = Brush.verticalGradient(colors = listOf(bg, bg))
         )
     }
 
@@ -491,6 +587,7 @@ fun MetroTheme(
 
     CompositionLocalProvider(
         LocalMetroColors provides metroColors,
+        LocalMetroAmbientBackdrop provides ambientBackdropState,
         LocalMetroAnimationsEnabled provides (motionConfig.enabled && animationsEnabled),
         LocalMetroHapticsEnabled provides hapticsEnabled,
         LocalMetroMotionConfig provides effectiveMotionConfig,
@@ -500,9 +597,16 @@ fun MetroTheme(
         MaterialTheme(
             colorScheme = m3Scheme,
             shapes = MetroShapes,
-            typography = MetroTypography,
-            content = content
-        )
+            typography = MetroTypography
+        ) {
+            // Override Material 3's default rectangular grey ripple globally so Light/Dark
+            // Metro buttons never show Android square touch shadows.
+            CompositionLocalProvider(
+                LocalIndication provides MetroNoIndication,
+                LocalRippleConfiguration provides null,
+                content = content
+            )
+        }
     }
 }
 

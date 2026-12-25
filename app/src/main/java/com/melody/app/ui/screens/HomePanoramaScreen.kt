@@ -90,7 +90,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -146,20 +145,27 @@ import com.melody.app.ui.metro.MetroEaseIn
 import com.melody.app.ui.metro.MetroIcons
 import com.melody.app.ui.metro.MetroMiniPlayer
 import com.melody.app.ui.metro.MetroPanoramaScaffold
+import com.melody.app.ui.metro.MetroPlayPauseButton
 import com.melody.app.ui.metro.MetroSleepTimerSheet
+import com.melody.app.ui.metro.MetroToggleActionButton
+import com.melody.app.ui.metro.MetroTransportButton
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.MetroWp8PanoramaEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.LocalMetroTurnstilePhase
+import com.melody.app.ui.metro.TurnstilePhase
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_DELAY_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_BAR_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_GLIDE_MS
 import com.melody.app.ui.metro.WP8_ENTRANCE_SCALE_ALPHA_MS
 import com.melody.app.ui.metro.extractAlbumAccentColor
 import com.melody.app.ui.metro.forMetroTileFace
+import com.melody.app.ui.metro.metroAmbientBackdrop
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
 import com.melody.app.ui.metro.rememberIsCompactLandscape
+import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
 import com.melody.app.ui.viewmodel.PlaybackUiState
 import com.melody.app.ui.viewmodel.ScanProgress
@@ -286,6 +292,7 @@ fun HomePanoramaScreen(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val isCompactLandscape = rememberIsCompactLandscape()
     val effectiveAnimationsEnabled = animationsEnabled && motionConfig.enabled
     val featherEnabled = effectiveAnimationsEnabled
@@ -325,9 +332,13 @@ fun HomePanoramaScreen(
         }
     }
     LaunchedEffect(pagerState) {
+        var initialized = false
         snapshotFlow { wrapPanoramaPageIndex(pagerState.settledPage, HOME_PANORAMA_PAGE_COUNT) }
             .distinctUntilChanged()
-            .collect { onPageChanged(it) }
+            .collect { page ->
+                if (initialized) haptics.tick() else initialized = true
+                onPageChanged(page)
+            }
     }
 
     val entranceRunKey = remember(launchTrigger) {
@@ -690,6 +701,7 @@ private fun PanoramaNowPlayingPane(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val slideMs = motionConfig.scaleDuration(300)
     val slideFadeInMs = motionConfig.scaleDuration(180)
@@ -886,6 +898,7 @@ private fun PanoramaNowPlayingPane(
                                         .pointerInput(durationMs) {
                                             detectTapGestures { offset ->
                                                 if (durationMs > 0L) {
+                                                    haptics.tap()
                                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                                     currentOnSeek((frac * durationMs).toLong())
                                                 }
@@ -949,6 +962,7 @@ private fun PanoramaNowPlayingPane(
                                         .pointerInput(durationMs) {
                                             detectTapGestures { offset ->
                                                 if (durationMs > 0L) {
+                                                    haptics.tap()
                                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                                     currentOnSeek((frac * durationMs).toLong())
                                                 }
@@ -1007,93 +1021,66 @@ private fun PanoramaNowPlayingPane(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .metroTilt(onClick = onPreviousWithDir)
-                                    ) {
-                                        Icon(
-                                            imageVector = MetroIcons.Wp10Previous,
-                                            contentDescription = "Previous",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .metroTilt(onClick = onTogglePlayPause)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
-                                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .metroTilt(onClick = onNextWithDir)
-                                    ) {
-                                        Icon(
-                                            imageVector = MetroIcons.Wp10Next,
-                                            contentDescription = "Next",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                    MetroTransportButton(
+                                        icon = MetroIcons.Wp10Previous,
+                                        contentDescription = "Previous",
+                                        onClick = onPreviousWithDir,
+                                        size = 38.dp,
+                                        iconSize = 20.dp,
+                                        nudgeDirection = -1
+                                    )
+                                    MetroPlayPauseButton(
+                                        isPlaying = playback.isPlaying,
+                                        playIcon = MetroIcons.Wp10Play,
+                                        pauseIcon = MetroIcons.Wp10Pause,
+                                        onClick = onTogglePlayPause,
+                                        size = 40.dp,
+                                        iconSize = 22.dp
+                                    )
+                                    MetroTransportButton(
+                                        icon = MetroIcons.Wp10Next,
+                                        contentDescription = "Next",
+                                        onClick = onNextWithDir,
+                                        size = 38.dp,
+                                        iconSize = 20.dp,
+                                        nudgeDirection = 1
+                                    )
                                 }
                             } else {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .border(1.5.dp, colors.onBackground, CircleShape)
-                                            .metroTilt(onClick = onPreviousWithDir)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.SkipPrevious,
-                                            contentDescription = "Previous",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .border(1.5.dp, colors.onBackground, CircleShape)
-                                            .metroTilt(onClick = onTogglePlayPause)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .border(1.5.dp, colors.onBackground, CircleShape)
-                                            .metroTilt(onClick = onNextWithDir)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.SkipNext,
-                                            contentDescription = "Next",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                    MetroTransportButton(
+                                        icon = Icons.Default.SkipPrevious,
+                                        contentDescription = "Previous",
+                                        onClick = onPreviousWithDir,
+                                        size = 38.dp,
+                                        iconSize = 20.dp,
+                                        circularBorder = true,
+                                        borderWidth = 1.5.dp,
+                                        nudgeDirection = -1
+                                    )
+                                    MetroPlayPauseButton(
+                                        isPlaying = playback.isPlaying,
+                                        playIcon = Icons.Default.PlayArrow,
+                                        pauseIcon = Icons.Default.Pause,
+                                        onClick = onTogglePlayPause,
+                                        size = 42.dp,
+                                        iconSize = 22.dp,
+                                        circularBorder = true,
+                                        borderWidth = 1.5.dp
+                                    )
+                                    MetroTransportButton(
+                                        icon = Icons.Default.SkipNext,
+                                        contentDescription = "Next",
+                                        onClick = onNextWithDir,
+                                        size = 38.dp,
+                                        iconSize = 20.dp,
+                                        circularBorder = true,
+                                        borderWidth = 1.5.dp,
+                                        nudgeDirection = 1
+                                    )
                                 }
                             }
 
@@ -1103,37 +1090,41 @@ private fun PanoramaNowPlayingPane(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(34.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Shuffle,
-                                        contentDescription = "Shuffle",
-                                        tint = if (playback.shuffleEnabled) colors.accent else colors.onBackground,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                                IconButton(onClick = onCycleRepeat, modifier = Modifier.size(34.dp)) {
-                                    Icon(
-                                        imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
-                                            Icons.Default.RepeatOne
-                                        } else {
-                                            Icons.Default.Repeat
-                                        },
-                                        contentDescription = "Repeat",
-                                        tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackground,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                                IconButton(
+                                MetroToggleActionButton(
+                                    icon = Icons.Default.Shuffle,
+                                    contentDescription = "Shuffle",
+                                    active = playback.shuffleEnabled,
+                                    pulseKey = playback.shuffleEnabled,
+                                    onClick = onToggleShuffle,
+                                    size = 34.dp,
+                                    iconSize = 19.dp,
+                                    inactiveTint = colors.onBackground
+                                )
+                                MetroToggleActionButton(
+                                    icon = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                        Icons.Default.RepeatOne
+                                    } else {
+                                        Icons.Default.Repeat
+                                    },
+                                    contentDescription = "Repeat",
+                                    active = playback.repeatMode != Player.REPEAT_MODE_OFF,
+                                    pulseKey = playback.repeatMode,
+                                    onClick = onCycleRepeat,
+                                    size = 34.dp,
+                                    iconSize = 19.dp,
+                                    inactiveTint = colors.onBackground,
+                                    hapticOnActive = playback.repeatMode == Player.REPEAT_MODE_OFF
+                                )
+                                MetroToggleActionButton(
+                                    icon = if (current.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = "Favourite",
+                                    active = current.isFavourite,
+                                    pulseKey = current.isFavourite,
                                     onClick = { onToggleFavourite(current) },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (current.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                        contentDescription = "Favourite",
-                                        tint = if (current.isFavourite) colors.accent else colors.onBackground,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
+                                    size = 34.dp,
+                                    iconSize = 19.dp,
+                                    inactiveTint = colors.onBackground
+                                )
                                 IconButton(onClick = onOpenQueue, modifier = Modifier.size(34.dp)) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
@@ -1452,6 +1443,7 @@ private fun PanoramaNowPlayingPane(
                             .pointerInput(durationMs) {
                                 detectTapGestures { offset ->
                                     if (durationMs > 0L) {
+                                        haptics.tap()
                                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         currentOnSeek((frac * durationMs).toLong())
                                     }
@@ -1519,6 +1511,7 @@ private fun PanoramaNowPlayingPane(
                             .pointerInput(durationMs) {
                                 detectTapGestures { offset ->
                                     if (durationMs > 0L) {
+                                        haptics.tap()
                                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         currentOnSeek((frac * durationMs).toLong())
                                     }
@@ -1635,45 +1628,30 @@ private fun PanoramaNowPlayingPane(
                         .fillMaxWidth()
                         .padding(bottom = 14.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .metroTilt(onClick = onPreviousWithDir)
-                    ) {
-                        Icon(
-                            imageVector = MetroIcons.Wp10Previous,
-                            contentDescription = "Previous",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .metroTilt(onClick = onTogglePlayPause)
-                    ) {
-                        Icon(
-                            imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
-                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .metroTilt(onClick = onNextWithDir)
-                    ) {
-                        Icon(
-                            imageVector = MetroIcons.Wp10Next,
-                            contentDescription = "Next",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    MetroTransportButton(
+                        icon = MetroIcons.Wp10Previous,
+                        contentDescription = "Previous",
+                        onClick = onPreviousWithDir,
+                        size = 44.dp,
+                        iconSize = 24.dp,
+                        nudgeDirection = -1
+                    )
+                    MetroPlayPauseButton(
+                        isPlaying = playback.isPlaying,
+                        playIcon = MetroIcons.Wp10Play,
+                        pauseIcon = MetroIcons.Wp10Pause,
+                        onClick = onTogglePlayPause,
+                        size = 44.dp,
+                        iconSize = 26.dp
+                    )
+                    MetroTransportButton(
+                        icon = MetroIcons.Wp10Next,
+                        contentDescription = "Next",
+                        onClick = onNextWithDir,
+                        size = 44.dp,
+                        iconSize = 24.dp,
+                        nudgeDirection = 1
+                    )
                 }
             } else {
                 Row(
@@ -1683,48 +1661,36 @@ private fun PanoramaNowPlayingPane(
                         .fillMaxWidth()
                         .padding(bottom = 14.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .border(2.dp, colors.onBackground, CircleShape)
-                            .metroTilt(onClick = onPreviousWithDir)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .border(2.dp, colors.onBackground, CircleShape)
-                            .metroTilt(onClick = onTogglePlayPause)
-                    ) {
-                        Icon(
-                            imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .border(2.dp, colors.onBackground, CircleShape)
-                            .metroTilt(onClick = onNextWithDir)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Next",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    MetroTransportButton(
+                        icon = Icons.Default.SkipPrevious,
+                        contentDescription = "Previous",
+                        onClick = onPreviousWithDir,
+                        size = 46.dp,
+                        iconSize = 24.dp,
+                        circularBorder = true,
+                        borderWidth = 2.dp,
+                        nudgeDirection = -1
+                    )
+                    MetroPlayPauseButton(
+                        isPlaying = playback.isPlaying,
+                        playIcon = Icons.Default.PlayArrow,
+                        pauseIcon = Icons.Default.Pause,
+                        onClick = onTogglePlayPause,
+                        size = 50.dp,
+                        iconSize = 26.dp,
+                        circularBorder = true,
+                        borderWidth = 2.dp
+                    )
+                    MetroTransportButton(
+                        icon = Icons.Default.SkipNext,
+                        contentDescription = "Next",
+                        onClick = onNextWithDir,
+                        size = 46.dp,
+                        iconSize = 24.dp,
+                        circularBorder = true,
+                        borderWidth = 2.dp,
+                        nudgeDirection = 1
+                    )
                 }
             }
         } else {
@@ -1936,19 +1902,26 @@ private fun MetroRecentLiveTile(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val turnstilePhase = LocalMetroTurnstilePhase.current
+    val isTransitionIdle = turnstilePhase == null || turnstilePhase == TurnstilePhase.Idle
     val activeAnimations = animationsEnabled && LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val context = LocalContext.current
-    val tileAccent by produceState(initialValue = colors.accent, key1 = track.albumArtUri) {
-        val extracted = track.albumArtUri?.let { extractAlbumAccentColor(context, it) }
-        value = (extracted ?: colors.accent).forMetroTileFace()
+    var tileAccent by remember(track.albumArtUri, colors.accent) { mutableStateOf(colors.accent.forMetroTileFace()) }
+    LaunchedEffect(track.albumArtUri, isTransitionIdle) {
+        if (!isTransitionIdle || track.albumArtUri == null) return@LaunchedEffect
+        val extracted = extractAlbumAccentColor(context, track.albumArtUri)
+        if (extracted != null) {
+            tileAccent = extracted.forMetroTileFace()
+        }
     }
     val slideProgress = remember(track.id, track.albumArtUri) { Animatable(0f) }
 
-    LaunchedEffect(track.id, track.albumArtUri, activeAnimations) {
+    LaunchedEffect(track.id, track.albumArtUri, activeAnimations, isTransitionIdle) {
         if (!activeAnimations || track.albumArtUri == null) {
             slideProgress.snapTo(0f)
             return@LaunchedEffect
         }
+        if (!isTransitionIdle) return@LaunchedEffect
         val rng = Random(System.nanoTime() xor track.id)
         slideProgress.snapTo(0f)
         delay(rng.nextLong(com.melody.app.ui.metro.LIVE_TILE_INITIAL_DELAY_MIN_MS, com.melody.app.ui.metro.LIVE_TILE_INITIAL_DELAY_MAX_MS))
@@ -2284,8 +2257,7 @@ fun HomeInstantSearchOverlay(
                 val fadeFraction = (y / fadeDenom).coerceIn(0f, 1f)
                 alpha = (1f - fadeFraction * 0.55f).coerceIn(0f, 1f)
             }
-            .background(colors.background)
-            .background(colors.ambientGradient)
+            .metroAmbientBackdrop()
             .nestedScroll(pullToDismissConnection)
             .pointerInput(animationsActive) {
                 var lastDragDeltaY = 0f

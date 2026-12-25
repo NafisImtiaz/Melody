@@ -24,6 +24,7 @@ import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
@@ -53,7 +54,12 @@ import com.decent.usbaudio.media3.UsbAudioSink
 import com.decent.usbaudio.media3.UsbAudioSinkConfig
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.melody.app.data.LibraryRepository
+import com.melody.app.data.db.TrackEntity
+import com.melody.app.data.scanner.TrackArtworkFetcher
+import com.melody.app.widget.MelodyWidgetRenderer
+import com.melody.app.widget.MelodyWidgetStateStore
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +68,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -116,6 +123,8 @@ class MelodyPlaybackService : MediaLibraryService() {
     private var headsetClickJob: Job? = null
     private var currentTrackIsFavourite = false
     private var receiverRegistered = false
+    private var currentWidgetTrack: TrackEntity? = null
+    private var widgetTrackLookupSeq = 0L
 
     private val mediaAudioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
@@ -180,6 +189,9 @@ class MelodyPlaybackService : MediaLibraryService() {
                 .add(SessionCommand(COMMAND_TOGGLE_FAVOURITE, android.os.Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, android.os.Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_CYCLE_REPEAT, android.os.Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_WIDGET_PLAY_PAUSE, android.os.Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_WIDGET_PREV, android.os.Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_WIDGET_NEXT, android.os.Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -224,6 +236,12 @@ class MelodyPlaybackService : MediaLibraryService() {
                     refreshNotificationCustomLayout()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
+                COMMAND_WIDGET_PLAY_PAUSE ->
+                    return handleWidgetTransportCommand(ACTION_WIDGET_PLAY_PAUSE)
+                COMMAND_WIDGET_PREV ->
+                    return handleWidgetTransportCommand(ACTION_WIDGET_PREV)
+                COMMAND_WIDGET_NEXT ->
+                    return handleWidgetTransportCommand(ACTION_WIDGET_NEXT)
             }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
@@ -478,6 +496,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                     playbackSettingsManager.update { it.copy(playbackSpeed = 1.0f) }
                 }
                 syncCurrentTrackFavouriteForNotification(mediaItem)
+                pushWidgetStateForMediaItem(mediaItem)
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     if (!currentSettings.gaplessPlayback) {
                         serviceScope.launch {
@@ -510,11 +529,17 @@ class MelodyPlaybackService : MediaLibraryService() {
                 if (isPlaying && currentSettings.audioFocusMode == AudioFocusMode.PAUSE) {
                     requestPauseModeAudioFocus()
                 }
+                pushWidgetPlayingState(isPlaying)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     updateDirectUsbWakeLock(isPlaying = false)
+                    if (playbackState == Player.STATE_IDLE && player.mediaItemCount == 0) {
+                        clearWidgetPlaybackState()
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        pushWidgetPlayingState(false)
+                    }
                 }
             }
 
@@ -1308,31 +1333,248 @@ class MelodyPlaybackService : MediaLibraryService() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_AND_EXIT) {
-            sleepTimerSeq++
-            sleepTimerJob?.cancel()
-            fadeJob?.cancel()
-            playbackSettingsManager.setSleepTimerRemainingSec(0)
-            playbackSettingsManager.setSleepTimerVolumeGain(1f)
-            abandonPauseModeAudioFocus()
-            runCatching {
-                mediaLibrarySession?.player?.let { p ->
-                    p.playWhenReady = false
-                    p.stop()
-                    p.clearMediaItems()
+    private fun pushWidgetStateForMediaItem(mediaItem: MediaItem?) {
+        val seq = ++widgetTrackLookupSeq
+        if (mediaItem == null) {
+            clearWidgetPlaybackState()
+            return
+        }
+        val uri = mediaItem.localConfiguration?.uri?.toString()
+        val meta = mediaItem.mediaMetadata
+        val fallbackTitle = meta.title?.toString().orEmpty()
+        val fallbackArtist = meta.artist?.toString().orEmpty()
+        val fallbackAlbum = meta.albumTitle?.toString().orEmpty()
+        val fallbackArtUri = meta.artworkUri?.toString()
+        val fallbackTrackId = mediaItem.mediaId.toLongOrNull() ?: 0L
+        val fallbackDurationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val playingNow = player.isPlaying
+
+        if (uri.isNullOrBlank()) {
+            currentWidgetTrack = null
+            MelodyWidgetStateStore.savePlayback(
+                context = this,
+                hasTrack = true,
+                isPlaying = playingNow,
+                trackId = fallbackTrackId,
+                trackUri = "",
+                title = fallbackTitle,
+                artist = fallbackArtist,
+                album = fallbackAlbum,
+                durationMs = fallbackDurationMs,
+                albumArtUri = fallbackArtUri
+            )
+            MelodyWidgetRenderer.updateAllWidgetsAsync(this)
+            return
+        }
+
+        serviceScope.launch(Dispatchers.IO) {
+            val track = runCatching { libraryRepository.getTrackByUri(uri) }.getOrNull()
+            withContext(Dispatchers.Main.immediate) {
+                if (seq != widgetTrackLookupSeq) return@withContext
+                currentWidgetTrack = track
+                val resolvedDuration = track?.durationMs?.takeIf { it > 0L }
+                    ?: player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                    ?: fallbackDurationMs
+                MelodyWidgetStateStore.savePlayback(
+                    context = this@MelodyPlaybackService,
+                    hasTrack = true,
+                    isPlaying = player.isPlaying,
+                    trackId = track?.id ?: fallbackTrackId,
+                    trackUri = track?.uri ?: uri,
+                    title = track?.title?.ifBlank { fallbackTitle } ?: fallbackTitle,
+                    artist = track?.artist?.ifBlank { fallbackArtist } ?: fallbackArtist,
+                    album = track?.album?.ifBlank { fallbackAlbum } ?: fallbackAlbum,
+                    durationMs = resolvedDuration,
+                    albumArtUri = track?.albumArtUri ?: fallbackArtUri
+                )
+                MelodyWidgetRenderer.updateAllWidgetsAsync(this@MelodyPlaybackService)
+            }
+        }
+    }
+
+    private fun pushWidgetPlayingState(isPlaying: Boolean) {
+        if (!::player.isInitialized || player.mediaItemCount == 0) {
+            clearWidgetPlaybackState()
+            return
+        }
+        val state = MelodyWidgetStateStore.load(this)
+        if (!state.hasTrack) {
+            pushWidgetStateForMediaItem(player.currentMediaItem)
+            return
+        }
+        MelodyWidgetStateStore.updateIsPlaying(this, isPlaying)
+        MelodyWidgetRenderer.updateAllWidgetsAsync(this)
+    }
+
+    private fun clearWidgetPlaybackState() {
+        widgetTrackLookupSeq++
+        currentWidgetTrack = null
+        MelodyWidgetStateStore.clearPlayback(this)
+        MelodyWidgetRenderer.updateAllWidgetsAsync(this)
+    }
+
+    private fun buildWidgetMediaItem(track: TrackEntity): MediaItem {
+        val mediaArtUri = if (!track.albumArtUri.isNullOrBlank()) {
+            TrackArtworkFetcher.registerTrackArtUri(track.id, track.albumArtUri)
+            TrackArtworkFetcher.buildContentUri(packageName, track.id)
+        } else {
+            null
+        }
+        return MediaItem.Builder()
+            .setMediaId(track.id.toString())
+            .setUri(Uri.parse(track.uri))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setAlbumTitle(track.album)
+                    .setArtworkUri(mediaArtUri)
+                    .build()
+            )
+            .build()
+    }
+
+    private fun handleWidgetTransportCommand(action: String): ListenableFuture<SessionResult> {
+        if (!::player.isInitialized || !::sessionPlayer.isInitialized) {
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+        }
+
+        if (player.mediaItemCount > 0) {
+            executeWidgetActionOnLoadedPlayer(action)
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        // Cold-start resume: restore the last widget/history track right inside the service
+        // so Play works even after Melody was paused and removed from Recents.
+        val resultFuture = SettableFuture.create<SessionResult>()
+        serviceScope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                val state = MelodyWidgetStateStore.load(this@MelodyPlaybackService)
+                val targetTrack = state.trackUri.takeIf { it.isNotBlank() }
+                    ?.let { uri -> runCatching { libraryRepository.getTrackByUri(uri) }.getOrNull() }
+                    ?: runCatching { libraryRepository.playHistory.first().firstOrNull() }.getOrNull()
+                    ?: runCatching { libraryRepository.allTracks.first().firstOrNull() }.getOrNull()
+                    ?: return@withContext null
+
+                val albumTracks = runCatching {
+                    libraryRepository.tracksByAlbum(targetTrack.album).first()
+                        .sortedWith(
+                            compareBy<TrackEntity> { it.discNumber }
+                                .thenBy { it.trackNumber }
+                                .thenBy { it.title.lowercase() }
+                        )
+                }.getOrDefault(emptyList())
+
+                val queue = if (albumTracks.any { it.id == targetTrack.id }) {
+                    albumTracks
+                } else {
+                    listOf(targetTrack)
+                }
+                val startIndex = queue.indexOfFirst { it.id == targetTrack.id }.coerceAtLeast(0)
+                val items = queue.map { buildWidgetMediaItem(it) }
+                Triple(items, startIndex, targetTrack)
+            }
+
+            if (restored == null) {
+                clearWidgetPlaybackState()
+                resultFuture.set(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
+                return@launch
+            }
+
+            if (player.mediaItemCount == 0) {
+                val (items, startIndex, _) = restored
+                sessionPlayer.setMediaItems(items.toMutableList(), startIndex, 0L)
+                player.prepare()
+                when (action) {
+                    ACTION_WIDGET_NEXT -> {
+                        if (player.hasNextMediaItem()) sessionPlayer.seekToNextMediaItem()
+                        sessionPlayer.play()
+                    }
+                    ACTION_WIDGET_PREV -> {
+                        if (player.hasPreviousMediaItem()) sessionPlayer.seekToPreviousMediaItem()
+                        sessionPlayer.play()
+                    }
+                    else -> {
+                        sessionPlayer.play()
+                    }
+                }
+                mediaLibrarySession?.let { session ->
+                    runCatching { onUpdateNotification(session, true) }
+                }
+            } else {
+                executeWidgetActionOnLoadedPlayer(action)
+            }
+            resultFuture.set(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+        return resultFuture
+    }
+
+    private fun executeWidgetActionOnLoadedPlayer(action: String) {
+        when (action) {
+            ACTION_WIDGET_PLAY_PAUSE -> {
+                if (player.isPlaying || player.playWhenReady) {
+                    sessionPlayer.pause()
+                } else {
+                    if (player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                    } else if (player.playbackState == Player.STATE_ENDED) {
+                        player.seekToDefaultPosition()
+                    }
+                    sessionPlayer.play()
+                    mediaLibrarySession?.let { session ->
+                        runCatching { onUpdateNotification(session, true) }
+                    }
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { usbAudioSink?.disconnectAndReleaseToKernel() }
+            ACTION_WIDGET_PREV -> {
+                if (player.hasPreviousMediaItem()) {
+                    sessionPlayer.seekToPreviousMediaItem()
+                } else {
+                    player.seekTo(0L)
+                }
             }
-            directUsbVolumeController.onDeviceDetached()
-            if (::directUsbWakeLock.isInitialized) {
-                directUsbWakeLock.release()
+            ACTION_WIDGET_NEXT -> {
+                if (player.hasNextMediaItem()) {
+                    sessionPlayer.seekToNextMediaItem()
+                }
             }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP_AND_EXIT -> {
+                sleepTimerSeq++
+                sleepTimerJob?.cancel()
+                fadeJob?.cancel()
+                playbackSettingsManager.setSleepTimerRemainingSec(0)
+                playbackSettingsManager.setSleepTimerVolumeGain(1f)
+                abandonPauseModeAudioFocus()
+                runCatching {
+                    mediaLibrarySession?.player?.let { p ->
+                        p.playWhenReady = false
+                        p.stop()
+                        p.clearMediaItems()
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching { usbAudioSink?.disconnectAndReleaseToKernel() }
+                }
+                directUsbVolumeController.onDeviceDetached()
+                if (::directUsbWakeLock.isInitialized) {
+                    directUsbWakeLock.release()
+                }
+                clearWidgetPlaybackState()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_WIDGET_PLAY_PAUSE,
+            ACTION_WIDGET_PREV,
+            ACTION_WIDGET_NEXT -> {
+                handleWidgetTransportCommand(intent.action!!)
+                return START_STICKY
+            }
         }
         return super.onStartCommand(intent, flags, startId)
     }
@@ -1377,9 +1619,15 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     companion object {
         const val ACTION_STOP_AND_EXIT = "com.melody.app.action.STOP_AND_EXIT"
+        const val ACTION_WIDGET_PLAY_PAUSE = "com.melody.app.action.WIDGET_PLAY_PAUSE"
+        const val ACTION_WIDGET_PREV = "com.melody.app.action.WIDGET_PREV"
+        const val ACTION_WIDGET_NEXT = "com.melody.app.action.WIDGET_NEXT"
         const val COMMAND_TOGGLE_FAVOURITE = "com.melody.app.cmd.TOGGLE_FAVOURITE"
         const val COMMAND_TOGGLE_SHUFFLE = "com.melody.app.cmd.TOGGLE_SHUFFLE"
         const val COMMAND_CYCLE_REPEAT = "com.melody.app.cmd.CYCLE_REPEAT"
+        const val COMMAND_WIDGET_PLAY_PAUSE = "com.melody.app.cmd.WIDGET_PLAY_PAUSE"
+        const val COMMAND_WIDGET_PREV = "com.melody.app.cmd.WIDGET_PREV"
+        const val COMMAND_WIDGET_NEXT = "com.melody.app.cmd.WIDGET_NEXT"
         const val MIN_PCM_BUFFER_DURATION_US = 750_000
         const val MAX_PCM_BUFFER_DURATION_US = 1_500_000
         const val PCM_BUFFER_MULTIPLICATION_FACTOR = 4

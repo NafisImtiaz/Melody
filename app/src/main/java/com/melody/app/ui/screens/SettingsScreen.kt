@@ -293,9 +293,7 @@ data class SettingsCategoryState(
     val wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
     val showAudioQualityBadge: Boolean = true,
     val keepScreenOn: Boolean = false,
-    val albumGridColumns: Int = 2,
     val showRemainingTime: Boolean = false,
-    val showUpNextPreview: Boolean = true,
     val hiddenCollectionItems: Set<String> = emptySet(),
     val scrollbarPosition: com.melody.app.ui.metro.CollectionScrollbarPosition = com.melody.app.ui.metro.CollectionScrollbarPosition.RIGHT,
     val outputDevice: ActiveOutputDevice,
@@ -358,9 +356,7 @@ class SettingsCategoryCallbacks(
     val onSetWp10ButtonPlacement: (Wp10ButtonPlacement) -> Unit = {},
     val onSetShowAudioQualityBadge: (Boolean) -> Unit = {},
     val onSetKeepScreenOn: (Boolean) -> Unit = {},
-    val onSetAlbumGridColumns: (Int) -> Unit = {},
     val onSetShowRemainingTime: (Boolean) -> Unit = {},
-    val onSetShowUpNextPreview: (Boolean) -> Unit = {},
     val onOpenCollectionListSheet: () -> Unit = {},
     val onSetScrollbarPosition: (com.melody.app.ui.metro.CollectionScrollbarPosition) -> Unit = {},
     val onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
@@ -437,9 +433,7 @@ fun SettingsCategoryScreen(
     val wp10ButtonPlacement = state.wp10ButtonPlacement
     val showAudioQualityBadge = state.showAudioQualityBadge
     val keepScreenOn = state.keepScreenOn
-    val albumGridColumns = state.albumGridColumns
     val showRemainingTime = state.showRemainingTime
-    val showUpNextPreview = state.showUpNextPreview
     val hiddenCollectionItems = state.hiddenCollectionItems
     val scrollbarPosition = state.scrollbarPosition
     val outputDevice = state.outputDevice
@@ -500,9 +494,7 @@ fun SettingsCategoryScreen(
     val onSetWp10ButtonPlacement = callbacks.onSetWp10ButtonPlacement
     val onSetShowAudioQualityBadge = callbacks.onSetShowAudioQualityBadge
     val onSetKeepScreenOn = callbacks.onSetKeepScreenOn
-    val onSetAlbumGridColumns = callbacks.onSetAlbumGridColumns
     val onSetShowRemainingTime = callbacks.onSetShowRemainingTime
-    val onSetShowUpNextPreview = callbacks.onSetShowUpNextPreview
     val onSelectBitPerfectOutputMode = callbacks.onSelectBitPerfectOutputMode
     val onSetRenegotiateOnDacConnect = callbacks.onSetRenegotiateOnDacConnect
     val onUpdateDspConfig = callbacks.onUpdateDspConfig
@@ -804,65 +796,7 @@ fun SettingsCategoryScreen(
                                 )
                             }
 
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .metroListEntrance(index = 13)
-                            ) {
-                                Text(
-                                    text = "album grid columns",
-                                    style = metroSettingTitleStyle(),
-                                    color = colors.onBackground
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(46.dp)
-                                        .border(2.dp, colors.onBackground, RectangleShape)
-                                ) {
-                                    val isTwo = albumGridColumns <= 2
-                                    val isThree = albumGridColumns >= 3
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .background(if (isTwo) colors.accent else colors.background)
-                                            .metroTilt(onClick = { onSetAlbumGridColumns(2) })
-                                    ) {
-                                        Text(
-                                            text = "2 columns",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = if (isTwo) colors.onAccent else colors.onBackground,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(2.dp)
-                                            .fillMaxHeight()
-                                            .background(colors.onBackground)
-                                    )
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .background(if (isThree) colors.accent else colors.background)
-                                            .metroTilt(onClick = { onSetAlbumGridColumns(3) })
-                                    ) {
-                                        Text(
-                                            text = "3 columns",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = if (isThree) colors.onAccent else colors.onBackground,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(modifier = Modifier.metroListEntrance(index = 14)) {
+                            Box(modifier = Modifier.metroListEntrance(index = 13)) {
                                 MetroToggleSettingRow(
                                     title = "show remaining time",
                                     subtitle = "Display -remaining time instead of total duration on Now Playing",
@@ -870,13 +804,6 @@ fun SettingsCategoryScreen(
                                     onCheckedChange = onSetShowRemainingTime
                                 )
                             }
-
-                            MetroToggleSettingRow(
-                                title = "show up next preview",
-                                subtitle = "Display a subtle next-track hint on Now Playing",
-                                checked = showUpNextPreview,
-                                onCheckedChange = onSetShowUpNextPreview
-                            )
 
                             val hiddenCount = remember(hiddenCollectionItems) {
                                 com.melody.app.ui.metro.HomeCollectionOptionalItem.entries.count { it.key in hiddenCollectionItems }
@@ -1151,7 +1078,9 @@ fun SettingsCategoryScreen(
                                 valueRange = -6f..6f,
                                 minLabel = "-6.0 dB",
                                 maxLabel = "+6.0 dB",
-                                enabled = replayGainActive
+                                enabled = replayGainActive,
+                                hapticSteps = 24,
+                                detentValue = 0f
                             )
                         }
                     }
@@ -1168,7 +1097,8 @@ fun SettingsCategoryScreen(
                             valueRange = 0f..12f,
                             minLabel = "0s (off)",
                             maxLabel = "12s",
-                            enabled = !bitPerfect
+                            enabled = !bitPerfect,
+                            hapticSteps = 12
                         )
                     }
 
@@ -1225,7 +1155,9 @@ fun SettingsCategoryScreen(
                             valueRange = 0.5f..2.0f,
                             minLabel = "0.50x",
                             maxLabel = "2.00x",
-                            enabled = !bitPerfect
+                            enabled = !bitPerfect,
+                            hapticSteps = 30,
+                            detentValue = 1.0f
                         )
                     }
 
@@ -1260,7 +1192,8 @@ fun SettingsCategoryScreen(
                             valueRange = 0f..0.75f,
                             minLabel = "0%",
                             maxLabel = "75%",
-                            enabled = !bitPerfect
+                            enabled = !bitPerfect,
+                            hapticSteps = 15
                         )
                     }
 
@@ -1277,7 +1210,9 @@ fun SettingsCategoryScreen(
                         valueRange = -1f..1f,
                         minLabel = "L 100%",
                         maxLabel = "R 100%",
-                        enabled = !bitPerfect
+                        enabled = !bitPerfect,
+                        hapticSteps = 20,
+                        detentValue = 0f
                     )
 
                     MetroToggleSettingRow(
@@ -1326,7 +1261,7 @@ fun SettingsCategoryScreen(
                     Box(modifier = Modifier.metroListEntrance(index = 3)) {
                         MetroToggleSettingRow(
                             title = "haptic feedback",
-                            subtitle = "Subtle haptic feedback on Metro tilt taps and EQ fader detents",
+                            subtitle = "Subtle tactile feedback on sliders, switches, playback controls, and navigation",
                             checked = hapticFeedback,
                             onCheckedChange = onSetHapticFeedback
                         )
@@ -1464,7 +1399,8 @@ fun SettingsCategoryScreen(
                             onValueChange = { onSetMinTrackDurationSec(it.roundToInt().coerceIn(0, 60)) },
                             valueRange = 0f..60f,
                             minLabel = "0s (off)",
-                            maxLabel = "60s max"
+                            maxLabel = "60s max",
+                            hapticSteps = 12
                         )
                     }
 
@@ -2158,7 +2094,7 @@ private fun <T> MetroDropdownSelector(
     val motionConfig = LocalMetroMotionConfig.current
     var expanded by remember { mutableStateOf(false) }
     if (!enabled && expanded) expanded = false
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(motionConfig.scaleDuration(220), easing = MetroTurnstileEaseOut),
         label = "dropdownArrow"
@@ -2190,7 +2126,7 @@ private fun <T> MetroDropdownSelector(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = null,
                     tint = colors.onBackground,
-                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
+                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotationState.value }
                 )
             }
             AnimatedVisibility(
@@ -2267,7 +2203,9 @@ private fun MetroSliderSettingRow(
     valueRange: ClosedFloatingPointRange<Float>,
     minLabel: String,
     maxLabel: String,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    hapticSteps: Int = 24,
+    detentValue: Float? = null
 ) {
     val colors = LocalMetroColors.current
     Column(
@@ -2290,6 +2228,8 @@ private fun MetroSliderSettingRow(
             onValueChange = onValueChange,
             valueRange = valueRange,
             enabled = enabled,
+            hapticSteps = hapticSteps,
+            detentValue = detentValue,
             modifier = Modifier.fillMaxWidth()
         )
         Row(

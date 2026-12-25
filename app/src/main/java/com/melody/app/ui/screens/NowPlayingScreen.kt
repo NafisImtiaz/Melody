@@ -1,11 +1,18 @@
 package com.melody.app.ui.screens
 
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -21,10 +28,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -81,17 +92,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -110,15 +131,22 @@ import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroButton
+import com.melody.app.ui.metro.MetroEaseOut
 import com.melody.app.ui.metro.MetroIcons
 import com.melody.app.ui.metro.MetroLyricsStaticStyle
+import com.melody.app.ui.metro.MetroLyricsSyncedActiveStyle
 import com.melody.app.ui.metro.MetroLyricsSyncedStyle
+import com.melody.app.ui.metro.MetroPlayPauseButton
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroSleepTimerSheet
+import com.melody.app.ui.metro.MetroToggleActionButton
+import com.melody.app.ui.metro.MetroTransportButton
 import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.NowPlayingControlStyle
+import com.melody.app.ui.metro.SliderHapticTracker
 import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.metroScreenBackground
+import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.viewmodel.PlaybackUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -126,6 +154,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun NowPlayingScreen(
@@ -139,7 +169,6 @@ fun NowPlayingScreen(
     wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
     artworkGesturesEnabled: Boolean = true,
     showRemainingTime: Boolean = false,
-    showUpNextPreview: Boolean = true,
     defaultSleepTimerOption: DefaultSleepTimerOption = DefaultSleepTimerOption.MIN_30,
     fadeOutOnSleepTimer: Boolean = true,
     sleepTimerFinishCurrentSong: Boolean = false,
@@ -166,20 +195,13 @@ fun NowPlayingScreen(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val context = LocalContext.current
     val track = playback.currentTrack
     val queue = playback.queue
     val pageCount = queue.size.coerceAtLeast(1)
     val safeIndex = if (queue.isNotEmpty()) playback.currentIndex.coerceIn(0, queue.lastIndex) else 0
-    val nextTrack = remember(queue, safeIndex, playback.repeatMode) {
-        when {
-            queue.size <= 1 -> null
-            safeIndex + 1 < queue.size -> queue[safeIndex + 1]
-            playback.repeatMode == Player.REPEAT_MODE_ALL -> queue.firstOrNull()
-            else -> null
-        }
-    }
     val pagerState = rememberPagerState(initialPage = safeIndex, pageCount = { pageCount })
 
     var showLyrics by remember { mutableStateOf(false) }
@@ -214,6 +236,13 @@ fun NowPlayingScreen(
     var lastSyncedTrackId by remember { mutableStateOf(track?.id) }
     var programmaticTargetPage by remember { mutableIntStateOf(-1) }
     var prevShowLyrics by remember { mutableStateOf(showLyrics) }
+
+    val artSettleMs = if (animationsActive) motionConfig.scaleDuration(240) else 0
+    val artworkPlayScaleState = animateFloatAsState(
+        targetValue = if (!animationsActive || playback.isPlaying) 1f else 0.96f,
+        animationSpec = if (artSettleMs <= 0) snap() else tween(artSettleMs, easing = MetroTurnstileEaseOut),
+        label = "nowPlayingArtworkPlaySettle"
+    )
 
     LaunchedEffect(safeIndex, queue.size, track?.id, showLyrics) {
         val returningFromLyrics = prevShowLyrics && !showLyrics
@@ -504,6 +533,11 @@ fun NowPlayingScreen(
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .size(landArtSize)
+                                                    .graphicsLayer {
+                                                        val s = artworkPlayScaleState.value
+                                                        scaleX = s
+                                                        scaleY = s
+                                                    }
                                                     .background(colors.surfaceElevated)
                                                     .let { mod ->
                                                         if (artworkGesturesEnabled) {
@@ -608,16 +642,16 @@ fun NowPlayingScreen(
                                             )
                                         }
                                         if (track != null) {
-                                            IconButton(
+                                            MetroToggleActionButton(
+                                                icon = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                contentDescription = "Favourite",
+                                                active = track.isFavourite,
+                                                pulseKey = track.isFavourite,
                                                 onClick = { onToggleFavourite(track) },
-                                                modifier = Modifier.size(36.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                                    contentDescription = "Favourite",
-                                                    tint = if (track.isFavourite) colors.accent else colors.onBackground
-                                                )
-                                            }
+                                                size = 36.dp,
+                                                iconSize = 22.dp,
+                                                inactiveTint = colors.onBackground
+                                            )
                                         }
                                     }
 
@@ -635,72 +669,67 @@ fun NowPlayingScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
-                                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Shuffle,
-                                                        contentDescription = "Shuffle",
-                                                        tint = if (playback.shuffleEnabled) {
-                                                            colors.accent
-                                                        } else {
-                                                            colors.onBackground.copy(alpha = 0.78f)
-                                                        },
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                }
-                                            }
-                                            IconButton(onClick = onPrevious, modifier = Modifier.size(38.dp)) {
-                                                Icon(
-                                                    imageVector = MetroIcons.Wp10Previous,
-                                                    contentDescription = "Previous",
-                                                    tint = colors.onBackground,
-                                                    modifier = Modifier.size(22.dp)
+                                                MetroToggleActionButton(
+                                                    icon = Icons.Default.Shuffle,
+                                                    contentDescription = "Shuffle",
+                                                    active = playback.shuffleEnabled,
+                                                    pulseKey = playback.shuffleEnabled,
+                                                    onClick = onToggleShuffle,
+                                                    size = 38.dp,
+                                                    iconSize = 22.dp,
+                                                    inactiveTint = colors.onBackground.copy(alpha = 0.78f)
                                                 )
                                             }
-                                            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(40.dp)) {
-                                                Icon(
-                                                    imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
-                                                    contentDescription = "Play/Pause",
-                                                    tint = colors.onBackground,
-                                                    modifier = Modifier.size(24.dp)
-                                                )
-                                            }
-                                            IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
-                                                Icon(
-                                                    imageVector = MetroIcons.Wp10Next,
-                                                    contentDescription = "Next",
-                                                    tint = colors.onBackground,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
-                                                Icon(
-                                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
-                                                        Icons.Default.RepeatOne
-                                                    } else {
-                                                        Icons.Default.Repeat
-                                                    },
-                                                    contentDescription = "Repeat",
-                                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
-                                                        colors.accent
-                                                    } else {
-                                                        colors.onBackground.copy(alpha = 0.78f)
-                                                    },
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
+                                            MetroTransportButton(
+                                                icon = MetroIcons.Wp10Previous,
+                                                contentDescription = "Previous",
+                                                onClick = onPrevious,
+                                                size = 38.dp,
+                                                iconSize = 22.dp,
+                                                nudgeDirection = -1
+                                            )
+                                            MetroPlayPauseButton(
+                                                isPlaying = playback.isPlaying,
+                                                playIcon = MetroIcons.Wp10Play,
+                                                pauseIcon = MetroIcons.Wp10Pause,
+                                                onClick = onTogglePlayPause,
+                                                size = 40.dp,
+                                                iconSize = 24.dp
+                                            )
+                                            MetroTransportButton(
+                                                icon = MetroIcons.Wp10Next,
+                                                contentDescription = "Next",
+                                                onClick = onNext,
+                                                size = 38.dp,
+                                                iconSize = 22.dp,
+                                                nudgeDirection = 1
+                                            )
+                                            MetroToggleActionButton(
+                                                icon = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                                    Icons.Default.RepeatOne
+                                                } else {
+                                                    Icons.Default.Repeat
+                                                },
+                                                contentDescription = "Repeat",
+                                                active = playback.repeatMode != Player.REPEAT_MODE_OFF,
+                                                pulseKey = playback.repeatMode,
+                                                onClick = onCycleRepeat,
+                                                size = 38.dp,
+                                                iconSize = 22.dp,
+                                                inactiveTint = colors.onBackground.copy(alpha = 0.78f),
+                                                hapticOnActive = playback.repeatMode == Player.REPEAT_MODE_OFF
+                                            )
                                             if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
-                                                IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Shuffle,
-                                                        contentDescription = "Shuffle",
-                                                        tint = if (playback.shuffleEnabled) {
-                                                            colors.accent
-                                                        } else {
-                                                            colors.onBackground.copy(alpha = 0.78f)
-                                                        },
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                }
+                                                MetroToggleActionButton(
+                                                    icon = Icons.Default.Shuffle,
+                                                    contentDescription = "Shuffle",
+                                                    active = playback.shuffleEnabled,
+                                                    pulseKey = playback.shuffleEnabled,
+                                                    onClick = onToggleShuffle,
+                                                    size = 38.dp,
+                                                    iconSize = 22.dp,
+                                                    inactiveTint = colors.onBackground.copy(alpha = 0.78f)
+                                                )
                                             }
                                         }
                                     } else {
@@ -716,518 +745,633 @@ fun NowPlayingScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
-                                                Icon(
-                                                    Icons.Default.Shuffle,
-                                                    "Shuffle",
-                                                    tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted
-                                                )
-                                            }
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .border(1.5.dp, colors.onBackground, CircleShape)
-                                                    .clickable(onClick = onPrevious)
-                                            ) {
-                                                Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(22.dp))
-                                            }
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(50.dp)
-                                                    .border(2.dp, colors.onBackground, CircleShape)
-                                                    .clickable(onClick = onTogglePlayPause)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                    contentDescription = "Play/Pause",
-                                                    tint = colors.onBackground,
-                                                    modifier = Modifier.size(28.dp)
-                                                )
-                                            }
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .border(1.5.dp, colors.onBackground, CircleShape)
-                                                    .clickable(onClick = onNext)
-                                            ) {
-                                                Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(22.dp))
-                                            }
-                                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(38.dp)) {
-                                                Icon(
-                                                    imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                                    contentDescription = "Repeat",
-                                                    tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
-                                                )
-                                            }
+                                            MetroToggleActionButton(
+                                                icon = Icons.Default.Shuffle,
+                                                contentDescription = "Shuffle",
+                                                active = playback.shuffleEnabled,
+                                                pulseKey = playback.shuffleEnabled,
+                                                onClick = onToggleShuffle,
+                                                size = 38.dp,
+                                                iconSize = 22.dp
+                                            )
+                                            MetroTransportButton(
+                                                icon = Icons.Default.SkipPrevious,
+                                                contentDescription = "Previous",
+                                                onClick = onPrevious,
+                                                size = 40.dp,
+                                                iconSize = 22.dp,
+                                                circularBorder = true,
+                                                borderWidth = 1.5.dp,
+                                                nudgeDirection = -1
+                                            )
+                                            MetroPlayPauseButton(
+                                                isPlaying = playback.isPlaying,
+                                                playIcon = Icons.Default.PlayArrow,
+                                                pauseIcon = Icons.Default.Pause,
+                                                onClick = onTogglePlayPause,
+                                                size = 50.dp,
+                                                iconSize = 28.dp,
+                                                circularBorder = true,
+                                                borderWidth = 2.dp
+                                            )
+                                            MetroTransportButton(
+                                                icon = Icons.Default.SkipNext,
+                                                contentDescription = "Next",
+                                                onClick = onNext,
+                                                size = 40.dp,
+                                                iconSize = 22.dp,
+                                                circularBorder = true,
+                                                borderWidth = 1.5.dp,
+                                                nudgeDirection = 1
+                                            )
+                                            MetroToggleActionButton(
+                                                icon = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                                contentDescription = "Repeat",
+                                                active = playback.repeatMode != Player.REPEAT_MODE_OFF,
+                                                pulseKey = playback.repeatMode,
+                                                onClick = onCycleRepeat,
+                                                size = 38.dp,
+                                                iconSize = 22.dp,
+                                                hapticOnActive = playback.repeatMode == Player.REPEAT_MODE_OFF
+                                            )
                                         }
-                                    }
-                                    if (showUpNextPreview && nextTrack != null) {
-                                        Text(
-                                            text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onBackgroundMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(onClick = onOpenQueue)
-                                        )
                                     }
                                 }
                             }
                         }
                     }
                 } else {
-                val artworkSize = minOf(maxWidth, (maxHeight - 280.dp).coerceAtLeast(180.dp))
+                val reservedHeight = 290.dp +
+                    (if (showAudioQualityBadge && track != null) 32.dp else 0.dp) +
+                    (if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_8_1) 16.dp else 0.dp)
+                val artworkSize = minOf(maxWidth, 365.dp, (maxHeight - reservedHeight).coerceAtLeast(180.dp))
                 val isImmersivePortrait = showLyrics && isLyricsImmersive && playback.isPlaying && playback.lrcLines.isNotEmpty()
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Top header: swaps smoothly between "now playing" and compact album art + title + artist + fav bar
-                    AnimatedContent(
-                        targetState = isImmersivePortrait,
-                        transitionSpec = {
-                            if (!animationsActive || immersiveAnimMs <= 0) {
-                                EnterTransition.None togetherWith ExitTransition.None
-                            } else if (fadeOnly) {
-                                fadeIn(tween(immersiveAnimMs)) togetherWith fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
-                            } else if (targetState) {
-                                (slideInVertically(
-                                    animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                                ) { it / 2 } + fadeIn(tween(immersiveAnimMs))) togetherWith
-                                    (slideOutVertically(
-                                        animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                                    ) { -it } + fadeOut(tween((immersiveAnimMs * 0.75f).toInt())))
-                            } else {
-                                (slideInVertically(
-                                    animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                                ) { -it } + fadeIn(tween(immersiveAnimMs))) togetherWith
-                                    (slideOutVertically(
-                                        animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                                    ) { it / 2 } + fadeOut(tween((immersiveAnimMs * 0.75f).toInt())))
-                            }
-                        },
-                        label = "PortraitHeaderTransition",
-                        modifier = Modifier.fillMaxWidth()
-                    ) { immersiveHeader ->
-                        if (immersiveHeader) {
-                            ImmersiveLyricsTopBar(
-                                track = track,
-                                controlStyle = controlStyle,
-                                animationsActive = animationsActive,
-                                dismissOffsetY = dismissOffsetY,
-                                dismissScope = dismissScope,
-                                onToggleFavourite = onToggleFavourite,
-                                onSwipeDownDismiss = currentOnSwipeDownDismiss
-                            )
-                        } else {
-                            // Simple left-aligned WP8.1 title header
-                            Text(
-                                text = "now playing",
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = colors.onBackground,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                            )
-                        }
+                val lyricsExpandProgressState = animateFloatAsState(
+                    targetValue = if (showLyrics) 1f else 0f,
+                    animationSpec = if (!animationsActive || lyricsAnimMs <= 0) {
+                        snap()
+                    } else {
+                        tween(durationMillis = lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                    },
+                    label = "PortraitLyricsExpandProgress"
+                )
+                val immersiveProgressState = animateFloatAsState(
+                    targetValue = if (isImmersivePortrait) 1f else 0f,
+                    animationSpec = if (!animationsActive || immersiveAnimMs <= 0) {
+                        snap()
+                    } else {
+                        tween(durationMillis = immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                    },
+                    label = "PortraitImmersiveProgress"
+                )
+                val showControlsOverlay by remember(isImmersivePortrait) {
+                    androidx.compose.runtime.derivedStateOf {
+                        !isImmersivePortrait || immersiveProgressState.value < 0.99f
                     }
-
-                    // Artwork Carousel OR Synced LRC Lyrics (smooth Metro glide + fade)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedContent(
-                            targetState = showLyrics,
-                            transitionSpec = {
-                                if (!animationsActive || lyricsAnimMs <= 0) {
-                                    EnterTransition.None togetherWith ExitTransition.None
-                                } else if (fadeOnly) {
-                                    fadeIn(tween(lyricsAnimMs)) togetherWith fadeOut(tween((lyricsAnimMs * 0.75f).toInt()))
-                                } else if (targetState) {
-                                    (slideInVertically(
-                                        animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
-                                    ) { it / 10 } + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
-                                        (scaleOut(
-                                            animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
-                                            targetScale = 0.94f
-                                        ) + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                }
+                val controlsHeightHolder = remember { IntArray(1) }
+                Layout(
+                    content = {
+                        // Slot 0: Top header ("now playing" or ImmersiveLyricsTopBar)
+                        // Fixed 56.dp min height while lyrics are open so swapping headers never shifts the lyrics list
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (showLyrics) Modifier.heightIn(min = 56.dp) else Modifier)
+                        ) {
+                            AnimatedContent(
+                                targetState = isImmersivePortrait,
+                                transitionSpec = {
+                                    val contentTransform = if (!animationsActive || immersiveAnimMs <= 0) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else if (fadeOnly) {
+                                        fadeIn(tween(immersiveAnimMs)) togetherWith fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
+                                    } else if (targetState) {
+                                        (slideInVertically(
+                                            animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                        ) { it / 4 } + fadeIn(tween(immersiveAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                            (slideOutVertically(
+                                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                            ) { -it / 3 } + fadeOut(tween((immersiveAnimMs * 0.7f).toInt(), easing = MetroTurnstileEaseOut)))
+                                    } else {
+                                        (slideInVertically(
+                                            animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                        ) { -it / 4 } + fadeIn(tween(immersiveAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                            (slideOutVertically(
+                                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
+                                            ) { it / 3 } + fadeOut(tween((immersiveAnimMs * 0.7f).toInt(), easing = MetroTurnstileEaseOut)))
+                                    }
+                                    contentTransform using SizeTransform(clip = false)
+                                },
+                                label = "PortraitHeaderTransition",
+                                modifier = Modifier.fillMaxWidth()
+                            ) { immersiveHeader ->
+                                if (immersiveHeader) {
+                                    ImmersiveLyricsTopBar(
+                                        track = track,
+                                        controlStyle = controlStyle,
+                                        animationsActive = animationsActive,
+                                        dismissOffsetY = dismissOffsetY,
+                                        dismissScope = dismissScope,
+                                        onToggleFavourite = onToggleFavourite,
+                                        onSwipeDownDismiss = currentOnSwipeDownDismiss
+                                    )
                                 } else {
-                                    (scaleIn(
-                                        animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
-                                        initialScale = 0.94f
-                                    ) + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
-                                        (slideOutVertically(
-                                            animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
-                                        ) { it / 10 } + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
-                                }
-                            },
-                            label = "PortraitLyricsTransition",
-                            modifier = Modifier.fillMaxSize()
-                        ) { lyricsVisible ->
-                            if (lyricsVisible) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    InlineLyricsView(
-                                        lrcLines = playback.lrcLines,
-                                        staticLyrics = playback.staticLyrics,
-                                        positionMsFlow = positionMsFlow,
-                                        isPlaying = playback.isPlaying,
-                                        onSeek = onSeek,
-                                        onImportLrc = onImportLrc,
-                                        onUserManualScroll = { isLyricsImmersive = false },
-                                        onActiveLineAdvanced = {
-                                            if (showLyrics && playback.isPlaying && playback.lrcLines.isNotEmpty()) {
-                                                isLyricsImmersive = true
-                                            }
-                                        }
+                                    // Simple left-aligned WP8.1 title header
+                                    Text(
+                                        text = "now playing",
+                                        style = MaterialTheme.typography.headlineLarge,
+                                        color = colors.onBackground,
+                                        modifier = Modifier.padding(top = if (showLyrics) 6.dp else 12.dp, bottom = 0.dp)
                                     )
                                 }
-                            } else {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                            }
+                        }
+
+                        // Slot 1: Artwork Carousel OR Synced LRC Lyrics (smooth Metro glide + fade)
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            AnimatedContent(
+                                targetState = showLyrics,
+                                transitionSpec = {
+                                    if (!animationsActive || lyricsAnimMs <= 0) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else if (fadeOnly) {
+                                        fadeIn(tween(lyricsAnimMs)) togetherWith fadeOut(tween((lyricsAnimMs * 0.75f).toInt()))
+                                    } else if (targetState) {
+                                        (slideInVertically(
+                                            animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                                        ) { it / 10 } + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                            (scaleOut(
+                                                animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
+                                                targetScale = 0.94f
+                                            ) + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                                    } else {
+                                        (scaleIn(
+                                            animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut),
+                                            initialScale = 0.94f
+                                        ) + fadeIn(tween(lyricsAnimMs, easing = MetroTurnstileEaseOut))) togetherWith
+                                            (slideOutVertically(
+                                                animationSpec = tween(lyricsAnimMs, easing = MetroTurnstileEaseOut)
+                                            ) { it / 10 } + fadeOut(tween((lyricsAnimMs * 0.85f).toInt(), easing = MetroTurnstileEaseOut)))
+                                    }
+                                },
+                                label = "PortraitLyricsTransition",
+                                modifier = Modifier.fillMaxSize()
+                            ) { lyricsVisible ->
+                                if (lyricsVisible) {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(artworkSize),
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                compositingStrategy = CompositingStrategy.Offscreen
+                                            }
+                                            .drawWithContent {
+                                                drawContent()
+                                                val visibleOverlayFrac = (1f - immersiveProgressState.value) * lyricsExpandProgressState.value
+                                                val coveredH = controlsHeightHolder[0] * visibleOverlayFrac
+                                                if (coveredH > 1f && size.height > 1f) {
+                                                    val fadeBandPx = 28.dp.toPx()
+                                                    val fadeTop = ((size.height - coveredH - fadeBandPx) / size.height).coerceIn(0f, 1f)
+                                                    val fadeBottom = ((size.height - coveredH + 4.dp.toPx()) / size.height).coerceIn(fadeTop, 1f)
+                                                    drawRect(
+                                                        brush = Brush.verticalGradient(
+                                                            0f to Color.Black,
+                                                            fadeTop to Color.Black,
+                                                            fadeBottom to Color.Transparent,
+                                                            1f to Color.Transparent
+                                                        ),
+                                                        blendMode = BlendMode.DstIn
+                                                    )
+                                                }
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        HorizontalPager(
-                                            state = pagerState,
-                                            beyondViewportPageCount = 1,
-                                            pageSpacing = 12.dp,
-                                            userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
-                                            modifier = Modifier.fillMaxSize()
-                                        ) { page ->
-                                            val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
-                                            val artReq = remember(pageTrack?.albumArtUri, context) {
-                                                ImageRequest.Builder(context)
-                                                    .data(pageTrack?.albumArtUri)
-                                                    .size(800)
-                                                    .crossfade(false)
-                                                    .build()
+                                        InlineLyricsView(
+                                            lrcLines = playback.lrcLines,
+                                            staticLyrics = playback.staticLyrics,
+                                            positionMsFlow = positionMsFlow,
+                                            isPlaying = playback.isPlaying,
+                                            onSeek = onSeek,
+                                            onImportLrc = onImportLrc,
+                                            onUserManualScroll = { isLyricsImmersive = false },
+                                            onActiveLineAdvanced = {
+                                                if (showLyrics && playback.isPlaying && playback.lrcLines.isNotEmpty()) {
+                                                    isLyricsImmersive = true
+                                                }
                                             }
-                                            Box(
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                AsyncImage(
-                                                    model = artReq,
-                                                    contentDescription = pageTrack?.album,
-                                                    contentScale = ContentScale.Crop,
+                                        )
+                                    }
+                                } else {
+                                    BoxWithConstraints(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.TopCenter
+                                    ) {
+                                        val fittedArtworkSize = minOf(artworkSize, this.maxHeight.coerceAtLeast(0.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(fittedArtworkSize),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            HorizontalPager(
+                                                state = pagerState,
+                                                beyondViewportPageCount = 1,
+                                                pageSpacing = 12.dp,
+                                                userScrollEnabled = artworkGesturesEnabled && queue.size > 1,
+                                                modifier = Modifier.fillMaxSize()
+                                            ) { page ->
+                                                val pageTrack = queue.getOrNull(page) ?: if (page == 0) track else null
+                                                val artReq = remember(pageTrack?.albumArtUri, context) {
+                                                    ImageRequest.Builder(context)
+                                                        .data(pageTrack?.albumArtUri)
+                                                        .size(800)
+                                                        .crossfade(false)
+                                                        .build()
+                                                }
+                                                Box(
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    AsyncImage(
+                                                        model = artReq,
+                                                        contentDescription = pageTrack?.album,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(fittedArtworkSize)
+                                                            .graphicsLayer {
+                                                                val s = artworkPlayScaleState.value
+                                                                scaleX = s
+                                                                scaleY = s
+                                                            }
+                                                            .background(colors.surfaceElevated)
+                                                            .let { mod ->
+                                                                if (artworkGesturesEnabled) {
+                                                                    mod.pointerInput(playback.durationMs) {
+                                                                        detectTapGestures(
+                                                                            onTap = { showLyrics = true },
+                                                                            onDoubleTap = { offset ->
+                                                                                haptics.tick()
+                                                                                val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                                                                val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
+                                                                                currentOnSeek(target)
+                                                                            }
+                                                                        )
+                                                                    }
+                                                                } else mod
+                                                            }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Slot 2: Bottom controls — pure GPU slide/fade during portrait immersive lyrics (zero LazyColumn resize, seamless album gradient)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    val p = immersiveProgressState.value
+                                    alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                                    translationY = if (fadeOnly) 0f else size.height * p
+                                }
+                        ) {
+                            if (showControlsOverlay) {
+                                Layout(
+                                    content = {
+                                        // Child 0: Error banner + Audio Quality Badge + Title / Artist / Favourite
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            if (playback.playbackError != null) {
+                                                Box(
                                                     modifier = Modifier
-                                                        .size(artworkSize)
+                                                        .fillMaxWidth()
+                                                        .background(Color(0xFFA20025))
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Playback error: ${playback.playbackError}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.onAccent
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(6.dp))
+                                            }
+                                            if (track != null && showAudioQualityBadge) {
+                                                val driverLabel = when {
+                                                    outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
+                                                    outputDevice.isUsbDac -> "USB DAC · DSP"
+                                                    dspConfig.bitPerfectMode -> "DIRECT · TrueSource"
+                                                    else -> outputDevice.name.uppercase()
+                                                }
+                                                Box(
+                                                    modifier = Modifier
                                                         .background(colors.surfaceElevated)
-                                                        .let { mod ->
-                                                            if (artworkGesturesEnabled) {
-                                                                mod.pointerInput(playback.durationMs) {
-                                                                    detectTapGestures(
-                                                                        onTap = { showLyrics = true },
-                                                                        onDoubleTap = { offset ->
-                                                                            val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
-                                                                            val target = (positionMsFlow.value + delta).coerceIn(0L, playback.durationMs.coerceAtLeast(0L))
-                                                                            currentOnSeek(target)
-                                                                        }
-                                                                    )
-                                                                }
-                                                            } else mod
-                                                        }
+                                                        .clickable(onClick = onOpenEqualizer)
+                                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.accent
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(8.dp))
+                                            }
+
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = track?.title ?: "No track selected",
+                                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                            MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
+                                                        } else {
+                                                            MaterialTheme.typography.headlineSmall
+                                                        },
+                                                        color = colors.onBackground,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = track?.let {
+                                                            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                                "${it.artist} • ${it.album}"
+                                                            } else {
+                                                                "${it.artist} — ${it.album}"
+                                                            }
+                                                        } ?: "",
+                                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                            MaterialTheme.typography.bodyMedium
+                                                        } else {
+                                                            MaterialTheme.typography.bodyLarge
+                                                        },
+                                                        color = colors.onBackgroundMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (track != null) {
+                                                    MetroToggleActionButton(
+                                                        icon = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                        contentDescription = "Favourite",
+                                                        active = track.isFavourite,
+                                                        pulseKey = track.isFavourite,
+                                                        onClick = { onToggleFavourite(track) },
+                                                        size = 42.dp,
+                                                        iconSize = 24.dp,
+                                                        inactiveTint = colors.onBackground
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Child 1: Seekbar + Timers
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
+                                                Wp10NowPlayingSeekBar(
+                                                    positionMsFlow = positionMsFlow,
+                                                    durationMs = playback.durationMs,
+                                                    sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                                    showRemainingTime = showRemainingTime,
+                                                    onSeek = onSeek
+                                                )
+                                            } else {
+                                                NowPlayingSeekBar(
+                                                    positionMsFlow = positionMsFlow,
+                                                    durationMs = playback.durationMs,
+                                                    sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
+                                                    showRemainingTime = showRemainingTime,
+                                                    onSeek = onSeek
                                                 )
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-                    }
 
-                    // Bottom controls: push down smoothly in portrait immersive lyrics mode
-                    AnimatedVisibility(
-                        visible = !isImmersivePortrait,
-                        enter = if (!animationsActive || immersiveAnimMs <= 0) {
-                            EnterTransition.None
-                        } else if (fadeOnly) {
-                            expandVertically(tween(immersiveAnimMs)) + fadeIn(tween(immersiveAnimMs))
-                        } else {
-                            expandVertically(
-                                expandFrom = Alignment.Top,
-                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                            ) + slideInVertically(
-                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                            ) { it / 2 } + fadeIn(tween(immersiveAnimMs))
-                        },
-                        exit = if (!animationsActive || immersiveAnimMs <= 0) {
-                            ExitTransition.None
-                        } else if (fadeOnly) {
-                            shrinkVertically(tween(immersiveAnimMs)) + fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
-                        } else {
-                            shrinkVertically(
-                                shrinkTowards = Alignment.Top,
-                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                            ) + slideOutVertically(
-                                animationSpec = tween(immersiveAnimMs, easing = MetroTurnstileEaseOut)
-                            ) { it / 2 } + fadeOut(tween((immersiveAnimMs * 0.75f).toInt()))
-                        }
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Spacer(Modifier.height(10.dp))
-
-                            // Technical Audio Signal Path Badge (UAPP-inspired)
-                            if (playback.playbackError != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color(0xFFA20025))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "Playback error: ${playback.playbackError}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onAccent
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            if (track != null && showAudioQualityBadge) {
-                                val driverLabel = when {
-                                    outputDevice.isUsbDac && dspConfig.bitPerfectMode -> "USB DAC · TrueSource"
-                                    outputDevice.isUsbDac -> "USB DAC · DSP"
-                                    dspConfig.bitPerfectMode -> "DIRECT · TrueSource"
-                                    else -> outputDevice.name.uppercase()
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .background(colors.surfaceElevated)
-                                        .clickable(onClick = onOpenEqualizer)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "${track.format} · ${track.bitDepth}-bit / ${track.sampleRateHz / 1000f} kHz  →  $driverLabel",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.accent
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-                            }
-
-                            // Title, Artist & Favourite
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track?.title ?: "No track selected",
-                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                            MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
-                                        } else {
-                                            MaterialTheme.typography.headlineSmall
-                                        },
-                                        color = colors.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = track?.let {
+                                        // Child 2: Playback Transport Controls
+                                        Box(modifier = Modifier.fillMaxWidth()) {
                                             if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                                "${it.artist} • ${it.album}"
+                                                Row(
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
+                                                        MetroToggleActionButton(
+                                                            icon = Icons.Default.Shuffle,
+                                                            contentDescription = "Shuffle",
+                                                            active = playback.shuffleEnabled,
+                                                            pulseKey = playback.shuffleEnabled,
+                                                            onClick = onToggleShuffle,
+                                                            size = 44.dp,
+                                                            iconSize = 24.dp,
+                                                            inactiveTint = colors.onBackground.copy(alpha = 0.78f)
+                                                        )
+                                                    }
+                                                    MetroTransportButton(
+                                                        icon = MetroIcons.Wp10Previous,
+                                                        contentDescription = "Previous",
+                                                        onClick = onPrevious,
+                                                        size = 44.dp,
+                                                        iconSize = 24.dp,
+                                                        nudgeDirection = -1
+                                                    )
+                                                    MetroPlayPauseButton(
+                                                        isPlaying = playback.isPlaying,
+                                                        playIcon = MetroIcons.Wp10Play,
+                                                        pauseIcon = MetroIcons.Wp10Pause,
+                                                        onClick = onTogglePlayPause,
+                                                        size = 44.dp,
+                                                        iconSize = 26.dp
+                                                    )
+                                                    MetroTransportButton(
+                                                        icon = MetroIcons.Wp10Next,
+                                                        contentDescription = "Next",
+                                                        onClick = onNext,
+                                                        size = 44.dp,
+                                                        iconSize = 24.dp,
+                                                        nudgeDirection = 1
+                                                    )
+                                                    MetroToggleActionButton(
+                                                        icon = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
+                                                            Icons.Default.RepeatOne
+                                                        } else {
+                                                            Icons.Default.Repeat
+                                                        },
+                                                        contentDescription = "Repeat",
+                                                        active = playback.repeatMode != Player.REPEAT_MODE_OFF,
+                                                        pulseKey = playback.repeatMode,
+                                                        onClick = onCycleRepeat,
+                                                        size = 44.dp,
+                                                        iconSize = 24.dp,
+                                                        inactiveTint = colors.onBackground.copy(alpha = 0.78f),
+                                                        hapticOnActive = playback.repeatMode == Player.REPEAT_MODE_OFF
+                                                    )
+                                                    if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
+                                                        MetroToggleActionButton(
+                                                            icon = Icons.Default.Shuffle,
+                                                            contentDescription = "Shuffle",
+                                                            active = playback.shuffleEnabled,
+                                                            pulseKey = playback.shuffleEnabled,
+                                                            onClick = onToggleShuffle,
+                                                            size = 44.dp,
+                                                            iconSize = 24.dp,
+                                                            inactiveTint = colors.onBackground.copy(alpha = 0.78f)
+                                                        )
+                                                    }
+                                                }
                                             } else {
-                                                "${it.artist} — ${it.album}"
+                                                // Transport controls (WP8.1 circular outline style matching reference video)
+                                                Row(
+                                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    MetroToggleActionButton(
+                                                        icon = Icons.Default.Shuffle,
+                                                        contentDescription = "Shuffle",
+                                                        active = playback.shuffleEnabled,
+                                                        pulseKey = playback.shuffleEnabled,
+                                                        onClick = onToggleShuffle,
+                                                        size = 42.dp,
+                                                        iconSize = 24.dp
+                                                    )
+                                                    MetroTransportButton(
+                                                        icon = Icons.Default.SkipPrevious,
+                                                        contentDescription = "Previous",
+                                                        onClick = onPrevious,
+                                                        size = 46.dp,
+                                                        iconSize = 26.dp,
+                                                        circularBorder = true,
+                                                        borderWidth = 1.5.dp,
+                                                        nudgeDirection = -1
+                                                    )
+                                                    MetroPlayPauseButton(
+                                                        isPlaying = playback.isPlaying,
+                                                        playIcon = Icons.Default.PlayArrow,
+                                                        pauseIcon = Icons.Default.Pause,
+                                                        onClick = onTogglePlayPause,
+                                                        size = 60.dp,
+                                                        iconSize = 32.dp,
+                                                        circularBorder = true,
+                                                        borderWidth = 2.dp
+                                                    )
+                                                    MetroTransportButton(
+                                                        icon = Icons.Default.SkipNext,
+                                                        contentDescription = "Next",
+                                                        onClick = onNext,
+                                                        size = 46.dp,
+                                                        iconSize = 26.dp,
+                                                        circularBorder = true,
+                                                        borderWidth = 1.5.dp,
+                                                        nudgeDirection = 1
+                                                    )
+                                                    MetroToggleActionButton(
+                                                        icon = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                                        contentDescription = "Repeat",
+                                                        active = playback.repeatMode != Player.REPEAT_MODE_OFF,
+                                                        pulseKey = playback.repeatMode,
+                                                        onClick = onCycleRepeat,
+                                                        size = 42.dp,
+                                                        iconSize = 24.dp,
+                                                        hapticOnActive = playback.repeatMode == Player.REPEAT_MODE_OFF
+                                                    )
+                                                }
                                             }
-                                        } ?: "",
-                                        style = if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                            MaterialTheme.typography.bodyMedium
-                                        } else {
-                                            MaterialTheme.typography.bodyLarge
-                                        },
-                                        color = colors.onBackgroundMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { ctrlMeasurables, ctrlConstraints ->
+                                    val childLoose = ctrlConstraints.copy(
+                                        minHeight = 0,
+                                        maxHeight = androidx.compose.ui.unit.Constraints.Infinity
                                     )
-                                }
-                                if (track != null) {
-                                    IconButton(onClick = { onToggleFavourite(track) }) {
-                                        Icon(
-                                            imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                            contentDescription = "Favourite",
-                                            tint = if (track.isFavourite) colors.accent else colors.onBackground
-                                        )
-                                    }
-                                }
-                            }
+                                    val titlePlaceable = ctrlMeasurables[0].measure(childLoose)
+                                    val seekPlaceable = ctrlMeasurables[1].measure(childLoose)
+                                    val buttonsPlaceable = ctrlMeasurables[2].measure(childLoose)
 
-                            Spacer(Modifier.height(6.dp))
+                                    val expandFactor = (1f - lyricsExpandProgressState.value).coerceIn(0f, 1f)
+                                    val compactTopPx = 10.dp.roundToPx()
+                                    val compactAfterTitlePx = 8.dp.roundToPx()
+                                    val compactAfterSeekPx = 8.dp.roundToPx()
+                                    val compactBottomPx = 14.dp.roundToPx()
 
-                            if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_10) {
-                                Wp10NowPlayingSeekBar(
-                                    positionMsFlow = positionMsFlow,
-                                    durationMs = playback.durationMs,
-                                    sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
-                                    showRemainingTime = showRemainingTime,
-                                    onSeek = onSeek
-                                )
+                                    val contentHeight = titlePlaceable.height + seekPlaceable.height + buttonsPlaceable.height
+                                    val freeBelowArt = if (ctrlConstraints.hasBoundedHeight) {
+                                        (ctrlConstraints.maxHeight - contentHeight).coerceAtLeast(0)
+                                    } else {
+                                        173.dp.roundToPx()
+                                    }
 
-                                Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
+                                    // User-tuned proportional layout (73 : 26 : 17 : 57 dp on 412x915dp)
+                                    val artGapTop = (freeBelowArt * (73f / 173f)).roundToInt().coerceAtLeast(16.dp.roundToPx())
+                                    val artGapAfterTitle = (freeBelowArt * (26f / 173f)).roundToInt().coerceAtLeast(10.dp.roundToPx())
+                                    val artGapAfterSeek = (freeBelowArt * (17f / 173f)).roundToInt().coerceAtLeast(10.dp.roundToPx())
+                                    val artGapBottom = (freeBelowArt - artGapTop - artGapAfterTitle - artGapAfterSeek)
+                                        .coerceAtLeast(14.dp.roundToPx())
 
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    if (wp10ButtonPlacement == Wp10ButtonPlacement.MIDDLE) {
-                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
-                                            Icon(
-                                                imageVector = Icons.Default.Shuffle,
-                                                contentDescription = "Shuffle",
-                                                tint = if (playback.shuffleEnabled) {
-                                                    colors.accent
-                                                } else {
-                                                    colors.onBackground.copy(alpha = 0.78f)
-                                                },
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                    }
-                                    IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp)) {
-                                        Icon(
-                                            imageVector = MetroIcons.Wp10Previous,
-                                            contentDescription = "Previous",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp)) {
-                                        Icon(
-                                            imageVector = if (playback.isPlaying) MetroIcons.Wp10Pause else MetroIcons.Wp10Play,
-                                            contentDescription = "Play/Pause",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
-                                        Icon(
-                                            imageVector = MetroIcons.Wp10Next,
-                                            contentDescription = "Next",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
-                                        Icon(
-                                            imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
-                                                Icons.Default.RepeatOne
-                                            } else {
-                                                Icons.Default.Repeat
-                                            },
-                                            contentDescription = "Repeat",
-                                            tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) {
-                                                colors.accent
-                                            } else {
-                                                colors.onBackground.copy(alpha = 0.78f)
-                                            },
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                    if (wp10ButtonPlacement == Wp10ButtonPlacement.ORIGINAL) {
-                                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
-                                            Icon(
-                                                imageVector = Icons.Default.Shuffle,
-                                                contentDescription = "Shuffle",
-                                                tint = if (playback.shuffleEnabled) {
-                                                    colors.accent
-                                                } else {
-                                                    colors.onBackground.copy(alpha = 0.78f)
-                                                },
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                // Seekbar + Time (isolated leaf composable so 4Hz position ticks only recompose here)
-                                NowPlayingSeekBar(
-                                    positionMsFlow = positionMsFlow,
-                                    durationMs = playback.durationMs,
-                                    sleepTimerRemainingSecFlow = sleepTimerRemainingSecFlow,
-                                    showRemainingTime = showRemainingTime,
-                                    onSeek = onSeek
-                                )
+                                    val gapTop = (compactTopPx + (artGapTop - compactTopPx) * expandFactor).roundToInt()
+                                    val gapAfterTitle = (compactAfterTitlePx + (artGapAfterTitle - compactAfterTitlePx) * expandFactor).roundToInt()
+                                    val gapAfterSeek = (compactAfterSeekPx + (artGapAfterSeek - compactAfterSeekPx) * expandFactor).roundToInt()
+                                    val gapBottom = (compactBottomPx + (artGapBottom - compactBottomPx) * expandFactor).roundToInt()
 
-                                Spacer(Modifier.height(if (showLyrics) 8.dp else 10.dp))
+                                    val totalHeight = (contentHeight + gapTop + gapAfterTitle + gapAfterSeek + gapBottom)
+                                        .coerceIn(ctrlConstraints.minHeight, ctrlConstraints.maxHeight)
 
-                                // Transport controls (WP8.1 circular outline style matching reference video)
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    IconButton(onClick = onToggleShuffle) {
-                                        Icon(Icons.Default.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) colors.accent else colors.onBackgroundMuted)
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .border(1.5.dp, colors.onBackground, CircleShape)
-                                            .clickable(onClick = onPrevious)
-                                    ) {
-                                        Icon(Icons.Default.SkipPrevious, "Previous", tint = colors.onBackground, modifier = Modifier.size(26.dp))
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(60.dp)
-                                            .border(2.dp, colors.onBackground, CircleShape)
-                                            .clickable(onClick = onTogglePlayPause)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = "Play/Pause",
-                                            tint = colors.onBackground,
-                                            modifier = Modifier.size(32.dp)
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .border(1.5.dp, colors.onBackground, CircleShape)
-                                            .clickable(onClick = onNext)
-                                    ) {
-                                        Icon(Icons.Default.SkipNext, "Next", tint = colors.onBackground, modifier = Modifier.size(26.dp))
-                                    }
-                                    IconButton(onClick = onCycleRepeat) {
-                                        Icon(
-                                            imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                            contentDescription = "Repeat",
-                                            tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) colors.accent else colors.onBackgroundMuted
-                                        )
+                                    layout(ctrlConstraints.maxWidth, totalHeight) {
+                                        var y = gapTop
+                                        titlePlaceable.placeRelative(0, y)
+                                        y += titlePlaceable.height + gapAfterTitle
+                                        seekPlaceable.placeRelative(0, y)
+                                        y += seekPlaceable.height + gapAfterSeek
+                                        buttonsPlaceable.placeRelative(0, y)
                                     }
                                 }
                             }
-
-                            if (showUpNextPreview && nextTrack != null && !showLyrics) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = "up next: ${nextTrack.title} — ${nextTrack.artist}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onBackgroundMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(onClick = onOpenQueue)
-                                )
-                            }
-
-                            Spacer(Modifier.height(14.dp))
                         }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                ) { measurables, constraints ->
+                    val looseConstraints = constraints.copy(minHeight = 0)
+                    val headerPlaceable = measurables[0].measure(looseConstraints)
+                    val expandFactor = (1f - lyricsExpandProgressState.value).coerceIn(0f, 1f)
+                    val remainingAfterHeader = (constraints.maxHeight - headerPlaceable.height).coerceAtLeast(0)
+                    val artworkPx = artworkSize.roundToPx()
+                    val estimatedContentPx = 144.dp.roundToPx() +
+                        (if (showAudioQualityBadge && track != null) 32.dp.roundToPx() else 0) +
+                        (if (controlStyle == NowPlayingControlStyle.WINDOWS_PHONE_8_1) 16.dp.roundToPx() else 0)
+                    val totalFreePx = (remainingAfterHeader - artworkPx - estimatedContentPx).coerceAtLeast(0)
+                    val headerToArtPx = ((totalFreePx * (45f / 218f)).coerceIn(12.dp.toPx(), 56.dp.toPx()) * expandFactor).roundToInt()
+                    val targetControlsMaxH = (remainingAfterHeader - headerToArtPx - artworkPx).coerceAtLeast(0)
+                    val minControlsReservePx = 240.dp.roundToPx()
+                    val controlsMaxH = maxOf(targetControlsMaxH, minControlsReservePx).coerceAtMost(remainingAfterHeader)
+                    val controlsPlaceable = measurables[2].measure(
+                        constraints.copy(minHeight = 0, maxHeight = controlsMaxH)
+                    )
+                    if (controlsPlaceable.height > 0) {
+                        controlsHeightHolder[0] = controlsPlaceable.height
+                    }
+                    val availableArtMiddle = (remainingAfterHeader - headerToArtPx - controlsPlaceable.height).coerceAtLeast(0)
+                    val collapsedMiddle = minOf(availableArtMiddle, artworkPx)
+                    // In lyrics mode, middle always spans full remainingAfterHeader so GPU sliding controls never resize LazyColumn
+                    val targetMiddleHeight = (collapsedMiddle + (remainingAfterHeader - collapsedMiddle) * lyricsExpandProgressState.value)
+                        .roundToInt()
+                        .coerceIn(0, remainingAfterHeader)
+                    val middlePlaceable = measurables[1].measure(
+                        constraints.copy(minHeight = targetMiddleHeight, maxHeight = targetMiddleHeight)
+                    )
+                    val controlsTopY = (constraints.maxHeight - controlsPlaceable.height)
+                        .coerceAtLeast(headerPlaceable.height)
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        headerPlaceable.placeRelative(0, 0)
+                        middlePlaceable.placeRelative(0, headerPlaceable.height + headerToArtPx)
+                        controlsPlaceable.placeRelative(0, controlsTopY)
                     }
                 }
                 }
@@ -1384,10 +1528,17 @@ private fun Wp10NowPlayingSeekBar(
     onSeek: (Long) -> Unit
 ) {
     val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
+    val haptics = rememberMetroHaptics()
+    val scope = rememberCoroutineScope()
+    val dragProgress = remember { Animatable(0f) }
     val positionMs by positionMsFlow.collectAsState()
     val sleepSec by sleepTimerRemainingSecFlow.collectAsState()
     val duration = durationMs.coerceAtLeast(1L)
     val fraction = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val currentFraction by rememberUpdatedState(fraction)
+    val hapticTracker = remember { SliderHapticTracker() }
     val rightTimeText = if (showRemainingTime) {
         "-${formatTime((durationMs - positionMs).coerceAtLeast(0L))}"
     } else {
@@ -1402,46 +1553,81 @@ private fun Wp10NowPlayingSeekBar(
                 .height(28.dp)
                 .pointerInput(duration) {
                     detectTapGestures { offset ->
+                        haptics.tap()
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val frac = (offset.x / w).coerceIn(0f, 1f)
                         currentOnSeek((frac * duration).toLong())
                     }
                 }
-                .pointerInput(duration) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val frac = (change.position.x / w).coerceIn(0f, 1f)
-                        currentOnSeek((frac * duration).toLong())
-                    }
+                .pointerInput(duration, animationsActive) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            hapticTracker.reset(currentFraction, steps = 32)
+                            scope.launch {
+                                val d = if (animationsActive) motionConfig.scaleDuration(110) else 0
+                                if (d <= 0) dragProgress.snapTo(1f)
+                                else dragProgress.animateTo(1f, tween(d, easing = MetroEaseOut))
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val frac = (change.position.x / w).coerceIn(0f, 1f)
+                            hapticTracker.onDragFraction(frac, steps = 32, haptics = haptics)
+                            currentOnSeek((frac * duration).toLong())
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                val d = if (animationsActive) motionConfig.scaleDuration(140) else 0
+                                if (d <= 0) dragProgress.snapTo(0f)
+                                else dragProgress.animateTo(0f, tween(d, easing = MetroTurnstileEaseOut))
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                val d = if (animationsActive) motionConfig.scaleDuration(140) else 0
+                                if (d <= 0) dragProgress.snapTo(0f)
+                                else dragProgress.animateTo(0f, tween(d, easing = MetroTurnstileEaseOut))
+                            }
+                        }
+                    )
                 }
         ) {
+            val dragP = dragProgress.value
             val trackStroke = 2.dp.toPx()
-            val thumbRadius = 9.dp.toPx()
+            val baseRadius = 9.dp.toPx()
+            val thumbRadius = baseRadius * (1f + 0.24f * dragP)
             val thumbStroke = 2.dp.toPx()
-            val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+            val usableWidth = (size.width - baseRadius * 2f).coerceAtLeast(1f)
             val centerY = size.height / 2f
-            val thumbX = thumbRadius + usableWidth * fraction
+            val thumbX = baseRadius + usableWidth * fraction
 
             drawLine(
                 color = colors.onBackground.copy(alpha = 0.22f),
-                start = Offset(thumbRadius, centerY),
-                end = Offset(size.width - thumbRadius, centerY),
+                start = Offset(baseRadius, centerY),
+                end = Offset(size.width - baseRadius, centerY),
                 strokeWidth = trackStroke
             )
             drawLine(
-                color = colors.onBackground,
-                start = Offset(thumbRadius, centerY),
+                color = lerp(colors.onBackground, colors.accent, dragP * 0.7f),
+                start = Offset(baseRadius, centerY),
                 end = Offset(thumbX, centerY),
                 strokeWidth = trackStroke
             )
+            if (dragP > 0.005f) {
+                drawCircle(
+                    color = colors.accent.copy(alpha = 0.22f * dragP),
+                    radius = thumbRadius + 4.dp.toPx() * dragP,
+                    center = Offset(thumbX, centerY)
+                )
+            }
             drawCircle(
-                color = colors.background,
+                color = lerp(colors.background, colors.accent, dragP * 0.25f),
                 radius = thumbRadius,
                 center = Offset(thumbX, centerY)
             )
             drawCircle(
-                color = colors.onBackground,
+                color = lerp(colors.onBackground, colors.accent, dragP),
                 radius = thumbRadius,
                 center = Offset(thumbX, centerY),
                 style = Stroke(width = thumbStroke)
@@ -1550,7 +1736,7 @@ private fun ImmersiveLyricsTopBar(
                     }
                 )
             }
-            .padding(top = 8.dp, bottom = 8.dp)
+            .padding(top = 6.dp, bottom = 6.dp)
     ) {
         AsyncImage(
             model = artReq,
@@ -1582,13 +1768,16 @@ private fun ImmersiveLyricsTopBar(
             )
         }
         if (track != null) {
-            IconButton(onClick = { onToggleFavourite(track) }) {
-                Icon(
-                    imageVector = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Favourite",
-                    tint = if (track.isFavourite) colors.accent else colors.onBackground
-                )
-            }
+            MetroToggleActionButton(
+                icon = if (track.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = "Favourite",
+                active = track.isFavourite,
+                pulseKey = track.isFavourite,
+                onClick = { onToggleFavourite(track) },
+                size = 42.dp,
+                iconSize = 24.dp,
+                inactiveTint = colors.onBackground
+            )
         }
     }
 }
@@ -1664,22 +1853,34 @@ private fun InlineLyricsView(
             LaunchedEffect(activeIdx, animationsActive) {
                 if (activeIdx >= 0 && !userScrollActive && System.currentTimeMillis() >= manualScrollPauseUntilMs) {
                     val viewportHeight = listState.layoutInfo.viewportSize.height
-                    val itemHeight = listState.layoutInfo.visibleItemsInfo
-                        .firstOrNull { it.index == activeIdx }?.size ?: 68
-                    val centerOffset = ((viewportHeight - itemHeight) / 2).coerceAtLeast(0)
+                    // Anchor focused lyric at ~3 to 3.5 lines below the top for comfortable reading
+                    val targetTopOffset = (viewportHeight * 0.27f).roundToInt().coerceAtLeast(0)
+                    val visibleItem = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == activeIdx }
                     if (animationsActive) {
-                        listState.animateScrollToItem(activeIdx, scrollOffset = -centerOffset)
+                        if (visibleItem != null) {
+                            val deltaPx = visibleItem.offset - targetTopOffset
+                            if (abs(deltaPx) > 2) {
+                                listState.animateScrollBy(
+                                    value = deltaPx.toFloat(),
+                                    animationSpec = tween(
+                                        durationMillis = motionConfig.scaleDuration(500, isPage = false).coerceAtLeast(180),
+                                        easing = MetroTurnstileEaseOut
+                                    )
+                                )
+                            }
+                        } else {
+                            listState.animateScrollToItem(activeIdx, scrollOffset = -targetTopOffset)
+                        }
                     } else {
-                        listState.scrollToItem(activeIdx, scrollOffset = -centerOffset)
+                        listState.scrollToItem(activeIdx, scrollOffset = -targetTopOffset)
                     }
                 }
             }
 
-            val syncedStyle = MetroLyricsSyncedStyle
-
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(vertical = 64.dp),
+                contentPadding = PaddingValues(top = 24.dp, bottom = 260.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -1688,15 +1889,12 @@ private fun InlineLyricsView(
                     key = { idx, line -> "${idx}_${line.timeMs}" },
                     contentType = { _, _ -> "lrc_line" }
                 ) { idx, line ->
-                    val isActive = idx == activeIdx
-                    Text(
+                    SyncedLyricLineItem(
                         text = line.text.ifBlank { "···" },
-                        style = syncedStyle,
-                        color = if (isActive) colors.accent else colors.onBackgroundDisabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSeek(line.timeMs) }
-                            .padding(vertical = 2.dp)
+                        distanceFromActive = if (activeIdx >= 0) abs(idx - activeIdx) else 1,
+                        isUserScrolling = userScrollActive,
+                        animationsActive = animationsActive,
+                        onClick = { onSeek(line.timeMs) }
                     )
                 }
             }
@@ -1746,6 +1944,106 @@ private fun InlineLyricsView(
             }
         }
     }
+}
+
+private class BlurEffectCache {
+    var lastStep: Int = -1
+    var effect: RenderEffect? = null
+}
+
+@Composable
+internal fun SyncedLyricLineItem(
+    text: String,
+    distanceFromActive: Int,
+    isUserScrolling: Boolean,
+    animationsActive: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
+    val density = LocalDensity.current
+    val isActive = distanceFromActive == 0
+    val animDurationMs = if (animationsActive) motionConfig.scaleDuration(360, isPage = false).coerceAtLeast(120) else 0
+
+    val targetScale = if (isActive) 1.0f else 0.78f
+    val targetAlpha = when {
+        isActive -> 1.0f
+        isUserScrolling -> 0.80f
+        distanceFromActive == 1 -> 0.72f
+        distanceFromActive == 2 -> 0.52f
+        else -> 0.38f
+    }
+    val targetBlurDp = when {
+        isActive || isUserScrolling -> 0f
+        distanceFromActive == 1 -> 0.55f
+        distanceFromActive == 2 -> 1.2f
+        else -> 1.9f
+    }
+    val targetColor = if (isActive) colors.accent else colors.onBackground
+
+    val scaleState = animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = if (animDurationMs <= 0) snap() else tween(animDurationMs, easing = MetroTurnstileEaseOut),
+        label = "LyricScale"
+    )
+    val itemAlphaState = animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = if (animDurationMs <= 0) snap() else tween(animDurationMs, easing = MetroTurnstileEaseOut),
+        label = "LyricAlpha"
+    )
+    val blurDpState = animateFloatAsState(
+        targetValue = targetBlurDp,
+        animationSpec = if (animDurationMs <= 0) snap() else tween(animDurationMs, easing = MetroTurnstileEaseOut),
+        label = "LyricBlur"
+    )
+    val textColor by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = if (animDurationMs <= 0) snap() else tween(animDurationMs, easing = MetroTurnstileEaseOut),
+        label = "LyricColor"
+    )
+    val blurCache = remember { BlurEffectCache() }
+
+    Text(
+        text = text,
+        style = if (isActive) MetroLyricsSyncedActiveStyle else MetroLyricsSyncedStyle,
+        color = textColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val scale = scaleState.value
+                val itemAlpha = itemAlphaState.value
+                val blurDp = blurDpState.value
+                clip = false
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                scaleX = scale
+                scaleY = scale
+                alpha = itemAlpha
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val blurPx = blurDp * density.density
+                    val step = (blurPx * 2f).roundToInt()
+                    if (step <= 0) {
+                        blurCache.lastStep = 0
+                        blurCache.effect = null
+                        renderEffect = null
+                    } else {
+                        if (blurCache.lastStep != step) {
+                            val quantizedPx = step / 2f
+                            blurCache.lastStep = step
+                            blurCache.effect = AndroidRenderEffect
+                                .createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.DECAL)
+                                .asComposeRenderEffect()
+                        }
+                        renderEffect = blurCache.effect
+                    }
+                }
+            }
+            .clickable(onClick = {
+                haptics.tick()
+                onClick()
+            })
+            .padding(vertical = 2.dp)
+    )
 }
 
 private fun formatTime(ms: Long): String {

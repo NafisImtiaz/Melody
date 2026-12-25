@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutId="shortcut_search"
+        android:shortcutLongLabel="@string/shortcut_search_long"
+        android:shortcutShortLabel="@string/shortcut_search_short">
+        <intent
+            android:action="com.melody.app.shortcut.SEARCH"
+            android:targetClass="com.melody.app.MainActivity"
+            android:targetPackage="com.melody.app" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_favourites"
+        android:shortcutId="shortcut_favourites"
+        android:shortcutLongLabel="@string/shortcut_favourites_long"
+        android:shortcutShortLabel="@string/shortcut_favourites_short">
+        <intent
+            android:action="com.melody.app.shortcut.FAVOURITES"
+            android:targetClass="com.melody.app.MainActivity"
+            android:targetPackage="com.melody.app" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_most_played"
+        android:shortcutId="shortcut_most_played"
+        android:shortcutLongLabel="@string/shortcut_most_played_long"
+        android:shortcutShortLabel="@string/shortcut_most_played_short">
+        <intent
+            android:action="com.melody.app.shortcut.MOST_PLAYED"
+            android:targetClass="com.melody.app.MainActivity"
+            android:targetPackage="com.melody.app" />
+    </shortcut>
+
+</shortcuts>

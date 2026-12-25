@@ -1,7 +1,10 @@
 package com.melody.app.ui.screens
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +31,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -43,9 +48,12 @@ import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroLyricsStaticStyle
 import com.melody.app.ui.metro.MetroLyricsSyncedStyle
+import com.melody.app.ui.metro.MetroTurnstileEaseOut
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.viewmodel.PlaybackUiState
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun LyricsScreen(
@@ -111,33 +119,67 @@ fun LyricsScreen(
                 val motionConfig = LocalMetroMotionConfig.current
                 val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
                 var manualScrollPauseUntilMs by remember { mutableLongStateOf(0L) }
+                var isUserDragging by remember { mutableStateOf(false) }
+                var userScrollActive by remember { mutableStateOf(false) }
 
-                LaunchedEffect(listState.isScrollInProgress) {
-                    if (listState.isScrollInProgress) {
-                        manualScrollPauseUntilMs = System.currentTimeMillis() + 4000L
-                    }
-                }
-
-                LaunchedEffect(activeIdx, animationsActive) {
-                    if (activeIdx >= 0 && System.currentTimeMillis() >= manualScrollPauseUntilMs) {
-                        val viewportHeight = listState.layoutInfo.viewportSize.height
-                        val itemHeight = listState.layoutInfo.visibleItemsInfo
-                            .firstOrNull { it.index == activeIdx }?.size ?: 80
-                        val centerOffset = ((viewportHeight - itemHeight) / 2).coerceAtLeast(0)
-                        if (animationsActive) {
-                            listState.animateScrollToItem(activeIdx, scrollOffset = -centerOffset)
-                        } else {
-                            listState.scrollToItem(activeIdx, scrollOffset = -centerOffset)
+                LaunchedEffect(listState) {
+                    listState.interactionSource.interactions.collect { interaction ->
+                        when (interaction) {
+                            is DragInteraction.Start -> {
+                                isUserDragging = true
+                                userScrollActive = true
+                                manualScrollPauseUntilMs = System.currentTimeMillis() + 4000L
+                            }
+                            is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                                isUserDragging = false
+                                if (!listState.isScrollInProgress) {
+                                    userScrollActive = false
+                                }
+                            }
                         }
                     }
                 }
 
-                val syncedStyle = MetroLyricsSyncedStyle
+                LaunchedEffect(listState) {
+                    snapshotFlow { listState.isScrollInProgress }
+                        .collect { scrolling ->
+                            if (!scrolling && !isUserDragging) {
+                                userScrollActive = false
+                            }
+                        }
+                }
+
+                LaunchedEffect(activeIdx, animationsActive) {
+                    if (activeIdx >= 0 && !userScrollActive && System.currentTimeMillis() >= manualScrollPauseUntilMs) {
+                        val viewportHeight = listState.layoutInfo.viewportSize.height
+                        val targetTopOffset = (viewportHeight * 0.27f).roundToInt().coerceAtLeast(0)
+                        val visibleItem = listState.layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.index == activeIdx }
+                        if (animationsActive) {
+                            if (visibleItem != null) {
+                                val deltaPx = visibleItem.offset - targetTopOffset
+                                if (abs(deltaPx) > 2) {
+                                    listState.animateScrollBy(
+                                        value = deltaPx.toFloat(),
+                                        animationSpec = tween(
+                                            durationMillis = motionConfig.scaleDuration(500, isPage = false).coerceAtLeast(180),
+                                            easing = MetroTurnstileEaseOut
+                                        )
+                                    )
+                                }
+                            } else {
+                                listState.animateScrollToItem(activeIdx, scrollOffset = -targetTopOffset)
+                            }
+                        } else {
+                            listState.scrollToItem(activeIdx, scrollOffset = -targetTopOffset)
+                        }
+                    }
+                }
 
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 120.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 240.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(
@@ -145,19 +187,12 @@ fun LyricsScreen(
                         key = { idx, line -> "${idx}_${line.timeMs}" },
                         contentType = { _, _ -> "lrc_line" }
                     ) { idx, line ->
-                        val isActive = idx == activeIdx
-                        Text(
+                        SyncedLyricLineItem(
                             text = line.text.ifBlank { "···" },
-                            style = syncedStyle,
-                            color = if (isActive) {
-                                colors.accent
-                            } else {
-                                colors.onBackgroundDisabled
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSeek(line.timeMs) }
-                                .padding(vertical = 2.dp)
+                            distanceFromActive = if (activeIdx >= 0) abs(idx - activeIdx) else 1,
+                            isUserScrolling = userScrollActive,
+                            animationsActive = animationsActive,
+                            onClick = { onSeek(line.timeMs) }
                         )
                     }
                 }

@@ -18,6 +18,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -82,8 +83,19 @@ import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.screens.AlbumSortOption
 import com.melody.app.ui.screens.ArtistSortOption
 import com.melody.app.ui.screens.GenreSortOption
+import com.melody.app.ui.screens.LibraryDerivedState
 import com.melody.app.ui.screens.PlaylistSortOption
 import com.melody.app.ui.screens.TrackSortOption
+import com.melody.app.ui.screens.buildArtistArtUris
+import com.melody.app.ui.screens.buildFolderRowModels
+import com.melody.app.ui.screens.buildGenreArtUris
+import com.melody.app.ui.screens.buildGroupedRows
+import com.melody.app.ui.screens.buildSectionHeaderIndexMap
+import com.melody.app.ui.screens.sortAlbums
+import com.melody.app.ui.screens.sortArtists
+import com.melody.app.ui.screens.sortGenres
+import com.melody.app.ui.screens.sortPlaylists
+import com.melody.app.ui.screens.sortTracks
 import com.melody.app.data.db.AlbumSummary
 import com.melody.app.data.db.ArtistSummary
 import com.melody.app.data.db.EqPresetEntity
@@ -98,12 +110,15 @@ import com.melody.app.data.parser.LrcLine
 import com.melody.app.data.parser.LrcParser
 import com.melody.app.ui.metro.MetroAccent
 import com.melody.app.ui.metro.normalizeHexColor
+import com.melody.app.ui.metro.parseHexColor
 import com.melody.app.ui.metro.MetroAnimationType
 import com.melody.app.ui.metro.MetroStartupTab
 import com.melody.app.ui.metro.MetroThemeMode
 import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.extractAlbumAccentColor
+import com.melody.app.widget.MelodyWidgetRenderer
+import com.melody.app.widget.MelodyWidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -204,9 +219,7 @@ private val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
 private val KEY_RESET_SPEED_ON_NEXT_TRACK = booleanPreferencesKey("reset_speed_on_next_track")
 private val KEY_IGNORE_LEADING_ARTICLES = booleanPreferencesKey("ignore_leading_articles")
 private val KEY_HIDE_CUE_BACKING_FILES = booleanPreferencesKey("hide_cue_backing_files")
-private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
 private val KEY_SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time")
-private val KEY_SHOW_UP_NEXT_PREVIEW = booleanPreferencesKey("show_up_next_preview")
 private val KEY_HIDDEN_COLLECTION_ITEMS = stringPreferencesKey("hidden_collection_items")
 private val KEY_COLLECTION_SCROLLBAR_POSITION = stringPreferencesKey("collection_scrollbar_position")
 private val KEY_AUTO_SCAN_ON_STARTUP = booleanPreferencesKey("auto_scan_on_startup")
@@ -521,14 +534,8 @@ class MelodyViewModel @Inject constructor(
     private val _hideCueBackingFiles = MutableStateFlow(true)
     val hideCueBackingFiles: StateFlow<Boolean> = _hideCueBackingFiles.asStateFlow()
 
-    private val _albumGridColumns = MutableStateFlow(2)
-    val albumGridColumns: StateFlow<Int> = _albumGridColumns.asStateFlow()
-
     private val _showRemainingTime = MutableStateFlow(false)
     val showRemainingTime: StateFlow<Boolean> = _showRemainingTime.asStateFlow()
-
-    private val _showUpNextPreview = MutableStateFlow(true)
-    val showUpNextPreview: StateFlow<Boolean> = _showUpNextPreview.asStateFlow()
 
     private val _hiddenCollectionItems = MutableStateFlow<Set<String>>(emptySet())
     val hiddenCollectionItems: StateFlow<Set<String>> = _hiddenCollectionItems.asStateFlow()
@@ -858,9 +865,7 @@ class MelodyViewModel @Inject constructor(
         val resetSpeedNext = prefs[KEY_RESET_SPEED_ON_NEXT_TRACK] ?: true
         val ignoreArticles = prefs[KEY_IGNORE_LEADING_ARTICLES] ?: true
         val hideCue = prefs[KEY_HIDE_CUE_BACKING_FILES] ?: true
-        val albumCols = (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 2).coerceIn(2, 3)
         val remainingTime = prefs[KEY_SHOW_REMAINING_TIME] ?: false
-        val upNextPreview = prefs[KEY_SHOW_UP_NEXT_PREVIEW] ?: true
         val hiddenCollection = prefs[KEY_HIDDEN_COLLECTION_ITEMS]
             ?.split(",")
             ?.map { it.trim() }
@@ -883,9 +888,7 @@ class MelodyViewModel @Inject constructor(
         _resetSpeedOnNextTrack.value = resetSpeedNext
         _ignoreLeadingArticles.value = ignoreArticles
         _hideCueBackingFiles.value = hideCue
-        _albumGridColumns.value = albumCols
         _showRemainingTime.value = remainingTime
-        _showUpNextPreview.value = upNextPreview
         _hiddenCollectionItems.value = hiddenCollection
         _scrollbarPosition.value = com.melody.app.ui.metro.CollectionScrollbarPosition.fromKey(
             prefs[KEY_COLLECTION_SCROLLBAR_POSITION]
@@ -1000,6 +1003,22 @@ class MelodyViewModel @Inject constructor(
                 resetSpeedOnNextTrack = resetSpeedNext
             )
         }
+        if (preloaded.lastTrack != null && !MelodyWidgetStateStore.load(context).hasTrack) {
+            val t = preloaded.lastTrack
+            MelodyWidgetStateStore.savePlayback(
+                context = context,
+                hasTrack = true,
+                isPlaying = false,
+                trackId = t.id,
+                trackUri = t.uri,
+                title = t.title,
+                artist = t.artist,
+                album = t.album,
+                durationMs = t.durationMs,
+                albumArtUri = t.albumArtUri
+            )
+        }
+        syncWidgetAppearance()
     }
 
     private fun Flow<List<TrackEntity>>.filterByMinDuration(): Flow<List<TrackEntity>> =
@@ -1119,6 +1138,100 @@ class MelodyViewModel @Inject constructor(
                 it.album.contains(q, ignoreCase = true)
         }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // Pre-computed Library pivot sorting, art maps, alphabetical section headers, and folder models
+    // kept warm eagerly on Dispatchers.Default so entering Collections never sorts on the main thread
+    // and never flashes an empty placeholder on frame 1.
+    private val albumsDerivedFlow = combine(
+        combine(albums, _albumSort, _albumSortAsc, _searchQuery, _ignoreLeadingArticles) { list, sort, asc, q, ignoreArticles ->
+            sortAlbums(list, sort, asc, q, ignoreArticles)
+        },
+        _albumsIsGrid,
+        _albumSort
+    ) { sorted, isGrid, sort ->
+        val alpha = !isGrid && (sort == AlbumSortOption.NAME_ASC || sort == AlbumSortOption.NAME_DESC)
+        Triple(
+            sorted,
+            if (alpha) buildSectionHeaderIndexMap(sorted) { it.album } else emptyMap(),
+            buildGroupedRows(sorted, alpha) { it.album }
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val artistsDerivedFlow = combine(
+        combine(artists, _artistSort, _artistSortAsc, _searchQuery, _ignoreLeadingArticles) { list, sort, asc, q, ignoreArticles ->
+            sortArtists(list, sort, asc, q, ignoreArticles)
+        },
+        _artistsIsGrid,
+        _artistSort
+    ) { sorted, isGrid, sort ->
+        val alpha = !isGrid && (sort == ArtistSortOption.NAME_ASC || sort == ArtistSortOption.NAME_DESC)
+        Triple(
+            sorted,
+            if (alpha) buildSectionHeaderIndexMap(sorted) { it.artist } else emptyMap(),
+            buildGroupedRows(sorted, alpha) { it.artist }
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val tracksDerivedFlow = combine(
+        filteredTracks,
+        _trackSort,
+        _trackSortAsc
+    ) { list, sort, asc ->
+        val sorted = sortTracks(list, sort, asc)
+        val alpha = sort == TrackSortOption.TITLE_ASC || sort == TrackSortOption.TITLE_DESC
+        Triple(
+            sorted,
+            if (alpha) buildSectionHeaderIndexMap(sorted) { it.title } else emptyMap(),
+            buildGroupedRows(sorted, alpha) { it.title }
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val genresAndPlaylistsDerivedFlow = combine(
+        combine(genres, _genreSort, _genreSortAsc, _searchQuery) { list, sort, asc, q ->
+            sortGenres(list, sort, asc, q)
+        },
+        combine(playlists, playlistTrackCounts, _playlistSort, _playlistSortAsc, _searchQuery) { list, counts, sort, asc, q ->
+            sortPlaylists(list, counts, sort, asc, q)
+        }
+    ) { sortedGenres, sortedPlaylists ->
+        sortedGenres to sortedPlaylists
+    }.flowOn(Dispatchers.Default)
+
+    private val trackMapsAndFoldersFlow = combine(
+        filteredTracks,
+        safFolders
+    ) { list, safs ->
+        Triple(
+            buildArtistArtUris(list),
+            buildGenreArtUris(list),
+            buildFolderRowModels(list, safs)
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val libraryDerivedState: StateFlow<LibraryDerivedState> = combine(
+        albumsDerivedFlow,
+        artistsDerivedFlow,
+        tracksDerivedFlow,
+        genresAndPlaylistsDerivedFlow,
+        trackMapsAndFoldersFlow
+    ) { albumsTriple, artistsTriple, tracksTriple, genresPlaylistsPair, mapsFoldersTriple ->
+        LibraryDerivedState(
+            sortedAlbums = albumsTriple.first,
+            sortedArtists = artistsTriple.first,
+            sortedTracks = tracksTriple.first,
+            sortedGenres = genresPlaylistsPair.first,
+            sortedPlaylists = genresPlaylistsPair.second,
+            artistArtUris = mapsFoldersTriple.first,
+            genreArtUris = mapsFoldersTriple.second,
+            albumHeaderIndices = albumsTriple.second,
+            artistHeaderIndices = artistsTriple.second,
+            trackHeaderIndices = tracksTriple.second,
+            albumRows = albumsTriple.third,
+            artistRows = artistsTriple.third,
+            trackRows = tracksTriple.third,
+            folderModels = mapsFoldersTriple.third
+        )
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, LibraryDerivedState())
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -2283,8 +2396,13 @@ class MelodyViewModel @Inject constructor(
         _searchQuery.value = query
     }
 
+    fun markStartupAutoScanConsumed() {
+        hasAutoScannedThisProcess.set(true)
+    }
+
     fun autoScanIfEnabled() {
         if (startupScanJob?.isActive == true || scanMutex.isLocked) return
+        if (!hasAutoScannedThisProcess.compareAndSet(false, true)) return
         startupScanJob = viewModelScope.launch {
             delay(450L)
             val enabled = withContext(Dispatchers.IO) {
@@ -3155,8 +3273,21 @@ class MelodyViewModel @Inject constructor(
     }
 
     // Theme & Motion actions
+    private fun syncWidgetAppearance() {
+        val resolvedAccent = parseHexColor(_customAccentHex.value) ?: _accent.value.color
+        MelodyWidgetStateStore.saveAppearance(
+            context = context,
+            themeMode = _themeMode.value,
+            amoledPureBlack = _amoledPureBlack.value,
+            accentArgb = resolvedAccent.toArgb(),
+            controlStyle = _nowPlayingControlStyle.value
+        )
+        MelodyWidgetRenderer.updateAllWidgetsAsync(context)
+    }
+
     fun setThemeMode(mode: MetroThemeMode) {
         _themeMode.value = mode
+        syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_THEME_MODE] = mode.name }
         }
@@ -3169,6 +3300,7 @@ class MelodyViewModel @Inject constructor(
     fun selectPresetAccent(accent: MetroAccent) {
         _accent.value = accent
         _customAccentHex.value = null
+        syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit {
                 it[KEY_ACCENT] = accent.name
@@ -3193,6 +3325,7 @@ class MelodyViewModel @Inject constructor(
     fun selectCustomAccent(hex: String) {
         val normalized = normalizeHexColor(hex) ?: return
         _customAccentHex.value = normalized
+        syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit {
                 it[KEY_CUSTOM_ACCENT_HEX] = normalized
@@ -3207,6 +3340,7 @@ class MelodyViewModel @Inject constructor(
         val wasActive = _customAccentHex.value == normalized
         if (wasActive) {
             _customAccentHex.value = null
+            syncWidgetAppearance()
         }
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit {
@@ -3220,6 +3354,7 @@ class MelodyViewModel @Inject constructor(
 
     fun setAmoledPureBlack(enabled: Boolean) {
         _amoledPureBlack.value = enabled
+        syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_AMOLED_PURE_BLACK] = enabled }
         }
@@ -3274,6 +3409,7 @@ class MelodyViewModel @Inject constructor(
 
     fun setNowPlayingControlStyle(style: NowPlayingControlStyle) {
         _nowPlayingControlStyle.value = style
+        syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_NOW_PLAYING_CONTROL_STYLE] = style.name }
         }
@@ -3554,14 +3690,6 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    fun setAlbumGridColumns(columns: Int) {
-        val clamped = columns.coerceIn(2, 3)
-        _albumGridColumns.value = clamped
-        viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ALBUM_GRID_COLUMNS] = clamped }
-        }
-    }
-
     fun setScrollbarPosition(position: com.melody.app.ui.metro.CollectionScrollbarPosition) {
         _scrollbarPosition.value = position
         viewModelScope.launch(Dispatchers.IO) {
@@ -3573,13 +3701,6 @@ class MelodyViewModel @Inject constructor(
         _showRemainingTime.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
             context.playbackDataStore.edit { it[KEY_SHOW_REMAINING_TIME] = enabled }
-        }
-    }
-
-    fun setShowUpNextPreview(enabled: Boolean) {
-        _showUpNextPreview.value = enabled
-        viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SHOW_UP_NEXT_PREVIEW] = enabled }
         }
     }
 
@@ -4124,9 +4245,7 @@ class MelodyViewModel @Inject constructor(
         put("wp10ButtonPlacement", _wp10ButtonPlacement.value.name)
         put("showAudioQualityBadge", _showAudioQualityBadge.value)
         put("keepScreenOn", _keepScreenOn.value)
-        put("albumGridColumns", _albumGridColumns.value)
         put("showRemainingTime", _showRemainingTime.value)
-        put("showUpNextPreview", _showUpNextPreview.value)
         put("hiddenCollectionItems", _hiddenCollectionItems.value.sorted().joinToString(","))
         put("scrollbarPosition", _scrollbarPosition.value.key)
         val dsp = _dspConfig.value
@@ -4193,9 +4312,7 @@ class MelodyViewModel @Inject constructor(
         }
         if (obj.has("showAudioQualityBadge")) setShowAudioQualityBadge(obj.optBoolean("showAudioQualityBadge", true))
         if (obj.has("keepScreenOn")) setKeepScreenOn(obj.optBoolean("keepScreenOn", false))
-        if (obj.has("albumGridColumns")) setAlbumGridColumns(obj.optInt("albumGridColumns", 2))
         if (obj.has("showRemainingTime")) setShowRemainingTime(obj.optBoolean("showRemainingTime", false))
-        if (obj.has("showUpNextPreview")) setShowUpNextPreview(obj.optBoolean("showUpNextPreview", true))
         if (obj.has("hiddenCollectionItems")) {
             val parsedHidden = obj.optString("hiddenCollectionItems")
                 .split(",")
@@ -4709,6 +4826,7 @@ class MelodyViewModel @Inject constructor(
 
     companion object {
         private val hasAutoCheckedThisProcess = AtomicBoolean(false)
+        private val hasAutoScannedThisProcess = AtomicBoolean(false)
         private const val MEDIASTORE_OBSERVER_DEBOUNCE_MS = 2000L
         private const val MISSING_FILE_ERROR_MESSAGE = "file not found on device — removed from library"
         private const val PERMISSION_REQUIRED_ERROR_MESSAGE = "storage permission required to play this track"

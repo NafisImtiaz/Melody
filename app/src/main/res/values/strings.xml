@@ -1,4 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Melody</string>
+
+    <!-- Metro Home-Screen Widget Labels (no size/dimension symbols for launcher compatibility) -->
+    <string name="widget_classic_small_label">Melody Classic Small</string>
+    <string name="widget_classic_wide_label">Melody Classic Wide</string>
+    <string name="widget_minimal_strip_label">Melody Minimal Strip</string>
+
+    <!-- Widget Descriptions -->
+    <string name="widget_classic_small_desc">Square Windows Phone Live Tile with album art and play control</string>
+    <string name="widget_classic_wide_desc">Wide Windows Phone Live Tile with album art, track duration, and transport controls</string>
+    <string name="widget_minimal_strip_desc">Compact Metro strip with accent bar, album art, and playback controls</string>
+
+    <!-- Widget Content Descriptions -->
+    <string name="widget_cd_album_art">Album artwork</string>
+    <string name="widget_cd_play_pause">Play or pause</string>
+    <string name="widget_cd_prev">Previous track</string>
+    <string name="widget_cd_next">Next track</string>
+
+    <!-- Launcher App Icon Shortcuts -->
+    <string name="shortcut_search_short">Search</string>
+    <string name="shortcut_search_long">Search library</string>
+    <string name="shortcut_favourites_short">Favourites</string>
+    <string name="shortcut_favourites_long">Favourite tracks</string>
+    <string name="shortcut_most_played_short">Most played</string>
+    <string name="shortcut_most_played_long">Most played tracks</string>
 </resources>

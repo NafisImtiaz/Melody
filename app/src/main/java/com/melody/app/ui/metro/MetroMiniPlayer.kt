@@ -95,6 +95,7 @@ fun MetroMiniPlayer(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val isCompactLandscape = rememberIsCompactLandscape()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val visEnterMs = motionConfig.scaleDuration(240)
@@ -218,6 +219,7 @@ fun MetroMiniPlayer(
                                     scope.launch {
                                         when {
                                             dx < -80f -> {
+                                                haptics.confirm()
                                                 dirState[1] = -1
                                                 onNext()
                                                 // Fallback if queue has 1 track and track.id doesn't change
@@ -237,6 +239,7 @@ fun MetroMiniPlayer(
                                                 }
                                             }
                                             dx > 80f -> {
+                                                haptics.confirm()
                                                 dirState[1] = 1
                                                 onPrevious()
                                                 delay(180L)

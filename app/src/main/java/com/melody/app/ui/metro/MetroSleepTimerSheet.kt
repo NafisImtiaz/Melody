@@ -96,6 +96,7 @@ fun MetroSleepTimerSheet(
 ) {
     val colors = LocalMetroColors.current
     val motionConfig = LocalMetroMotionConfig.current
+    val haptics = rememberMetroHaptics()
     val animationsActive = LocalMetroAnimationsEnabled.current && motionConfig.enabled
     val isFadeOnly = motionConfig.animationType == MetroAnimationType.FADE
     val isCompactLandscape = rememberIsCompactLandscape()
@@ -486,6 +487,7 @@ fun MetroSleepTimerSheet(
                             enabled = canStart,
                             onClick = if (canStart) {
                                 {
+                                    haptics.confirm()
                                     dismissAnimated {
                                         onStartSleepTimer(effectiveMinutes, finishCurrentSong)
                                     }
