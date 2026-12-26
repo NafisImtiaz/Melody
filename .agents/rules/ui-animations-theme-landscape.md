@@ -25,7 +25,7 @@ Whenever creating or modifying **any** screen, dialog, sheet, tab, list, slider,
   - Decoupled Bottom App Bar icon drop/rise: `95ms` drop / `140ms` enter delay / `95ms` rise / `48dp` vertical offset.
   - Non-Turnstile styles stay distinct and supported: `CLASSIC` (`220ms`/`440ms` horizontal slide), `ZOOM` (`220ms`/`440ms` centered scale+fade), `FADE` (`200ms`/`320ms` opacity cross-fade, zero AppBar vertical drop).
 - Keep the incoming screen pre-composed at `alpha = 0f` during `TurnstilePhase.Exiting` so layout completes before frame 1 of `TurnstilePhase.Entering`.
-- **Input blocking during active transitions:** On the `TurnstileTransition` slot `Box`, consume all pointer events at `PointerEventPass.Initial` whenever `phase != TurnstilePhase.Idle` so taps on an outgoing screen mid-swing cannot trigger a duplicate navigation.
+- **Input blocking during active transitions:** On the `TurnstileTransition` slot `Box`, consume pointer events at `PointerEventPass.Initial` whenever `phase != TurnstilePhase.Idle`, except on the incoming (`!isOutgoing`) slot once `phase == TurnstilePhase.Entering && animProgress.value >= 0.85f && currentTargetState == activeState` (checked inside `awaitPointerEventScope` for zero per-frame recompositions). Taps accepted during that unlocked Enter tail re-lock further input and wait for the remaining Enter tail to finish cleanly before handing off to the next Exit.
 
 ## 3. Synchronized Mirrored Row Feather (`Modifier.metroListEntrance`)
 - On vertical list/hub/detail screens (`SettingsScreen`, `TrackCollectionScreen`, `LibraryPivotScreen` rows, and any new list/settings/detail screen), wire visible top-level headers and rows sequentially with `Modifier.metroListEntrance(index = ...)`:

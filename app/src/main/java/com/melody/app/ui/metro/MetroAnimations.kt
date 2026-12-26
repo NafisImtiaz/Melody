@@ -265,6 +265,7 @@ private const val TURNSTILE_LAUNCH_ANGLE_DEG = 52f
 private const val TURNSTILE_ANGLE_DEG = 82f
 private const val TURNSTILE_PAGE_CAMERA_DISTANCE = 8.0f
 private const val TURNSTILE_CAMERA_DISTANCE = 9.0f
+private const val TURNSTILE_INPUT_UNLOCK_PROGRESS = 0.85f
 private const val TILT_RELEASE_HOLD_MS = 200L
 
 enum class TurnstilePhase {
@@ -375,23 +376,36 @@ fun <T> TurnstileTransition(
             currentOnDisplayedStateChanged(settledState)
         }
 
+        suspend fun settleOrHandoff(completedState: T) {
+            if (currentTargetState == completedState || !currentAnimationsActive) {
+                settleIdle(completedState)
+            } else {
+                outgoingState = null
+                activeSlideUp = false
+                activeSlideDown = false
+                activeState = completedState
+                visibleState = completedState
+                currentOnDisplayedStateChanged(completedState)
+            }
+        }
+
         snapshotFlow { currentTargetState to currentAnimationsActive }
             .distinctUntilChanged()
-            .collectLatest { (nextTarget, animOn) ->
+            .collect { (nextTarget, animOn) ->
                 if (nextTarget == visibleState && nextTarget == activeState && outgoingState == null && phase == TurnstilePhase.Idle) {
-                    return@collectLatest
+                    return@collect
                 }
 
                 if (!animOn) {
                     settleIdle(nextTarget)
-                    return@collectLatest
+                    return@collect
                 }
 
                 // Rapid back-and-forth (e.g. A -> B -> A while A is still exiting):
                 // skip re-exiting A and settle cleanly without flashing B or freezing mid-turn.
                 if (nextTarget == visibleState) {
                     settleIdle(nextTarget)
-                    return@collectLatest
+                    return@collect
                 }
 
                 val cfg = currentConfig
@@ -445,8 +459,8 @@ fun <T> TurnstileTransition(
                             appBarMotionState.isTransitioning = false
                         }
                     }
-                    settleIdle(nextTarget)
-                    return@collectLatest
+                    settleOrHandoff(nextTarget)
+                    return@collect
                 }
 
                 if (useSlideDown) {
@@ -493,8 +507,8 @@ fun <T> TurnstileTransition(
                             appBarMotionState.isTransitioning = false
                         }
                     }
-                    settleIdle(nextTarget)
-                    return@collectLatest
+                    settleOrHandoff(nextTarget)
+                    return@collect
                 }
 
                 activeSlideUp = false
@@ -669,8 +683,8 @@ fun <T> TurnstileTransition(
                     }
                 }
 
-                // Settled
-                settleIdle(nextTarget)
+                // Settled (or hand off directly to a queued target tapped during the unlocked Enter tail)
+                settleOrHandoff(nextTarget)
             }
     }
 
@@ -727,10 +741,17 @@ fun <T> TurnstileTransition(
                         .zIndex(slotZIndex)
                         .then(
                             if (phase != TurnstilePhase.Idle) {
-                                Modifier.pointerInput(Unit) {
+                                Modifier.pointerInput(isOutgoing) {
                                     awaitPointerEventScope {
                                         while (true) {
-                                            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val inputUnlocked = !isOutgoing &&
+                                                phase == TurnstilePhase.Entering &&
+                                                animProgress.value >= TURNSTILE_INPUT_UNLOCK_PROGRESS &&
+                                                currentTargetState == activeState
+                                            if (!inputUnlocked) {
+                                                event.changes.forEach { it.consume() }
+                                            }
                                         }
                                     }
                                 }
