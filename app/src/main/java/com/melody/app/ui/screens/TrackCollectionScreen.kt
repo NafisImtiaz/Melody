@@ -98,7 +98,6 @@ import com.melody.app.ui.metro.metroContextMenuAnchor
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
-import com.melody.app.ui.metro.metroTurnstileItem
 import com.melody.app.ui.metro.rememberIsCompactLandscape
 
 internal class TrackReorderController(
@@ -392,8 +391,7 @@ fun TrackCollectionScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.onBackground,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.metroTurnstileItem()
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (headerSubtitle != null) {
                         Text(
@@ -401,8 +399,7 @@ fun TrackCollectionScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onBackgroundMuted,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.metroTurnstileItem()
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

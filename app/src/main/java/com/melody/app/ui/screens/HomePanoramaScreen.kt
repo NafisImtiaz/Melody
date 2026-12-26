@@ -164,7 +164,6 @@ import com.melody.app.ui.metro.metroAmbientBackdrop
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroSwivelEntrance
 import com.melody.app.ui.metro.metroTilt
-import com.melody.app.ui.metro.metroTurnstileItem
 import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
@@ -1240,8 +1239,7 @@ private fun PanoramaNowPlayingPane(
         Text(
             text = "now playing",
             style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
-            color = colors.onBackground,
-            modifier = Modifier.metroTurnstileItem()
+            color = colors.onBackground
         )
 
         Spacer(Modifier.height(if (isCompactLandscape) 10.dp else 26.dp))
@@ -1381,7 +1379,7 @@ private fun PanoramaNowPlayingPane(
                         .width(44.dp)
                         .fillMaxHeight()
                 ) {
-                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(40.dp).metroTurnstileItem()) {
+                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Default.Shuffle,
                             contentDescription = "Shuffle",
@@ -1389,7 +1387,7 @@ private fun PanoramaNowPlayingPane(
                             modifier = Modifier.size(22.dp)
                         )
                     }
-                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(40.dp).metroTurnstileItem()) {
+                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) {
                                 Icons.Default.RepeatOne
@@ -1403,7 +1401,7 @@ private fun PanoramaNowPlayingPane(
                     }
                     IconButton(
                         onClick = { onToggleFavourite(current) },
-                        modifier = Modifier.size(40.dp).metroTurnstileItem()
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             imageVector = if (current.isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -1413,7 +1411,7 @@ private fun PanoramaNowPlayingPane(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = onOpenQueue, modifier = Modifier.size(40.dp).metroTurnstileItem()) {
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
                             contentDescription = "Queue",
@@ -1436,7 +1434,6 @@ private fun PanoramaNowPlayingPane(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .metroTurnstileItem()
                         .padding(top = 6.dp, end = 56.dp)
                 ) {
                     Canvas(
@@ -1504,7 +1501,6 @@ private fun PanoramaNowPlayingPane(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .metroTurnstileItem()
                         .padding(top = 6.dp, end = 56.dp)
                 ) {
                     BoxWithConstraints(
@@ -1572,8 +1568,7 @@ private fun PanoramaNowPlayingPane(
                 Text(
                     text = "Next:",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onBackgroundMuted,
-                    modifier = Modifier.metroTurnstileItem()
+                    color = colors.onBackgroundMuted
                 )
                 Spacer(Modifier.height(2.dp))
                 AnimatedContent(
@@ -1600,7 +1595,6 @@ private fun PanoramaNowPlayingPane(
                     label = "panoramaNowPlayingNextTrackSlide",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .metroTurnstileItem()
                         .clipToBounds()
                 ) { displayedNext ->
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1632,7 +1626,6 @@ private fun PanoramaNowPlayingPane(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .metroTurnstileItem()
                         .padding(bottom = 14.dp)
                 ) {
                     MetroTransportButton(
@@ -1666,7 +1659,6 @@ private fun PanoramaNowPlayingPane(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .metroTurnstileItem()
                         .padding(bottom = 14.dp)
                 ) {
                     MetroTransportButton(
@@ -1706,7 +1698,6 @@ private fun PanoramaNowPlayingPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(140.dp)
-                    .metroTurnstileItem()
                     .background(colors.surfaceElevated)
                     .clickable(enabled = allTracks.isNotEmpty(), onClick = onPlayAll)
                     .padding(18.dp),
@@ -1795,9 +1786,7 @@ private fun PanoramaCollectionPane(
                 text = "collections",
                 style = MaterialTheme.typography.displayMedium,
                 color = colors.onBackground,
-                modifier = Modifier
-                    .metroTurnstileItem()
-                    .padding(bottom = 12.dp)
+                modifier = Modifier.padding(bottom = 12.dp)
             )
         }
 
@@ -1879,9 +1868,7 @@ private fun PanoramaRecentPane(
             text = "recently added",
             style = MaterialTheme.typography.displayMedium,
             color = colors.onBackground,
-            modifier = Modifier
-                .metroTurnstileItem()
-                .padding(bottom = 12.dp)
+            modifier = Modifier.padding(bottom = 12.dp)
         )
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
@@ -2042,9 +2029,7 @@ private fun PanoramaPlaylistsPane(
                 text = "playlists",
                 style = if (isCompactLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
                 color = colors.onBackground,
-                modifier = Modifier
-                    .metroTurnstileItem()
-                    .padding(bottom = 4.dp)
+                modifier = Modifier.padding(bottom = 4.dp)
             )
         }
 

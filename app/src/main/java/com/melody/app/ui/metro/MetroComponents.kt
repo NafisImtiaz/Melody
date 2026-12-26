@@ -299,7 +299,6 @@ fun MetroPanoramaScaffold(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(bottom = 84.dp)
-                        .metroTurnstileItem()
                         .graphicsLayer {
                             val containerW = viewportWidthPx[0].coerceAtLeast(1f)
                             val pageStride = (containerW - 36.dp.toPx()).coerceAtLeast(1f)
@@ -412,9 +411,7 @@ fun MetroPanoramaScaffold(
                             color = colors.onBackground,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier
-                                .metroTurnstileItem()
-                                .onSizeChanged { measuredTitleWidthPx[0] = it.width.toFloat() }
+                            modifier = Modifier.onSizeChanged { measuredTitleWidthPx[0] = it.width.toFloat() }
                         )
                         titleTrailingContent?.invoke()
                     }
@@ -426,7 +423,6 @@ fun MetroPanoramaScaffold(
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier
-                                .metroTurnstileItem()
                                 .padding(start = 20.dp, top = titleTopPad, bottom = titleBottomPad)
                                 .graphicsLayer {
                                     val containerW = viewportWidthPx[0].coerceAtLeast(1f)
@@ -659,7 +655,6 @@ private fun MetroLandscapeTopHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxWidth()
-            .metroTurnstileItem()
             .padding(
                 start = if (onBack != null) 8.dp else 20.dp,
                 end = 16.dp,
@@ -825,13 +820,11 @@ fun MetroPivotHeader(
         if (title != null || onBack != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .metroTurnstileItem()
-                    .padding(
-                        start = if (onBack != null) 8.dp else 20.dp,
-                        top = if (isCompactLandscape) 2.dp else 6.dp,
-                        bottom = if (isCompactLandscape) 0.dp else 2.dp
-                    )
+                modifier = Modifier.padding(
+                    start = if (onBack != null) 8.dp else 20.dp,
+                    top = if (isCompactLandscape) 2.dp else 6.dp,
+                    bottom = if (isCompactLandscape) 0.dp else 2.dp
+                )
             ) {
                 if (onBack != null) {
                     IconButton(
@@ -870,7 +863,6 @@ fun MetroPivotHeader(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .metroTurnstileItem()
                 .clipToBounds()
                 .padding(vertical = verticalPaddingDp)
         ) {
