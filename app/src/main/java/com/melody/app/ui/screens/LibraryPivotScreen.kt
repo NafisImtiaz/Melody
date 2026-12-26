@@ -59,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -103,6 +105,7 @@ import com.melody.app.data.db.TrackEntity
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.melody.app.ui.metro.CollectionScrollbarPosition
 import com.melody.app.ui.metro.LocalMetroColors
+import com.melody.app.ui.metro.LocalMetroTurnstileEnterProgress
 import com.melody.app.ui.viewmodel.CollectionScrollAnchor
 import com.melody.app.ui.viewmodel.CollectionScrollSlot
 import com.melody.app.ui.viewmodel.ScanProgress
@@ -740,16 +743,22 @@ fun LibraryPivotScreen(
                 flingBehavior = rememberMetroPivotFlingBehavior(pagerState, motionConfig),
                 modifier = Modifier.weight(1f)
             ) { page ->
-                val lagModifier = if (page == pagerState.currentPage && kotlin.math.abs(pivotBodyLagDp.value) > 0.05f) {
+                val isCurrentPage = page == pagerState.currentPage
+                val lagModifier = if (isCurrentPage && kotlin.math.abs(pivotBodyLagDp.value) > 0.05f) {
                     Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .graphicsLayer {
                             translationX = pivotBodyLagDp.value * density
                         }
                 } else {
-                    Modifier.fillMaxSize()
+                    Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
                 }
+                val pageEnterProgress = if (isCurrentPage) LocalMetroTurnstileEnterProgress.current else null
                 Box(modifier = lagModifier) {
+                CompositionLocalProvider(LocalMetroTurnstileEnterProgress provides pageEnterProgress) {
                 val logicalTab = wrapPanoramaPageIndex(page, tabs.size)
                 when (logicalTab) {
                     0 -> FavoritesPane(
@@ -1037,6 +1046,7 @@ fun LibraryPivotScreen(
                             )
                             .padding(top = 8.dp, bottom = verticalBottomPad)
                     )
+                }
                 }
                 }
             }
