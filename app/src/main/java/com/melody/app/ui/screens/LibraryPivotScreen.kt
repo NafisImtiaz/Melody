@@ -133,6 +133,7 @@ import com.melody.app.ui.metro.rememberMetroScrollTarget
 import com.melody.app.ui.metro.metroListEntrance
 import com.melody.app.ui.metro.metroScreenBackground
 import com.melody.app.ui.metro.metroTilt
+import com.melody.app.ui.metro.metroTurnstileItem
 import com.melody.app.ui.metro.rememberIsCompactLandscape
 import com.melody.app.ui.metro.rememberMetroHaptics
 import com.melody.app.ui.metro.wrapPanoramaPageIndex
@@ -677,6 +678,7 @@ fun LibraryPivotScreen(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(bottom = 100.dp)
+                    .metroTurnstileItem()
                     .graphicsLayer {
                         alpha = if (colors.isDark) 0.055f else 0.045f
                         translationX = 16f * density
@@ -1044,6 +1046,7 @@ fun LibraryPivotScreen(
                                     Alignment.CenterStart
                                 }
                             )
+                            .metroTurnstileItem()
                             .padding(top = 8.dp, bottom = verticalBottomPad)
                     )
                 }
@@ -2435,6 +2438,7 @@ private fun MetroAlphabetSectionHeader(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .fillMaxWidth()
+            .metroTurnstileItem()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
