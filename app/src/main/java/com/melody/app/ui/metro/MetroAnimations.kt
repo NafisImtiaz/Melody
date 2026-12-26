@@ -218,15 +218,15 @@ val TurnstileAccelerateEasing = CubicBezierEasing(0.45f, 0.0f, 0.85f, 0.55f)
 val TurnstileDecelerateEasing = CubicBezierEasing(0.18f, 0.72f, 0.28f, 1.0f)
 
 private const val TURNSTILE_FORWARD_OUT_MS = 240
-private const val TURNSTILE_FORWARD_OUT_OPAQUE_MS = 195L
-private const val TURNSTILE_FORWARD_OUT_FADE_MS = 45
+private const val TURNSTILE_FORWARD_OUT_OPAQUE_MS = 240L
+private const val TURNSTILE_FORWARD_OUT_FADE_MS = 0
 private const val TURNSTILE_FORWARD_GAP_MS = 55L
 private const val TURNSTILE_FORWARD_IN_MS = 460
 private const val TURNSTILE_ENTER_ALPHA_MS = 24
 
 private const val TURNSTILE_BACK_OUT_MS = 260
-private const val TURNSTILE_BACK_OUT_OPAQUE_MS = 210L
-private const val TURNSTILE_BACK_OUT_FADE_MS = 50
+private const val TURNSTILE_BACK_OUT_OPAQUE_MS = 260L
+private const val TURNSTILE_BACK_OUT_FADE_MS = 0
 private const val TURNSTILE_BACK_GAP_MS = 50L
 private const val TURNSTILE_BACK_IN_MS = 500
 
@@ -251,8 +251,8 @@ private const val FEATHER_CONTINUUM_DELAY_MS = 75L
 private const val FEATHER_STAGGER_FRAC = 0.032f
 private const val FEATHER_WINDOW_FRAC = 0.52f
 private const val FEATHER_ALPHA_RAMP_FRAC = 0.16f
-private const val FEATHER_ENTER_FWD_ROTATION_DEG = 18f
-private const val FEATHER_ENTER_BACK_ROTATION_DEG = -18f
+private const val FEATHER_ENTER_FWD_ROTATION_DEG = 0f
+private const val FEATHER_ENTER_BACK_ROTATION_DEG = 0f
 private const val FEATHER_ENTER_FWD_SLIDE_DP = 24f
 private const val FEATHER_ENTER_BACK_SLIDE_DP = -24f
 
@@ -265,6 +265,7 @@ private const val TURNSTILE_LAUNCH_ANGLE_DEG = 52f
 private const val TURNSTILE_ANGLE_DEG = 82f
 private const val TURNSTILE_PAGE_CAMERA_DISTANCE = 8.0f
 private const val TURNSTILE_CAMERA_DISTANCE = 9.0f
+private const val TILT_RELEASE_HOLD_MS = 200L
 
 enum class TurnstilePhase {
     Idle,
@@ -724,6 +725,19 @@ fun <T> TurnstileTransition(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(slotZIndex)
+                        .then(
+                            if (phase != TurnstilePhase.Idle) {
+                                Modifier.pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .graphicsLayer {
                             clip = false
                             alpha = 1f
@@ -747,7 +761,7 @@ fun <T> TurnstileTransition(
                                         when (activeType) {
                                             MetroAnimationType.TURNSTILE -> {
                                                 cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
-                                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                                transformOrigin = TransformOrigin(-0.1f, 0.5f)
                                                 if (activeForward) {
                                                     rotationY = -58f * p
                                                     translationX = -0.18f * w * p
@@ -799,7 +813,7 @@ fun <T> TurnstileTransition(
                                             when (activeType) {
                                                 MetroAnimationType.TURNSTILE -> {
                                                     cameraDistance = TURNSTILE_PAGE_CAMERA_DISTANCE * density
-                                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                                    transformOrigin = TransformOrigin(-0.1f, 0.5f)
                                                     if (activeForward) {
                                                         rotationY = 74f * (1f - p)
                                                         translationX = 0.16f * w * (1f - p)
@@ -949,7 +963,7 @@ fun Modifier.metroTurnstilePage(
     } else {
         this.graphicsLayer {
             cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
-            transformOrigin = TransformOrigin(0f, 0.5f)
+            transformOrigin = TransformOrigin(-0.1f, 0.5f)
             rotationY = rotation
         }
     }
@@ -1075,7 +1089,7 @@ fun Modifier.metroAppLaunchEntrance(
                     rotationY = (1f - p) * TURNSTILE_LAUNCH_ANGLE_DEG
                     translationX = (1f - p) * (24f * density)
                     cameraDistance = TURNSTILE_CAMERA_DISTANCE * density
-                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    transformOrigin = TransformOrigin(-0.1f, 0.5f)
                 }
             }
         }
@@ -1089,7 +1103,7 @@ fun Modifier.metroAppLaunchEntrance(
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.metroTilt(
     enabled: Boolean = true,
-    maxTiltDegrees: Float = 3.5f,
+    maxTiltDegrees: Float = 10f,
     onLongClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ): Modifier = composed {
@@ -1129,10 +1143,11 @@ fun Modifier.metroTilt(
     val pressProgress = remember { Animatable(0f) }
 
     val pressDurationMs = motionConfig.scaleDuration(110)
+    val releaseHoldMs = motionConfig.scaleDelay(TILT_RELEASE_HOLD_MS)
     val releaseDurationMs = motionConfig.scaleDuration(140)
 
-    LaunchedEffect(interactionSource, pressDurationMs, releaseDurationMs) {
-        interactionSource.interactions.collect { interaction ->
+    LaunchedEffect(interactionSource, pressDurationMs, releaseHoldMs, releaseDurationMs) {
+        interactionSource.interactions.collectLatest { interaction ->
             when (interaction) {
                 is PressInteraction.Press -> {
                     if (pressDurationMs <= 0) {
@@ -1145,6 +1160,20 @@ fun Modifier.metroTilt(
                     }
                 }
                 is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    if (pressProgress.value < 0.9f) {
+                        if (pressDurationMs <= 0) {
+                            pressProgress.snapTo(1f)
+                        } else {
+                            val remainingMs = ((1f - pressProgress.value) * pressDurationMs)
+                                .toInt()
+                                .coerceAtLeast(16)
+                            pressProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = remainingMs, easing = MetroEaseOut)
+                            )
+                        }
+                    }
+                    if (releaseHoldMs > 0L) delay(releaseHoldMs)
                     if (releaseDurationMs <= 0) {
                         pressProgress.snapTo(0f)
                     } else {

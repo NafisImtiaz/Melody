@@ -13,27 +13,28 @@ Whenever creating or modifying **any** screen, dialog, sheet, tab, list, slider,
 ## 2. Whole-Page 3D Turnstile Hinge (`TurnstileTransition` in `MainActivity.kt`)
 - All screen-to-screen navigation flows through the single `TurnstileTransition` host in `MainActivity.kt`. Never stack competing `AnimatedContent` page transitions around full-screen routes.
 - **Outer container always performs the full deep whole-page 3D hinge** on `TURNSTILE` (both enter and exit, even when inner rows also feather):
-  - Hinge & perspective: `TransformOrigin(0f, 0.5f)`, `TURNSTILE_PAGE_CAMERA_DISTANCE = 8.0f * density`, `clip = false`.
+  - Hinge & perspective: `TransformOrigin(-0.1f, 0.5f)`, `TURNSTILE_PAGE_CAMERA_DISTANCE = 8.0f * density`, `clip = false`.
   - **Forward Exit:** `rotationY = -58f * p`, `translationX = -0.18f * w * p`, `alpha = alphaAnim.value`.
   - **Forward Enter:** `rotationY = 74f * (1f - p)`, `translationX = 0.16f * w * (1f - p)`, `scaleX = scaleY = 0.95f + 0.05f * p`, `alpha = alphaAnim.value`.
   - **Back Exit:** `rotationY = 82f * p`, `translationX = 0.12f * w * p`, `scaleX = scaleY = 1f - 0.08f * p`, `alpha = alphaAnim.value`.
   - **Back Enter:** `rotationY = -64f * (1f - p)`, `translationX = -0.18f * w * (1f - p)`, `alpha = alphaAnim.value`.
 - **Canonical WP8 pacing & curves (do not drift without explicit user request):**
-  - Forward: `240ms` out (`195ms` opaque + `45ms` fade) → `55ms` dark gap → `460ms` in (`24ms` enter alpha ramp).
-  - Back: `260ms` out (`210ms` opaque + `50ms` fade) → `50ms` dark gap → `500ms` in (`24ms` enter alpha ramp).
+  - Forward: `240ms` out (`240ms` opaque + `0ms` fade hard-cut) → `55ms` dark gap → `460ms` in (`24ms` enter alpha ramp).
+  - Back: `260ms` out (`260ms` opaque + `0ms` fade hard-cut) → `50ms` dark gap → `500ms` in (`24ms` enter alpha ramp).
   - Easing: `TurnstileAccelerateEasing = CubicBezierEasing(0.45f, 0.0f, 0.85f, 0.55f)` on exit; `TurnstileDecelerateEasing = CubicBezierEasing(0.18f, 0.72f, 0.28f, 1.0f)` on enter.
   - Decoupled Bottom App Bar icon drop/rise: `95ms` drop / `140ms` enter delay / `95ms` rise / `48dp` vertical offset.
   - Non-Turnstile styles stay distinct and supported: `CLASSIC` (`220ms`/`440ms` horizontal slide), `ZOOM` (`220ms`/`440ms` centered scale+fade), `FADE` (`200ms`/`320ms` opacity cross-fade, zero AppBar vertical drop).
 - Keep the incoming screen pre-composed at `alpha = 0f` during `TurnstilePhase.Exiting` so layout completes before frame 1 of `TurnstilePhase.Entering`.
+- **Input blocking during active transitions:** On the `TurnstileTransition` slot `Box`, consume all pointer events at `PointerEventPass.Initial` whenever `phase != TurnstilePhase.Idle` so taps on an outgoing screen mid-swing cannot trigger a duplicate navigation.
 
 ## 3. Synchronized Mirrored Row Feather (`Modifier.metroListEntrance`)
 - On vertical list/hub/detail screens (`SettingsScreen`, `TrackCollectionScreen`, `LibraryPivotScreen` rows, and any new list/settings/detail screen), wire visible top-level headers and rows sequentially with `Modifier.metroListEntrance(index = ...)`:
   - **Cap:** `MAX_FEATHER_INDEX = 15` (16 items: `0..15`). Always keep `if (!enabled || index > MAX_FEATHER_INDEX) return this` before `composed { ... }`.
   - **Split sections into individual rows:** When adding a new Settings category or detail page, assign sequential indices to the page header (`0`), section headers, and individual controls/rows (`1..15`) instead of wrapping an entire multi-control section inside a single `metroListEntrance`.
   - **Single shared linear clock:** Under `TURNSTILE`, `TurnstileTransition` drives one `enterTimeline` (`0f → 1f`, `LinearEasing`, same `enterMs` duration as `animProgress`) and exposes it via `LocalMetroTurnstileEnterProgress` plus direction via `LocalMetroTurnstileForward`. **Never** create per-row `Animatable`s, `LaunchedEffect`s, or `withFrameNanos {}` + `delay()` stagger loops under `TURNSTILE` — those cause frame drift and the `Exiting`-phase snap-to-`1f` bug.
-  - **Mirrored directions (matching enter flow):**
-    - **Forward enter (`isForward = true`):** right → left (`+18f → 0f` `rotationY`, `+24dp → 0dp` `translationX`).
-    - **Back enter (`isForward = false`):** left → right (`-18f → 0f` `rotationY`, `-24dp → 0dp` `translationX`).
+  - **Mirrored directions (matching enter flow, zero stacked row rotation):**
+    - **Forward enter (`isForward = true`):** right → left (`0f` `rotationY`, `+24dp → 0dp` `translationX` + alpha wave).
+    - **Back enter (`isForward = false`):** left → right (`0f` `rotationY`, `-24dp → 0dp` `translationX` + alpha wave).
   - **Wave math (strictly inside `Modifier.graphicsLayer { ... }`):**
     - `rowStart = (rowIndex * 0.032f).coerceAtMost(1f - 0.52f)` (`0.48f` max)
     - `rawT = ((t - rowStart) / 0.52f).coerceIn(0f, 1f)`
