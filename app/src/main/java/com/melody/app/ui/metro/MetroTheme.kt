@@ -167,7 +167,7 @@ val LocalMetroColors = compositionLocalOf {
         onBackgroundDisabled = Color(0x66FFFFFF),
         onAccent = Color.White,
         onScrim = Color.White,
-        accent = MetroAccent.CYAN.color,
+        accent = MetroAccent.CRIMSON.color,
         border = Color(0x33FFFFFF),
         appBarBackground = Color(0xFF1F1F1F),
         miniPlayerSurface = Color(0xFF121212),
@@ -427,9 +427,9 @@ private object MetroNoIndication : IndicationNodeFactory {
 @Composable
 fun MetroTheme(
     themeMode: MetroThemeMode = MetroThemeMode.SYSTEM,
-    accent: MetroAccent = MetroAccent.CYAN,
+    accent: MetroAccent = MetroAccent.CRIMSON,
     customAccentHex: String? = null,
-    amoledPureBlack: Boolean = true,
+    amoledPureBlack: Boolean = false,
     albumDominantColor: Color? = null,
     albumDominantColorFlow: StateFlow<Color?>? = null,
     albumGradientEnabled: Boolean = true,

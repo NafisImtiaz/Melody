@@ -453,4 +453,207 @@ class AudiophileDspProcessorTest {
         // +6.0 dB peak + 0.5 dB safety margin => ~ -6.5 dB headroom
         assertThat(proc.getAutoHeadroomDbValue().toDouble()).isWithin(0.15).of(-6.5)
     }
+
+    @Test
+    fun crossfeed_blendsLowPassedOppositeChannelIntoSilentChannel() {
+        val sr = 48000
+        val frames = 4096
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                softLimiterEnabled = false,
+                crossfeedEnabled = true,
+                crossfeedLevel = 0.5f
+            )
+        )
+        assertThat(proc.isDspBypassed()).isFalse()
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+
+        fun generateLeftOnlySine(freqHz: Double, amplitude: Float): ByteBuffer {
+            val buf = ByteBuffer.allocate(frames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (i in 0 until frames) {
+                val s = (sin(2.0 * PI * freqHz * i / sr) * amplitude).toFloat()
+                buf.putFloat(s)
+                buf.putFloat(0f)
+            }
+            buf.flip()
+            return buf
+        }
+
+        fun measureChannelRms(buf: ByteBuffer, skipFrames: Int = 512): Pair<Double, Double> {
+            val copy = buf.duplicate().order(ByteOrder.nativeOrder())
+            val totalFrames = copy.remaining() / 4
+            var sumSqL = 0.0
+            var sumSqR = 0.0
+            var count = 0
+            for (f in 0 until totalFrames) {
+                val l = copy.short / 32767.0
+                val r = copy.short / 32767.0
+                if (f >= skipFrames) {
+                    sumSqL += l * l
+                    sumSqR += r * r
+                    count++
+                }
+            }
+            return sqrt(sumSqL / count) to sqrt(sumSqR / count)
+        }
+
+        // Low-frequency (200 Hz < 700 Hz LPF cutoff) bleeds strongly into silent right channel
+        proc.flush()
+        proc.queueInput(generateLeftOnlySine(200.0, 0.6f))
+        val (lowL, lowR) = measureChannelRms(proc.output)
+        assertThat(lowL).isGreaterThan(0.20)
+        assertThat(lowR).isGreaterThan(0.08)
+        assertThat(lowR / lowL).isWithin(0.08).of(0.48)
+
+        // High-frequency (8 kHz >> 700 Hz LPF cutoff) is heavily attenuated in crossfeed bleed
+        proc.flush()
+        proc.queueInput(generateLeftOnlySine(8000.0, 0.6f))
+        val (highL, highR) = measureChannelRms(proc.output)
+        assertThat(highR / highL).isLessThan(0.08)
+        assertThat(highR / highL).isLessThan(lowR / lowL)
+    }
+
+    @Test
+    fun crossfeed_monoLowFrequencyNeverExceedsUnity_andToggleOffOnClearsStaleState() {
+        val sr = 48000
+        val frames = 4096
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                softLimiterEnabled = false,
+                crossfeedEnabled = true,
+                crossfeedLevel = 0.75f
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        // Centered/mono 100 Hz sine at 0.95 amplitude: even at max 75% crossfeed, gain must stay <= 1.0
+        proc.queueInput(generateStereoFloatSine(100.0, sr, frames, amplitude = 0.95f))
+        val out = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        val totalShorts = out.remaining() / 2
+        val skipSamples = 512 * 2
+        var maxAbs = 0.0
+        for (i in 0 until totalShorts) {
+            val v = kotlin.math.abs(out.short / 32767.0)
+            if (i >= skipSamples && v > maxAbs) {
+                maxAbs = v
+            }
+        }
+        assertThat(maxAbs).isGreaterThan(0.85)
+        assertThat(maxAbs).isAtMost(0.96)
+
+        // Fill delay buffer & LPF state with non-zero DC, toggle crossfeed off -> silence -> on -> silence
+        val hotDc = ByteBuffer.allocate(256 * 2 * 4).order(ByteOrder.nativeOrder())
+        repeat(256) {
+            hotDc.putFloat(0.8f)
+            hotDc.putFloat(0f)
+        }
+        hotDc.flip()
+        proc.queueInput(hotDc)
+
+        val silence1 = ByteBuffer.allocate(256 * 2 * 4).order(ByteOrder.nativeOrder())
+        repeat(256 * 2) { silence1.putFloat(0f) }
+        silence1.flip()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                softLimiterEnabled = false,
+                crossfeedEnabled = false,
+                crossfeedLevel = 0.75f
+            )
+        )
+        proc.queueInput(silence1)
+
+        val silence2 = ByteBuffer.allocate(256 * 2 * 4).order(ByteOrder.nativeOrder())
+        repeat(256 * 2) { silence2.putFloat(0f) }
+        silence2.flip()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                softLimiterEnabled = false,
+                crossfeedEnabled = true,
+                crossfeedLevel = 0.75f
+            )
+        )
+        proc.queueInput(silence2)
+
+        val afterToggleOut = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        while (afterToggleOut.hasRemaining()) {
+            assertThat(afterToggleOut.short.toInt()).isEqualTo(0)
+        }
+    }
+
+    @Test
+    fun softLimiter_queueInput_roundsHotPeaksBelowHardClipAndPassesQuietSignalsThrough() {
+        val sr = 48000
+        val frames = 2048
+
+        // +6 dB preamp (~1.995x) pushes a 0.51 amplitude sine to ~1.018 (above 0.944 threshold and 1.0 hard clip)
+        val limitedProc = AudiophileDspProcessor()
+        limitedProc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                preAmpDb = 6f,
+                softLimiterEnabled = true
+            )
+        )
+        assertThat(limitedProc.isDspBypassed()).isFalse()
+        limitedProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        limitedProc.flush()
+        limitedProc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.51f))
+
+        val hardClipProc = AudiophileDspProcessor()
+        hardClipProc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                preAmpDb = 6f,
+                softLimiterEnabled = false
+            )
+        )
+        hardClipProc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        hardClipProc.flush()
+        hardClipProc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.51f))
+
+        fun inspectPeaks(buf: ByteBuffer, skipFrames: Int = 256): Pair<Double, Int> {
+            val copy = buf.duplicate().order(ByteOrder.nativeOrder())
+            val totalShorts = copy.remaining() / 2
+            val startIdx = skipFrames * 2
+            var maxAbs = 0.0
+            var fullScaleCount = 0
+            for (i in 0 until totalShorts) {
+                val raw = copy.short.toInt()
+                if (i >= startIdx) {
+                    val absNorm = kotlin.math.abs(raw) / 32767.0
+                    if (absNorm > maxAbs) maxAbs = absNorm
+                    if (kotlin.math.abs(raw) >= 32767) fullScaleCount++
+                }
+            }
+            return maxAbs to fullScaleCount
+        }
+
+        val (limitedPeak, limitedFullScale) = inspectPeaks(limitedProc.output)
+        val (hardClipPeak, hardClipFullScale) = inspectPeaks(hardClipProc.output)
+
+        // Hard-clipped path saturates at full scale; soft limiter smoothly compresses below full scale
+        assertThat(hardClipPeak).isAtLeast(0.999)
+        assertThat(hardClipFullScale).isGreaterThan(100)
+        assertThat(limitedPeak).isGreaterThan(0.944)
+        assertThat(limitedPeak).isLessThan(0.999)
+        assertThat(limitedFullScale).isEqualTo(0)
+
+        // Quiet signal (0.2 * ~2x ≈ 0.4 < 0.944) is unaffected by soft limiter
+        limitedProc.flush()
+        limitedProc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.2f))
+        val limitedQuietRms = measurePcm16Rms(limitedProc.output)
+
+        hardClipProc.flush()
+        hardClipProc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.2f))
+        val hardClipQuietRms = measurePcm16Rms(hardClipProc.output)
+
+        assertThat(limitedQuietRms).isWithin(1e-4).of(hardClipQuietRms)
+    }
 }

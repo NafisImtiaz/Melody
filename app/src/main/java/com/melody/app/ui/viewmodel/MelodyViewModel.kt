@@ -258,11 +258,14 @@ private val KEY_CACHED_RELEASE_HTML_URL = stringPreferencesKey("cached_release_h
 private val KEY_CACHED_RELEASE_APK_URL = stringPreferencesKey("cached_release_apk_url")
 private val KEY_CACHED_RELEASE_APK_NAME = stringPreferencesKey("cached_release_apk_name")
 private val KEY_CACHED_RELEASE_APK_SIZE = longPreferencesKey("cached_release_apk_size")
+private val KEY_CURRENT_CHANGELOG_VERSION = stringPreferencesKey("current_changelog_version")
+private val KEY_CURRENT_CHANGELOG_BODY = stringPreferencesKey("current_changelog_body")
 
 @Immutable
 data class AppUpdateUiState(
     val isChecking: Boolean = false,
     val release: ReleaseInfo? = null,
+    val currentVersionChangelog: String? = null,
     val showOverlay: Boolean = false,
     val showHeaderUpdateIcon: Boolean = false,
     val isDownloading: Boolean = false,
@@ -407,7 +410,7 @@ class MelodyViewModel @Inject constructor(
     private val _themeMode = MutableStateFlow(MetroThemeMode.SYSTEM)
     val themeMode: StateFlow<MetroThemeMode> = _themeMode.asStateFlow()
 
-    private val _accent = MutableStateFlow(MetroAccent.CYAN)
+    private val _accent = MutableStateFlow(MetroAccent.CRIMSON)
     val accent: StateFlow<MetroAccent> = _accent.asStateFlow()
 
     private val _customAccentHex = MutableStateFlow<String?>(null)
@@ -416,7 +419,7 @@ class MelodyViewModel @Inject constructor(
     private val _savedCustomAccents = MutableStateFlow<List<String>>(emptyList())
     val savedCustomAccents: StateFlow<List<String>> = _savedCustomAccents.asStateFlow()
 
-    private val _amoledPureBlack = MutableStateFlow(true)
+    private val _amoledPureBlack = MutableStateFlow(false)
     val amoledPureBlack: StateFlow<Boolean> = _amoledPureBlack.asStateFlow()
 
     private val _albumGradientEnabled = MutableStateFlow(true)
@@ -440,7 +443,7 @@ class MelodyViewModel @Inject constructor(
     private val _wp10ButtonPlacement = MutableStateFlow(Wp10ButtonPlacement.MIDDLE)
     val wp10ButtonPlacement: StateFlow<Wp10ButtonPlacement> = _wp10ButtonPlacement.asStateFlow()
 
-    private val _showAudioQualityBadge = MutableStateFlow(true)
+    private val _showAudioQualityBadge = MutableStateFlow(false)
     val showAudioQualityBadge: StateFlow<Boolean> = _showAudioQualityBadge.asStateFlow()
 
     private val _keepScreenOn = MutableStateFlow(false)
@@ -751,8 +754,20 @@ class MelodyViewModel @Inject constructor(
         prefs[KEY_THEME_MODE]?.let { raw ->
             runCatching { MetroThemeMode.valueOf(raw) }.getOrNull()?.let { _themeMode.value = it }
         }
-        prefs[KEY_ACCENT]?.let { raw ->
-            runCatching { MetroAccent.valueOf(raw) }.getOrNull()?.let { _accent.value = it }
+        val savedAccentRaw = prefs[KEY_ACCENT]
+        if (savedAccentRaw != null) {
+            runCatching { MetroAccent.valueOf(savedAccentRaw) }.getOrNull()?.let { _accent.value = it }
+        } else {
+            val pkgInfo = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }.getOrNull()
+            val isUpgradedInstall = pkgInfo != null && pkgInfo.lastUpdateTime > pkgInfo.firstInstallTime
+            val isExistingInstall = prefs.asMap().isNotEmpty() || isUpgradedInstall
+            val resolvedDefaultAccent = if (isExistingInstall) MetroAccent.CYAN else MetroAccent.CRIMSON
+            _accent.value = resolvedDefaultAccent
+            viewModelScope.launch(Dispatchers.IO) {
+                context.playbackDataStore.edit { it[KEY_ACCENT] = resolvedDefaultAccent.name }
+            }
         }
         _customAccentHex.value = prefs[KEY_CUSTOM_ACCENT_HEX]?.let { normalizeHexColor(it) }
         _savedCustomAccents.value = prefs[KEY_SAVED_CUSTOM_ACCENTS]
@@ -760,7 +775,7 @@ class MelodyViewModel @Inject constructor(
             ?.mapNotNull { normalizeHexColor(it) }
             ?.distinct()
             .orEmpty()
-        _amoledPureBlack.value = prefs[KEY_AMOLED_PURE_BLACK] ?: true
+        _amoledPureBlack.value = prefs[KEY_AMOLED_PURE_BLACK] ?: false
         _albumGradientEnabled.value = prefs[KEY_ALBUM_GRADIENT] ?: true
         _artistWatermarkEnabled.value = prefs[KEY_ARTIST_WATERMARK] ?: true
         _animationsEnabled.value = true
@@ -778,14 +793,14 @@ class MelodyViewModel @Inject constructor(
                 _wp10ButtonPlacement.value = it
             }
         }
-        _showAudioQualityBadge.value = prefs[KEY_SHOW_AUDIO_BADGE] ?: true
+        _showAudioQualityBadge.value = prefs[KEY_SHOW_AUDIO_BADGE] ?: false
         _keepScreenOn.value = prefs[KEY_KEEP_SCREEN_ON] ?: false
 
         val bitPerfect = prefs[KEY_BIT_PERFECT_MODE] ?: false
         val directUsbDriver = prefs[KEY_DIRECT_USB_DRIVER] ?: false
         val directUsbVolPercent = (prefs[KEY_DIRECT_USB_VOLUME_PERCENT]
             ?: DirectUsbVolumeMath.DEFAULT_SAFE_PERCENT).coerceIn(0, 100)
-        val eqEnabled = prefs[KEY_EQ_ENABLED] ?: true
+        val eqEnabled = prefs[KEY_EQ_ENABLED] ?: false
         val eqMode = prefs[KEY_EQ_MODE]?.let { raw ->
             runCatching { EqMode.valueOf(raw) }.getOrNull()
         } ?: EqMode.GRAPHIC
@@ -4287,7 +4302,7 @@ class MelodyViewModel @Inject constructor(
         obj.optString("customAccentHex").takeIf { it.isNotBlank() }?.let { hex ->
             normalizeHexColor(hex)?.let { selectCustomAccent(it) }
         }
-        if (obj.has("amoledPureBlack")) setAmoledPureBlack(obj.optBoolean("amoledPureBlack", true))
+        if (obj.has("amoledPureBlack")) setAmoledPureBlack(obj.optBoolean("amoledPureBlack", false))
         if (obj.has("albumGradientEnabled")) setAlbumGradientEnabled(obj.optBoolean("albumGradientEnabled", true))
         if (obj.has("artistWatermarkEnabled")) setArtistWatermarkEnabled(obj.optBoolean("artistWatermarkEnabled", true))
         obj.optString("animationType").takeIf { it.isNotBlank() }?.let { raw ->
@@ -4310,7 +4325,7 @@ class MelodyViewModel @Inject constructor(
         obj.optString("wp10ButtonPlacement").takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { Wp10ButtonPlacement.valueOf(raw) }.getOrNull()?.let { setWp10ButtonPlacement(it) }
         }
-        if (obj.has("showAudioQualityBadge")) setShowAudioQualityBadge(obj.optBoolean("showAudioQualityBadge", true))
+        if (obj.has("showAudioQualityBadge")) setShowAudioQualityBadge(obj.optBoolean("showAudioQualityBadge", false))
         if (obj.has("keepScreenOn")) setKeepScreenOn(obj.optBoolean("keepScreenOn", false))
         if (obj.has("showRemainingTime")) setShowRemainingTime(obj.optBoolean("showRemainingTime", false))
         if (obj.has("hiddenCollectionItems")) {
@@ -4475,6 +4490,8 @@ class MelodyViewModel @Inject constructor(
 
     private data class UpdateCacheSnapshot(
         val release: ReleaseInfo?,
+        val currentChangelogVersion: String,
+        val currentChangelogBody: String,
         val etag: String?,
         val lastModified: String?,
         val rateLimitedUntilMs: Long,
@@ -4498,12 +4515,26 @@ class MelodyViewModel @Inject constructor(
         )
         UpdateCacheSnapshot(
             release = release,
+            currentChangelogVersion = p[KEY_CURRENT_CHANGELOG_VERSION].orEmpty(),
+            currentChangelogBody = p[KEY_CURRENT_CHANGELOG_BODY].orEmpty(),
             etag = p[KEY_UPDATE_ETAG]?.takeIf { it.isNotBlank() },
             lastModified = p[KEY_UPDATE_LAST_MODIFIED]?.takeIf { it.isNotBlank() },
             rateLimitedUntilMs = p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] ?: 0L,
             skippedTag = p[KEY_SKIPPED_UPDATE_TAG].orEmpty(),
             skippedCode = p[KEY_SKIPPED_UPDATE_CODE] ?: 0
         )
+    }
+
+    private suspend fun writeCurrentVersionChangelog(versionTag: String, changelog: String) {
+        val clean = changelog.trim()
+        if (clean.isBlank()) return
+        withContext(Dispatchers.IO) {
+            context.playbackDataStore.edit { p ->
+                p[KEY_CURRENT_CHANGELOG_VERSION] = versionTag
+                p[KEY_CURRENT_CHANGELOG_BODY] = clean
+            }
+        }
+        _updateState.value = _updateState.value.copy(currentVersionChangelog = clean)
     }
 
     private suspend fun writeCachedRelease(release: ReleaseInfo?) {
@@ -4590,6 +4621,9 @@ class MelodyViewModel @Inject constructor(
                     }
                 }
                 val newer = AppUpdatePolicy.isRemoteNewer(result.release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                if (!newer && result.release.changelog.isNotBlank()) {
+                    writeCurrentVersionChangelog(BuildConfig.VERSION_NAME, result.release.changelog)
+                }
                 writeCachedRelease(if (newer) result.release else null)
                 if (newer) result.release else null
             }
@@ -4625,7 +4659,19 @@ class MelodyViewModel @Inject constructor(
         updateCheckJob = viewModelScope.launch {
             // Evaluate cached release immediately (before any network wait).
             var cache = readUpdateCache()
+            if (cache.currentChangelogBody.isNotBlank() &&
+                AppUpdateManager.normalizeVersionTag(cache.currentChangelogVersion) ==
+                AppUpdateManager.normalizeVersionTag(BuildConfig.VERSION_NAME)
+            ) {
+                _updateState.value = _updateState.value.copy(
+                    currentVersionChangelog = cache.currentChangelogBody
+                )
+            }
             if (AppUpdatePolicy.shouldClearCachedRelease(cache.release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
+                val installedRelease = cache.release
+                if (installedRelease != null && installedRelease.changelog.isNotBlank()) {
+                    writeCurrentVersionChangelog(BuildConfig.VERSION_NAME, installedRelease.changelog)
+                }
                 writeCachedRelease(null)
                 cache = cache.copy(release = null)
             }

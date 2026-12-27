@@ -68,6 +68,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.melody.app.BuildConfig
+import com.melody.app.data.AppUpdateManager
 import com.melody.app.audio.ActiveOutputDevice
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.BitPerfectOutputMode
@@ -283,7 +284,7 @@ data class SettingsCategoryState(
     val accent: MetroAccent,
     val customAccentHex: String? = null,
     val savedCustomAccents: List<String> = emptyList(),
-    val amoledPureBlack: Boolean = true,
+    val amoledPureBlack: Boolean = false,
     val albumGradientEnabled: Boolean = true,
     val artistWatermarkEnabled: Boolean = true,
     val animationsEnabled: Boolean = true,
@@ -291,7 +292,7 @@ data class SettingsCategoryState(
     val startupTab: MetroStartupTab = MetroStartupTab.NOW_PLAYING,
     val nowPlayingControlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     val wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
-    val showAudioQualityBadge: Boolean = true,
+    val showAudioQualityBadge: Boolean = false,
     val keepScreenOn: Boolean = false,
     val showRemainingTime: Boolean = false,
     val hiddenCollectionItems: Set<String> = emptySet(),
@@ -337,7 +338,10 @@ data class SettingsCategoryState(
     val artworkCacheSizeBytes: Long = 0L,
     val libraryStatusMessage: String? = null,
     val isCheckingForUpdate: Boolean = false,
-    val updateAboutStatusMessage: String? = null
+    val updateAboutStatusMessage: String? = null,
+    val changelogVersionLabel: String? = null,
+    val changelogText: String? = null,
+    val isChangelogForPendingUpdate: Boolean = false
 )
 
 class SettingsCategoryCallbacks(
@@ -478,6 +482,9 @@ fun SettingsCategoryScreen(
     val libraryStatusMessage = state.libraryStatusMessage
     val isCheckingForUpdate = state.isCheckingForUpdate
     val updateAboutStatusMessage = state.updateAboutStatusMessage
+    val changelogVersionLabel = state.changelogVersionLabel
+    val changelogText = state.changelogText
+    val isChangelogForPendingUpdate = state.isChangelogForPendingUpdate
 
     val onBack = callbacks.onBack
     val onSetThemeMode = callbacks.onSetThemeMode
@@ -781,7 +788,7 @@ fun SettingsCategoryScreen(
                             Box(modifier = Modifier.metroListEntrance(index = 11)) {
                                 MetroToggleSettingRow(
                                     title = "show audio quality badge",
-                                    subtitle = "Show codec and sample rate on Now Playing and mini-player",
+                                    subtitle = "Show codec and sample rate on Now Playing",
                                     checked = showAudioQualityBadge,
                                     onCheckedChange = onSetShowAudioQualityBadge
                                 )
@@ -834,8 +841,27 @@ fun SettingsCategoryScreen(
 
                 SettingsCategory.TRUESOURCE -> {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.metroListEntrance(index = 1)
+                    ) {
+                        Text("active output device", style = metroSettingTitleStyle(), color = colors.onBackground)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceElevated)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(outputDevice.name, style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                            Text("USB DAC: ${if (outputDevice.isUsbDac) "Connected" else "No"}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                            Text("Supported Rates: ${outputDevice.supportedSampleRates.joinToString { "${it / 1000f}kHz" }}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                            Text("Max Channels: ${outputDevice.maxChannelCount}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
+                        }
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.metroListEntrance(index = 2)
                     ) {
                         Text(
                             text = "audio inspection",
@@ -887,25 +913,6 @@ fun SettingsCategoryScreen(
                                     }
                                 )
                             }
-                        }
-                    }
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.metroListEntrance(index = 2)
-                    ) {
-                        Text("active output device", style = metroSettingTitleStyle(), color = colors.onBackground)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.surfaceElevated)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(outputDevice.name, style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                            Text("USB DAC: ${if (outputDevice.isUsbDac) "Connected" else "No"}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
-                            Text("Supported Rates: ${outputDevice.supportedSampleRates.joinToString { "${it / 1000f}kHz" }}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
-                            Text("Max Channels: ${outputDevice.maxChannelCount}", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
                         }
                     }
 
@@ -1322,25 +1329,6 @@ fun SettingsCategoryScreen(
                             onSelect = onSetNotificationActionStyle
                         )
                     }
-
-                    Spacer(Modifier.height(8.dp))
-                    MetroSectionHeader("SLEEP TIMER")
-
-                    MetroDropdownSelector(
-                        label = "default sleep timer",
-                        selectedLabel = defaultSleepTimer.label,
-                        options = DefaultSleepTimerOption.entries,
-                        selectedOption = defaultSleepTimer,
-                        optionLabel = { it.label },
-                        onSelect = onSetDefaultSleepTimer
-                    )
-
-                    MetroToggleSettingRow(
-                        title = "fade out on sleep timer",
-                        subtitle = "Smoothly ramp volume down over the final 10 seconds before pausing",
-                        checked = fadeOutOnSleepTimer,
-                        onCheckedChange = onSetFadeOutOnSleepTimer
-                    )
                 }
 
                 SettingsCategory.LIBRARY -> {
@@ -1629,11 +1617,6 @@ fun SettingsCategoryScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onBackgroundMuted
                         )
-                        Text(
-                            text = "metro hi-res music player",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onBackground
-                        )
                     }
 
                     Column(
@@ -1666,28 +1649,42 @@ fun SettingsCategoryScreen(
                         }
                     }
 
+                    val formattedAboutChangelog = remember(changelogText) {
+                        changelogText?.takeIf { it.isNotBlank() }?.let { AppUpdateManager.formatChangelog(it) }
+                    }
+                    val changelogHeaderLabel = remember(changelogVersionLabel, isChangelogForPendingUpdate) {
+                        val ver = changelogVersionLabel?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
+                        if (isChangelogForPendingUpdate) "WHAT'S NEW · v$ver" else "CHANGELOG · v$ver"
+                    }
+
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .padding(top = 8.dp)
                             .metroListEntrance(index = 3)
                     ) {
-                        MetroSectionHeader("AUDIO ENGINE")
+                        MetroSectionHeader(changelogHeaderLabel)
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.surfaceElevated)
                                 .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("Media3 / ExoPlayer", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                            Text("PCM Pipeline: 32-bit float / 16-bit PCM", style = MaterialTheme.typography.bodyMedium, color = colors.onBackgroundMuted)
-                            Text(
-                                text = "TrueSource Mode: ${if (dspConfig.bitPerfectMode) "Enabled (DSP bypassed)" else "Disabled (DSP active)"}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onBackgroundMuted
-                            )
+                            if (formattedAboutChangelog != null) {
+                                Text(
+                                    text = formattedAboutChangelog,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onBackground
+                                )
+                            } else {
+                                Text(
+                                    text = "Check for updates to load release notes for v${BuildConfig.VERSION_NAME}.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackgroundMuted
+                                )
+                            }
                         }
                     }
 
@@ -1985,7 +1982,6 @@ private fun MetroActionSelectorBox(
 
 @Composable
 private fun BackgroundBatteryUsageSettingRow() {
-    val colors = LocalMetroColors.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isUnrestricted by remember(context) {
@@ -2004,70 +2000,54 @@ private fun BackgroundBatteryUsageSettingRow() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                val launchFallback: () -> Unit = {
-                    val appDetailsIntent = Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null)
-                    ).apply {
-                        if (context !is android.app.Activity) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    }
-                    runCatching { context.startActivity(appDetailsIntent) }
-                        .onFailure {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                        if (context !is android.app.Activity) {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                    }
-                                )
+    val launchBatterySettings: () -> Unit = {
+        val appDetailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        runCatching { context.startActivity(appDetailsIntent) }
+            .onFailure {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                            if (context !is android.app.Activity) {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                         }
-                }
-                if (!isUnrestricted) {
-                    val requestIntent = Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:${context.packageName}")
-                    ).apply {
-                        if (context !is android.app.Activity) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    }
-                    runCatching { context.startActivity(requestIntent) }
-                        .onFailure { launchFallback() }
-                } else {
-                    launchFallback()
+                    )
                 }
             }
-            .padding(vertical = 8.dp)
-    ) {
-        Text(
-            text = "background battery usage",
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.onBackground
-        )
-        Text(
-            text = if (isUnrestricted) {
-                "unrestricted (active)"
-            } else {
-                "optimized — tap to set unrestricted"
-            },
-            style = MaterialTheme.typography.labelLarge,
-            color = if (isUnrestricted) colors.accent else colors.onBackgroundMuted
-        )
-        Text(
-            text = "set to unrestricted so android does not throttle or pause background playback during multitasking or direct usb dac streaming.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onBackgroundMuted
-        )
     }
+
+    MetroToggleSettingRow(
+        title = "background battery usage",
+        subtitle = if (isUnrestricted) {
+            "Unrestricted — prevents Android from throttling background playback or Direct USB DAC streaming"
+        } else {
+            "Optimized — enable to prevent Android from throttling background playback or Direct USB DAC streaming"
+        },
+        checked = isUnrestricted,
+        onCheckedChange = { wantUnrestricted ->
+            if (wantUnrestricted) {
+                val requestIntent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                runCatching { context.startActivity(requestIntent) }
+                    .onFailure { launchBatterySettings() }
+            } else {
+                launchBatterySettings()
+            }
+        }
+    )
 }
 
 @Composable

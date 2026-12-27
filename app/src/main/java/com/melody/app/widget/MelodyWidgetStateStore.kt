@@ -20,12 +20,12 @@ data class MelodyWidgetState(
 
     // Appearance snapshot
     val themeMode: MetroThemeMode = MetroThemeMode.SYSTEM,
-    val amoledPureBlack: Boolean = true,
+    val amoledPureBlack: Boolean = false,
     val accentArgb: Int = DEFAULT_ACCENT_ARGB,
     val controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1
 ) {
     companion object {
-        const val DEFAULT_ACCENT_ARGB = 0xFF1BA1E2.toInt() // MetroAccent.CYAN
+        const val DEFAULT_ACCENT_ARGB = 0xFFA20025.toInt() // MetroAccent.CRIMSON
     }
 }
 
@@ -58,7 +58,7 @@ object MelodyWidgetStateStore {
         val controlStyle = sp.getString(KEY_CONTROL_STYLE, null)
             ?.let { runCatching { NowPlayingControlStyle.valueOf(it) }.getOrNull() }
             ?: NowPlayingControlStyle.WINDOWS_PHONE_8_1
-        val defaultAccent = MetroAccent.CYAN.color.value.let { MelodyWidgetState.DEFAULT_ACCENT_ARGB }
+        val defaultAccent = MetroAccent.CRIMSON.color.value.let { MelodyWidgetState.DEFAULT_ACCENT_ARGB }
 
         return MelodyWidgetState(
             hasTrack = sp.getBoolean(KEY_HAS_TRACK, false),
@@ -71,7 +71,7 @@ object MelodyWidgetStateStore {
             durationMs = sp.getLong(KEY_DURATION_MS, 0L),
             albumArtUri = sp.getString(KEY_ALBUM_ART_URI, null)?.takeIf { it.isNotBlank() },
             themeMode = themeMode,
-            amoledPureBlack = sp.getBoolean(KEY_AMOLED_PURE_BLACK, true),
+            amoledPureBlack = sp.getBoolean(KEY_AMOLED_PURE_BLACK, false),
             accentArgb = sp.getInt(KEY_ACCENT_ARGB, defaultAccent),
             controlStyle = controlStyle
         )

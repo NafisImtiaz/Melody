@@ -164,7 +164,7 @@ fun NowPlayingScreen(
     sleepTimerRemainingSecFlow: StateFlow<Int> = remember { MutableStateFlow(playback.sleepTimerRemainingSec) },
     outputDevice: ActiveOutputDevice,
     dspConfig: DspConfig,
-    showAudioQualityBadge: Boolean = true,
+    showAudioQualityBadge: Boolean = false,
     controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     wp10ButtonPlacement: Wp10ButtonPlacement = Wp10ButtonPlacement.MIDDLE,
     artworkGesturesEnabled: Boolean = true,

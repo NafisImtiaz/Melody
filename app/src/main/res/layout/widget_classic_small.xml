@@ -3,14 +3,14 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FF000000">
+    android:background="#00000000">
 
     <!-- Active State: Full-bleed album art, bottom scrim, top-right Play/Pause -->
     <FrameLayout
         android:id="@+id/classic_small_active_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#FF1A1A1A"
+        android:background="#00000000"
         android:visibility="gone">
 
         <ImageView
@@ -101,7 +101,7 @@
         android:id="@+id/classic_small_idle_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#FF1BA1E2"
+        android:background="#BFA20025"
         android:visibility="visible">
 
         <LinearLayout

@@ -3,7 +3,7 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FF000000"
+    android:background="#BF121212"
     android:gravity="center_vertical"
     android:orientation="horizontal">
 
@@ -12,7 +12,7 @@
         android:id="@+id/widget_accent_bar"
         android:layout_width="3dp"
         android:layout_height="match_parent"
-        android:background="#FF1BA1E2"
+        android:background="#FFA20025"
         android:contentDescription="@null" />
 
     <LinearLayout

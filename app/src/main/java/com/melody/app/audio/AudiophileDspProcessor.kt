@@ -35,7 +35,7 @@ enum class EqMode {
 
 data class DspConfig(
     val bitPerfectMode: Boolean = false,
-    val eqEnabled: Boolean = true,
+    val eqEnabled: Boolean = false,
     val eqMode: EqMode = EqMode.GRAPHIC,
     val bands: List<EqBandConfig> = defaultEqBands(),
     val preAmpDb: Float = 0f,
@@ -135,6 +135,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     private var crossfeedLpCoeff = 0.1
     private var crossfeedLpStateL = 0.0
     private var crossfeedLpStateR = 0.0
+    private var crossfeedWasActive = false
 
     // FFT Spectrum analyzer state (256-point real FFT -> 32 display bins)
     private val fftSize = 256
@@ -356,6 +357,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             encoding == outEncoding
 
         if (isFastPassThrough) {
+            crossfeedWasActive = false
             val copyBytes = frameCount * channels * bytesPerSample
             val srcSlice = inputBuffer.duplicate()
             srcSlice.limit(srcSlice.position() + copyBytes)
@@ -408,6 +410,15 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val leftGain = if (cfg.balance > 0f) (1f - cfg.balance).toDouble() else 1.0
         val rightGain = if (cfg.balance < 0f) (1f + cfg.balance).toDouble() else 1.0
         val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
+        val crossfeedActiveNow = cfLevel > 0.0 && channels >= 2
+        if (crossfeedActiveNow && !crossfeedWasActive) {
+            crossfeedState.reset()
+            crossfeedLpStateL = 0.0
+            crossfeedLpStateR = 0.0
+        }
+        crossfeedWasActive = crossfeedActiveNow
+        val cfDirectGain = if (crossfeedActiveNow) 1.0 / (1.0 + cfLevel) else 1.0
+        val cfCrossGain = if (crossfeedActiveNow) cfLevel * cfDirectGain else 0.0
 
         var activeFilterCount = 0
         if (cfg.eqEnabled && !(cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass)) {
@@ -448,7 +459,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 }
             }
 
-            if (cfLevel > 0.0 && channels >= 2) {
+            if (crossfeedActiveNow) {
                 val cfState = crossfeedState
                 val writeIdx = cfState.writeIdx
                 val delayedL = cfState.bufferL[writeIdx]
@@ -461,9 +472,8 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 crossfeedLpStateL += lpCoeff * (delayedL - crossfeedLpStateL)
                 crossfeedLpStateR += lpCoeff * (delayedR - crossfeedLpStateR)
 
-                val direct = 1.0 - (cfLevel * 0.25)
-                val newL = l * direct + crossfeedLpStateR * cfLevel
-                val newR = r * direct + crossfeedLpStateL * cfLevel
+                val newL = l * cfDirectGain + crossfeedLpStateR * cfCrossGain
+                val newR = r * cfDirectGain + crossfeedLpStateL * cfCrossGain
                 l = newL
                 r = newR
             }
@@ -597,6 +607,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         crossfeedState.reset()
         crossfeedLpStateL = 0.0
         crossfeedLpStateR = 0.0
+        crossfeedWasActive = false
     }
 
     override fun onReset() {

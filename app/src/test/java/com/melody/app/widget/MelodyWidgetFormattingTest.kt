@@ -38,7 +38,7 @@ class MelodyWidgetFormattingTest {
             isSystemDark = false
         )
         assertThat(amoled.isDark).isTrue()
-        assertThat(amoled.backgroundArgb).isEqualTo(0xFF000000.toInt())
+        assertThat(amoled.backgroundArgb).isEqualTo(0xBF000000.toInt())
 
         val elevatedDark = MelodyWidgetFormatting.resolveWidgetPalette(
             themeMode = MetroThemeMode.DARK,
@@ -47,7 +47,7 @@ class MelodyWidgetFormattingTest {
             isSystemDark = false
         )
         assertThat(elevatedDark.isDark).isTrue()
-        assertThat(elevatedDark.backgroundArgb).isEqualTo(0xFF121212.toInt())
+        assertThat(elevatedDark.backgroundArgb).isEqualTo(0xBF121212.toInt())
 
         val light = MelodyWidgetFormatting.resolveWidgetPalette(
             themeMode = MetroThemeMode.LIGHT,
@@ -56,7 +56,7 @@ class MelodyWidgetFormattingTest {
             isSystemDark = true
         )
         assertThat(light.isDark).isFalse()
-        assertThat(light.backgroundArgb).isEqualTo(0xFFFFFFFF.toInt())
+        assertThat(light.backgroundArgb).isEqualTo(0xBFFFFFFF.toInt())
 
         val followSystemLight = MelodyWidgetFormatting.resolveWidgetPalette(
             themeMode = MetroThemeMode.SYSTEM,
@@ -65,6 +65,6 @@ class MelodyWidgetFormattingTest {
             isSystemDark = false
         )
         assertThat(followSystemLight.isDark).isFalse()
-        assertThat(followSystemLight.backgroundArgb).isEqualTo(0xFFFFFFFF.toInt())
+        assertThat(followSystemLight.backgroundArgb).isEqualTo(0xBFFFFFFF.toInt())
     }
 }

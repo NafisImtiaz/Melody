@@ -628,7 +628,6 @@ class MainActivity : ComponentActivity() {
                         visible = currentPlayback.currentTrack != null,
                         playback = currentPlayback,
                         positionMsFlow = vm.positionMs,
-                        showAudioQualityBadge = showAudioQualityBadge,
                         swipeToSkipEnabled = swipeMiniPlayerToSkip,
                         controlStyle = nowPlayingControlStyle,
                         onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,
@@ -742,6 +741,14 @@ class MainActivity : ComponentActivity() {
                                 animationsEnabled = animationsEnabled,
                                 onCancel = { dismissWithAction(vm::onCancelUpdate) },
                                 onIgnoreVersion = { dismissWithAction(vm::onIgnoreUpdateVersion) },
+                                onOpenChangelogs = {
+                                    dismissWithAction {
+                                        vm.onCancelUpdate()
+                                        if (route !is MelodyRoute.SettingsDetail || route.category != SettingsCategory.ABOUT) {
+                                            navigateTo(MelodyRoute.SettingsDetail(SettingsCategory.ABOUT))
+                                        }
+                                    }
+                                },
                                 onPrimaryAction = {
                                     val readyPath = updateState.downloadedApkPath
                                     if (readyPath != null && File(readyPath).exists()) {
@@ -1628,7 +1635,18 @@ class MainActivity : ComponentActivity() {
                                                 artworkCacheSizeBytes = artworkCacheSizeBytes,
                                                 libraryStatusMessage = libraryStatusMessage,
                                                 isCheckingForUpdate = updateState.isChecking,
-                                                updateAboutStatusMessage = updateState.aboutStatusMessage
+                                                updateAboutStatusMessage = updateState.aboutStatusMessage,
+                                                changelogVersionLabel = updateState.release
+                                                    ?.takeIf { it.changelog.isNotBlank() }
+                                                    ?.displayVersion
+                                                    ?: BuildConfig.VERSION_NAME,
+                                                changelogText = updateState.release
+                                                    ?.takeIf { it.changelog.isNotBlank() }
+                                                    ?.changelog
+                                                    ?: updateState.currentVersionChangelog,
+                                                isChangelogForPendingUpdate = updateState.release
+                                                    ?.changelog
+                                                    ?.isNotBlank() == true
                                             ),
                                             callbacks = SettingsCategoryCallbacks(
                                                 onBack = ::navigateBack,
@@ -1742,7 +1760,6 @@ class MainActivity : ComponentActivity() {
                                 vm = vm,
                                 displayedRouteState = displayedRouteState,
                                 homePage = homePage,
-                                showAudioQualityBadge = showAudioQualityBadge,
                                 swipeMiniPlayerToSkip = swipeMiniPlayerToSkip,
                                 nowPlayingControlStyle = nowPlayingControlStyle,
                                 useVerticalAppBar = useVerticalAppBar,
@@ -1871,197 +1888,295 @@ private fun MetroUpdateWindowCard(
     animationsEnabled: Boolean,
     onCancel: () -> Unit,
     onIgnoreVersion: () -> Unit,
+    onOpenChangelogs: () -> Unit,
     onPrimaryAction: () -> Unit
 ) {
     val metroColors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
-    val formattedChangelog = remember(release.changelog) {
-        AppUpdateManager.formatChangelog(release.changelog)
-    }
     val readyFileExists = remember(updateState.downloadedApkPath) {
         updateState.downloadedApkPath?.let { File(it).exists() } == true
     }
     val primaryLabel = when {
-        updateState.isDownloading -> "DOWNLOADING..."
-        readyFileExists -> "INSTALL"
-        else -> "UPDATE NOW"
+        updateState.isDownloading -> "downloading..."
+        readyFileExists -> "install update"
+        else -> "download update"
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(2.dp, metroColors.accent, RectangleShape)
-            .background(metroColors.background, RectangleShape)
-            .verticalScroll(rememberScrollState())
-            .padding(if (isCompactLandscape) 12.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 10.dp)
+            .background(metroColors.appBarBackground, RectangleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "update available",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = metroColors.onBackground
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 )
-                Text(
-                    text = "version ${BuildConfig.VERSION_NAME} to ${release.displayVersion}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = metroColors.accent
+                .padding(
+                    horizontal = 20.dp,
+                    vertical = if (isCompactLandscape) 14.dp else 18.dp
                 )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(metroColors.surfaceElevated, RectangleShape)
-                    .border(1.dp, metroColors.onBackgroundMuted.copy(alpha = 0.25f), RectangleShape)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "changelog",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = metroColors.accent
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(
-                            min = if (isCompactLandscape) 64.dp else 120.dp,
-                            max = if (isCompactLandscape) 130.dp else 280.dp
-                        )
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        text = formattedChangelog,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = metroColors.onBackground
-                    )
-                }
-            }
-
-            if (updateState.isDownloading) {
-                val totalBytes = updateState.totalBytes.coerceAtLeast(0L)
-                val downloadedBytes = updateState.downloadedBytes.coerceAtLeast(0L)
-                val fraction = if (totalBytes > 0L) {
-                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    updateState.downloadProgress.coerceIn(0f, 1f)
-                }
-                val downloadedMb = downloadedBytes / (1024.0 * 1024.0)
-                val totalMb = totalBytes / (1024.0 * 1024.0)
-                Column(
+        ) {
+            if (isCompactLandscape) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .background(metroColors.onBackgroundMuted.copy(alpha = 0.22f), RectangleShape)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(fraction)
-                                .fillMaxHeight()
-                                .background(metroColors.accent, RectangleShape)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (totalBytes > 0L) "${(fraction * 100f).toInt()}%" else "downloading...",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "An update is ready for download",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = metroColors.onBackground,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "version ${BuildConfig.VERSION_NAME} → ${release.displayVersion}",
+                            style = MaterialTheme.typography.titleSmall,
                             color = metroColors.accent
                         )
                         Text(
-                            text = if (totalBytes > 0L) {
-                                String.format("%.1f / %.1f MB", downloadedMb, totalMb)
-                            } else {
-                                String.format("%.1f MB", downloadedMb)
-                            },
+                            text = "A new version of Melody is available. View changelogs in about or download now.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = metroColors.onBackgroundMuted
                         )
+                        MetroUpdateStatusBlock(updateState = updateState)
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        MetroUpdateActionButtons(
+                            primaryLabel = primaryLabel,
+                            isDownloading = updateState.isDownloading,
+                            animationsEnabled = animationsEnabled,
+                            onCancel = onCancel,
+                            onIgnoreVersion = onIgnoreVersion,
+                            onOpenChangelogs = onOpenChangelogs,
+                            onPrimaryAction = onPrimaryAction
+                        )
                     }
                 }
-            }
-
-            if (!updateState.errorMessage.isNullOrBlank()) {
-                Text(
-                    text = updateState.errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = metroColors.accent
-                )
-            }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
+            } else {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .border(2.dp, metroColors.onBackground, RectangleShape)
-                            .metroTilt(enabled = animationsEnabled, onClick = onCancel)
-                            .padding(horizontal = 10.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "later",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = metroColors.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "An update is ready for download",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = metroColors.onBackground
+                        )
+                        Text(
+                            text = "version ${BuildConfig.VERSION_NAME} → ${release.displayVersion}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = metroColors.accent
                         )
                     }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .border(2.dp, metroColors.onBackground, RectangleShape)
-                            .metroTilt(enabled = animationsEnabled, onClick = onIgnoreVersion)
-                            .padding(horizontal = 10.dp)
-                    ) {
-                        Text(
-                            text = "skip this version",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = metroColors.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
 
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .background(metroColors.accent, RectangleShape)
-                        .metroTilt(
-                            enabled = animationsEnabled && !updateState.isDownloading,
-                            onClick = if (!updateState.isDownloading) onPrimaryAction else null
-                        )
-                        .padding(horizontal = 12.dp)
-                ) {
                     Text(
-                        text = primaryLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = metroColors.onAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "A new version of Melody is available. View changelogs in about or download the update now.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = metroColors.onBackgroundMuted
+                    )
+
+                    MetroUpdateStatusBlock(updateState = updateState)
+
+                    MetroUpdateActionButtons(
+                        primaryLabel = primaryLabel,
+                        isDownloading = updateState.isDownloading,
+                        animationsEnabled = animationsEnabled,
+                        onCancel = onCancel,
+                        onIgnoreVersion = onIgnoreVersion,
+                        onOpenChangelogs = onOpenChangelogs,
+                        onPrimaryAction = onPrimaryAction
                     )
                 }
             }
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(metroColors.border)
+        )
+    }
+}
+
+@Composable
+private fun MetroUpdateStatusBlock(
+    updateState: AppUpdateUiState
+) {
+    val metroColors = LocalMetroColors.current
+    if (updateState.isDownloading) {
+        val totalBytes = updateState.totalBytes.coerceAtLeast(0L)
+        val downloadedBytes = updateState.downloadedBytes.coerceAtLeast(0L)
+        val fraction = if (totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            updateState.downloadProgress.coerceIn(0f, 1f)
+        }
+        val downloadedMb = downloadedBytes / (1024.0 * 1024.0)
+        val totalMb = totalBytes / (1024.0 * 1024.0)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(metroColors.miniPlayerProgressTrack, RectangleShape)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .background(metroColors.accent, RectangleShape)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (totalBytes > 0L) "${(fraction * 100f).toInt()}%" else "downloading...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = metroColors.accent
+                )
+                Text(
+                    text = if (totalBytes > 0L) {
+                        String.format("%.1f / %.1f MB", downloadedMb, totalMb)
+                    } else {
+                        String.format("%.1f MB", downloadedMb)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = metroColors.onBackgroundMuted
+                )
+            }
+        }
+    }
+
+    if (!updateState.errorMessage.isNullOrBlank()) {
+        Text(
+            text = updateState.errorMessage,
+            style = MaterialTheme.typography.bodyMedium,
+            color = metroColors.accent
+        )
+    }
+}
+
+@Composable
+private fun MetroUpdateActionButtons(
+    primaryLabel: String,
+    isDownloading: Boolean,
+    animationsEnabled: Boolean,
+    onCancel: () -> Unit,
+    onIgnoreVersion: () -> Unit,
+    onOpenChangelogs: () -> Unit,
+    onPrimaryAction: () -> Unit
+) {
+    val metroColors = LocalMetroColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .border(2.dp, metroColors.onBackground, RectangleShape)
+                    .metroTilt(enabled = animationsEnabled, onClick = onCancel)
+                    .padding(horizontal = 10.dp)
+            ) {
+                Text(
+                    text = "later",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = metroColors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .border(2.dp, metroColors.onBackground, RectangleShape)
+                    .metroTilt(enabled = animationsEnabled, onClick = onIgnoreVersion)
+                    .padding(horizontal = 10.dp)
+            ) {
+                Text(
+                    text = "skip this version",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = metroColors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .border(2.dp, metroColors.onBackground, RectangleShape)
+                    .metroTilt(enabled = animationsEnabled, onClick = onOpenChangelogs)
+                    .padding(horizontal = 10.dp)
+            ) {
+                Text(
+                    text = "changelogs",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = metroColors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .background(
+                        if (isDownloading) metroColors.surfaceElevated else metroColors.accent,
+                        RectangleShape
+                    )
+                    .metroTilt(
+                        enabled = animationsEnabled && !isDownloading,
+                        onClick = if (!isDownloading) onPrimaryAction else null
+                    )
+                    .padding(horizontal = 10.dp)
+            ) {
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isDownloading) metroColors.onBackgroundDisabled else metroColors.onAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -2069,7 +2184,6 @@ private fun HostedMiniPlayerOverlay(
     vm: MelodyViewModel,
     displayedRouteState: androidx.compose.runtime.State<MelodyRoute>,
     homePage: Int,
-    showAudioQualityBadge: Boolean,
     swipeMiniPlayerToSkip: Boolean,
     nowPlayingControlStyle: com.melody.app.ui.metro.NowPlayingControlStyle,
     useVerticalAppBar: Boolean,
@@ -2098,7 +2212,6 @@ private fun HostedMiniPlayerOverlay(
             visible = showMini,
             playback = currentPlayback,
             positionMsFlow = vm.positionMs,
-            showAudioQualityBadge = showAudioQualityBadge,
             swipeToSkipEnabled = swipeMiniPlayerToSkip,
             controlStyle = nowPlayingControlStyle,
             onOpenNowPlaying = onOpenNowPlayingFromMiniPlayer,

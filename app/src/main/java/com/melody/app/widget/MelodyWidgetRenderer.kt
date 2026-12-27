@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import android.view.View
 import android.widget.RemoteViews
@@ -111,12 +112,11 @@ object MelodyWidgetRenderer {
         artworkBitmap: Bitmap?
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_classic_small)
-        views.setInt(R.id.widget_root, "setBackgroundColor", palette.backgroundArgb)
-
         if (state.hasTrack) {
+            views.setInt(R.id.widget_root, "setBackgroundColor", palette.backgroundArgb)
             views.setViewVisibility(R.id.classic_small_active_container, View.VISIBLE)
             views.setViewVisibility(R.id.classic_small_idle_container, View.GONE)
-            views.setInt(R.id.classic_small_active_container, "setBackgroundColor", palette.surfaceElevatedArgb)
+            views.setInt(R.id.classic_small_active_container, "setBackgroundColor", Color.TRANSPARENT)
 
             bindArtwork(views, artworkBitmap, palette.onBackgroundMutedArgb)
 
@@ -137,9 +137,14 @@ object MelodyWidgetRenderer {
                 createLaunchPendingIntent(context, MelodyWidgetContract.WIDGET_DEST_NOW_PLAYING, REQ_LAUNCH_NOW_PLAYING)
             )
         } else {
+            views.setInt(R.id.widget_root, "setBackgroundColor", Color.TRANSPARENT)
             views.setViewVisibility(R.id.classic_small_active_container, View.GONE)
             views.setViewVisibility(R.id.classic_small_idle_container, View.VISIBLE)
-            views.setInt(R.id.classic_small_idle_container, "setBackgroundColor", palette.accentArgb)
+            views.setInt(
+                R.id.classic_small_idle_container,
+                "setBackgroundColor",
+                MelodyWidgetFormatting.applyBackgroundOpacity(palette.accentArgb)
+            )
             views.setTextColor(R.id.classic_small_idle_eyebrow, palette.onAccentMutedArgb)
             views.setInt(R.id.classic_small_idle_icon, "setColorFilter", palette.onAccentArgb)
             views.setTextColor(R.id.classic_small_idle_subtitle, palette.onAccentArgb)

@@ -18,6 +18,8 @@ data class WidgetPalette(
 
 object MelodyWidgetFormatting {
 
+    const val WIDGET_BACKGROUND_ALPHA_MASK = 0xBF000000.toInt() // 75% opacity (191/255)
+
     private const val COLOR_BLACK = 0xFF000000.toInt()
     private const val COLOR_WHITE = 0xFFFFFFFF.toInt()
     private const val COLOR_DARK_BG = 0xFF121212.toInt()
@@ -55,6 +57,9 @@ object MelodyWidgetFormatting {
         return if (luminance > 0.52f) COLOR_BLACK else COLOR_WHITE
     }
 
+    fun applyBackgroundOpacity(argb: Int): Int =
+        WIDGET_BACKGROUND_ALPHA_MASK or (argb and 0x00FFFFFF)
+
     fun resolveWidgetPalette(
         themeMode: MetroThemeMode,
         amoledPureBlack: Boolean,
@@ -66,11 +71,13 @@ object MelodyWidgetFormatting {
             MetroThemeMode.LIGHT -> false
             MetroThemeMode.SYSTEM -> isSystemDark
         }
-        val bg = when {
-            !isDark -> COLOR_WHITE
-            amoledPureBlack -> COLOR_BLACK
-            else -> COLOR_DARK_BG
-        }
+        val bg = applyBackgroundOpacity(
+            when {
+                !isDark -> COLOR_WHITE
+                amoledPureBlack -> COLOR_BLACK
+                else -> COLOR_DARK_BG
+            }
+        )
         val elevated = when {
             !isDark -> COLOR_LIGHT_ELEVATED
             amoledPureBlack -> COLOR_AMOLED_ELEVATED

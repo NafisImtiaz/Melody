@@ -13,26 +13,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -40,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -52,8 +52,6 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.melody.app.audio.BiquadFilter
 import com.melody.app.audio.DspConfig
 import com.melody.app.audio.EqBandConfig
@@ -141,7 +139,11 @@ internal fun ParametricEqPane(
     onToggleEqEnabled: (Boolean) -> Unit,
     onUpdateBand: (Int, (EqBandConfig) -> EqBandConfig) -> Unit,
     onRemoveBand: (Int) -> Unit,
-    onSetParametricPreAmpDb: (Float) -> Unit
+    onSetParametricPreAmpDb: (Float) -> Unit,
+    presets: List<ParametricEqPreset> = emptyList(),
+    onApplyPreset: (ParametricEqPreset) -> Unit = {},
+    onOpenSavedPresetsFlyout: () -> Unit = {},
+    slidersLocked: Boolean = false
 ) {
     val colors = LocalMetroColors.current
     val isCompactLandscape = rememberIsCompactLandscape()
@@ -152,6 +154,15 @@ internal fun ParametricEqPane(
     val peqControlsEnabled = !dspConfig.bitPerfectMode
     val graphActive = dspConfig.eqEnabled && peqIsActiveMode && !dspConfig.bitPerfectMode && !dspConfig.parametricBypass
     val effectiveHeadroom = if (dspConfig.autoPreAmpEnabled && graphActive) autoHeadroomDb else 0f
+    val builtInPresets = remember(presets) { presets.filter { it.isBuiltIn }.ifEmpty { presets } }
+    val savedPresetsCount = remember(presets) { presets.count { !it.isBuiltIn } }
+    val activeBuiltInMatch = remember(builtInPresets, activePresetName) {
+        builtInPresets.firstOrNull { it.name.equals(activePresetName, ignoreCase = true) }
+    }
+    val presetDropdownLabel = activeBuiltInMatch?.name
+        ?: activePresetName?.takeIf { it.isNotBlank() }
+        ?: "custom"
+    var presetMenuExpanded by remember { mutableStateOf(false) }
 
     val topHeaderAndGraph: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp)) {
@@ -209,39 +220,13 @@ internal fun ParametricEqPane(
                 )
             }
 
-            // Mode transparency banner when Graphic EQ is currently active
-            if (!peqIsActiveMode && !dspConfig.bitPerfectMode) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, colors.border, RectangleShape)
-                        .background(colors.surfaceElevated)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = "graphic eq is currently active — adjust any control or tap activate to switch to parametric",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onBackgroundMuted,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "activate",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.accent,
-                        modifier = Modifier.clickable { onSetEqMode(EqMode.PARAMETRIC) }
-                    )
-                }
-            }
-
             // 2. 64-Bit RBJ Frequency Response Graph + status strip
             ParametricResponseGraph(
                 bands = bands,
                 selectedBandIndex = safeSelectedIdx,
                 graphActive = graphActive,
                 controlsEnabled = peqControlsEnabled,
+                dragEnabled = peqControlsEnabled && !slidersLocked,
                 graphHeightDp = if (isCompactLandscape) 152 else 196,
                 onSelectBand = onSelectBand,
                 onDragBand = { idx, newFreq, newGain ->
@@ -286,12 +271,111 @@ internal fun ParametricEqPane(
                 band = selectedBand,
                 bandNumber = safeSelectedIdx + 1,
                 controlsEnabled = peqControlsEnabled,
+                slidersLocked = slidersLocked,
                 manualPreAmpDb = dspConfig.parametricPreAmpDb,
                 autoPreAmpEnabled = dspConfig.autoPreAmpEnabled,
                 autoHeadroomDb = effectiveHeadroom,
                 onUpdateBand = { transform -> onUpdateBand(safeSelectedIdx, transform) },
                 onSetParametricPreAmpDb = onSetParametricPreAmpDb
             )
+
+            // Presets dropdown directly under manual pre-amp slider
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "PRESETS",
+                    style = MetroEyebrowStyle,
+                    color = colors.onBackgroundMuted
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    val dropdownEnabled = peqControlsEnabled && builtInPresets.isNotEmpty()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                2.dp,
+                                if (presetMenuExpanded) colors.accent else colors.border,
+                                RectangleShape
+                            )
+                            .background(colors.surfaceElevated)
+                            .clickable(enabled = dropdownEnabled) {
+                                presetMenuExpanded = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = presetDropdownLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (dropdownEnabled) colors.onBackground else colors.onBackgroundDisabled,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (presetMenuExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "expand presets",
+                            tint = if (dropdownEnabled) colors.onBackgroundMuted else colors.onBackgroundDisabled,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = presetMenuExpanded,
+                        onDismissRequest = { presetMenuExpanded = false },
+                        shape = RectangleShape,
+                        containerColor = colors.surfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth(if (isCompactLandscape) 0.44f else 0.88f)
+                            .border(1.dp, colors.border, RectangleShape)
+                    ) {
+                        builtInPresets.forEach { preset ->
+                            val isSelected = activePresetName.equals(preset.name, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isSelected) colors.accent else colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                onClick = {
+                                    presetMenuExpanded = false
+                                    onApplyPreset(preset)
+                                    onSelectBand(0)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Load saved preset button right below presets dropdown (opens shared bottom flyout)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(2.dp, colors.onBackground, RectangleShape)
+                    .background(colors.surfaceElevated)
+                    .clickable(onClick = onOpenSavedPresetsFlyout)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "load saved preset",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "$savedPresetsCount",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent
+                )
+            }
 
             if (statusBanner != null) {
                 Box(
@@ -357,6 +441,7 @@ private fun ParametricResponseGraph(
     selectedBandIndex: Int,
     graphActive: Boolean,
     controlsEnabled: Boolean,
+    dragEnabled: Boolean,
     graphHeightDp: Int,
     onSelectBand: (Int) -> Unit,
     onDragBand: (Int, Float, Float) -> Unit
@@ -435,8 +520,8 @@ private fun ParametricResponseGraph(
                             }
                         }
                     }
-                    .pointerInput(controlsEnabled) {
-                        if (!controlsEnabled) return@pointerInput
+                    .pointerInput(dragEnabled) {
+                        if (!dragEnabled) return@pointerInput
                         detectDragGestures(
                             onDragStart = { startOffset ->
                                 val w = size.width.toFloat().coerceAtLeast(1f)
@@ -788,6 +873,7 @@ private fun ParametricBandEditor(
     band: EqBandConfig,
     bandNumber: Int,
     controlsEnabled: Boolean,
+    slidersLocked: Boolean,
     manualPreAmpDb: Float,
     autoPreAmpEnabled: Boolean,
     autoHeadroomDb: Float,
@@ -796,6 +882,8 @@ private fun ParametricBandEditor(
 ) {
     val colors = LocalMetroColors.current
     val bandActive = controlsEnabled && band.enabled
+    val bandSlidersEnabled = bandActive && !slidersLocked
+    val preampSliderEnabled = controlsEnabled && !slidersLocked
     val gainSupported = band.type.supportsGain
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -888,12 +976,12 @@ private fun ParametricBandEditor(
                     Text(
                         text = "frequency",
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (bandActive) colors.onBackground else colors.onBackgroundDisabled
+                        color = if (bandSlidersEnabled) colors.onBackground else colors.onBackgroundDisabled
                     )
                     Text(
                         text = formatPeqFreqReadout(band.frequencyHz),
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (bandActive) colors.accent else colors.onBackgroundDisabled
+                        color = if (bandSlidersEnabled) colors.accent else colors.onBackgroundDisabled
                     )
                 }
                 MetroSlider(
@@ -902,7 +990,7 @@ private fun ParametricBandEditor(
                         onUpdateBand { it.copy(frequencyHz = normToFreq(norm)) }
                     },
                     valueRange = 0f..1f,
-                    enabled = bandActive
+                    enabled = bandSlidersEnabled
                 )
             }
 
@@ -916,7 +1004,7 @@ private fun ParametricBandEditor(
                     Text(
                         text = "gain",
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (bandActive && gainSupported) colors.onBackground else colors.onBackgroundDisabled
+                        color = if (bandSlidersEnabled && gainSupported) colors.onBackground else colors.onBackgroundDisabled
                     )
                     Text(
                         text = if (gainSupported) {
@@ -925,8 +1013,8 @@ private fun ParametricBandEditor(
                             "n/a"
                         },
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (bandActive && gainSupported) colors.accent else colors.onBackgroundDisabled,
-                        modifier = Modifier.clickable(enabled = bandActive && gainSupported) {
+                        color = if (bandSlidersEnabled && gainSupported) colors.accent else colors.onBackgroundDisabled,
+                        modifier = Modifier.clickable(enabled = bandSlidersEnabled && gainSupported) {
                             onUpdateBand { it.copy(gainDb = 0f) }
                         }
                     )
@@ -938,7 +1026,7 @@ private fun ParametricBandEditor(
                         onUpdateBand { it.copy(gainDb = snapped) }
                     },
                     valueRange = -PEQ_MAX_GAIN_DB..PEQ_MAX_GAIN_DB,
-                    enabled = bandActive && gainSupported
+                    enabled = bandSlidersEnabled && gainSupported
                 )
             }
 
@@ -952,13 +1040,13 @@ private fun ParametricBandEditor(
                     Text(
                         text = "q factor",
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (bandActive) colors.onBackground else colors.onBackgroundDisabled
+                        color = if (bandSlidersEnabled) colors.onBackground else colors.onBackgroundDisabled
                     )
                     Text(
                         text = String.format(Locale.US, "%.2f", band.q.coerceIn(0.1f, 18.0f)),
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (bandActive) colors.accent else colors.onBackgroundDisabled,
-                        modifier = Modifier.clickable(enabled = bandActive) {
+                        color = if (bandSlidersEnabled) colors.accent else colors.onBackgroundDisabled,
+                        modifier = Modifier.clickable(enabled = bandSlidersEnabled) {
                             val defaultQ = if (band.type == EqFilterType.PEAKING) 1.0f else 0.71f
                             onUpdateBand { it.copy(q = defaultQ) }
                         }
@@ -970,7 +1058,7 @@ private fun ParametricBandEditor(
                         onUpdateBand { it.copy(q = normToQ(norm)) }
                     },
                     valueRange = 0f..1f,
-                    enabled = bandActive
+                    enabled = bandSlidersEnabled
                 )
             }
         }
@@ -994,13 +1082,13 @@ private fun ParametricBandEditor(
                 Text(
                     text = "manual preamp",
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (controlsEnabled) colors.onBackground else colors.onBackgroundDisabled
+                    color = if (preampSliderEnabled) colors.onBackground else colors.onBackgroundDisabled
                 )
                 Text(
                     text = String.format(Locale.US, "%+.1f dB", clampedManual),
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (controlsEnabled) colors.accent else colors.onBackgroundDisabled,
-                    modifier = Modifier.clickable(enabled = controlsEnabled) {
+                    color = if (preampSliderEnabled) colors.accent else colors.onBackgroundDisabled,
+                    modifier = Modifier.clickable(enabled = preampSliderEnabled) {
                         onSetParametricPreAmpDb(0f)
                     }
                 )
@@ -1012,7 +1100,7 @@ private fun ParametricBandEditor(
                     onSetParametricPreAmpDb(snapped)
                 },
                 valueRange = -18f..6f,
-                enabled = controlsEnabled
+                enabled = preampSliderEnabled
             )
             Text(
                 text = if (autoPreAmpEnabled) {
@@ -1029,201 +1117,6 @@ private fun ParametricBandEditor(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onBackgroundMuted
             )
-        }
-    }
-}
-
-@Composable
-internal fun ParametricPresetsSheet(
-    presets: List<ParametricEqPreset>,
-    activePresetName: String?,
-    controlsEnabled: Boolean,
-    onApplyPreset: (ParametricEqPreset) -> Unit,
-    onDeletePreset: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = LocalMetroColors.current
-    val builtIn = remember(presets) { presets.filter { it.isBuiltIn } }
-    val custom = remember(presets) { presets.filterNot { it.isBuiltIn } }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.65f))
-                .clickable(onClick = onDismiss)
-        ) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.75f)
-                    .border(2.dp, colors.border, RectangleShape)
-                    .background(colors.surface)
-                    .clickable(enabled = false) {}
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "PARAMETRIC EQ",
-                            style = MetroEyebrowStyle,
-                            color = colors.onBackgroundMuted
-                        )
-                        Text(
-                            text = "presets",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.onBackground
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .border(2.dp, colors.border, RectangleShape)
-                            .clickable(onClick = onDismiss)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "close parametric presets",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    item(key = "peq_builtin_header") {
-                        Text(
-                            text = "BUILT-IN",
-                            style = MetroEyebrowStyle,
-                            color = colors.accent,
-                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                        )
-                    }
-                    items(builtIn, key = { it.id }) { preset ->
-                        ParametricPresetRow(
-                            preset = preset,
-                            isActive = activePresetName.equals(preset.name, ignoreCase = true),
-                            enabled = controlsEnabled,
-                            onApply = {
-                                onApplyPreset(preset)
-                                onDismiss()
-                            },
-                            onDelete = null
-                        )
-                    }
-
-                    if (custom.isNotEmpty()) {
-                        item(key = "peq_custom_header") {
-                            Text(
-                                text = "SAVED CUSTOM",
-                                style = MetroEyebrowStyle,
-                                color = colors.accent,
-                                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
-                            )
-                        }
-                        items(custom, key = { it.id }) { preset ->
-                            ParametricPresetRow(
-                                preset = preset,
-                                isActive = activePresetName.equals(preset.name, ignoreCase = true),
-                                enabled = controlsEnabled,
-                                onApply = {
-                                    onApplyPreset(preset)
-                                    onDismiss()
-                                },
-                                onDelete = { onDeletePreset(preset.id) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ParametricPresetRow(
-    preset: ParametricEqPreset,
-    isActive: Boolean,
-    enabled: Boolean,
-    onApply: () -> Unit,
-    onDelete: (() -> Unit)?
-) {
-    val colors = LocalMetroColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                width = 2.dp,
-                color = if (isActive) colors.accent else colors.border,
-                shape = RectangleShape
-            )
-            .background(colors.surfaceElevated, RectangleShape)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .weight(1f)
-                .clickable(enabled = enabled, onClick = onApply)
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = preset.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (isActive) colors.accent else colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = String.format(Locale.US, "%d bands · preamp %+.1f dB", preset.bands.size, preset.preAmpDb),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onBackgroundMuted,
-                    maxLines = 1
-                )
-            }
-            if (isActive) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "active",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.accent
-                )
-            }
-        }
-        if (onDelete != null) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(onClick = onDelete)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "delete preset ${preset.name}",
-                    tint = colors.onBackgroundMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
         }
     }
 }

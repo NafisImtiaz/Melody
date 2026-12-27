@@ -86,8 +86,10 @@ private const val SCRIM_MAX_ALPHA = 0.78f
 private const val UNFOLD_DELAY_MS = 140L
 private const val UNFOLD_DURATION_MS = 160
 private const val DISMISS_FADE_MS = 110
+private const val DISMISS_SLIDE_UP_MS = 200
 private const val DISMISS_RESTORE_MS = 180
 private val UNFOLD_EASING = CubicBezierEasing(0.16f, 1.0f, 0.3f, 1.0f)
+private val SLIDE_UP_EASING = CubicBezierEasing(0.45f, 0.0f, 0.85f, 0.55f)
 
 data class MetroMenuOption(
     val label: String,
@@ -138,6 +140,7 @@ fun MetroOverlayHost(
     val bgProgress = remember { Animatable(0f) }
     val panelUnfold = remember { Animatable(0f) }
     val panelAlpha = remember { Animatable(1f) }
+    val updateSlideOut = remember { Animatable(0f) }
 
     var activeContextMenu by remember { mutableStateOf<MetroContextMenuRequest?>(null) }
     var mountedUpdateWindow by remember { mutableStateOf(false) }
@@ -157,6 +160,7 @@ fun MetroOverlayHost(
             try {
                 panelUnfold.snapTo(0f)
                 panelAlpha.snapTo(1f)
+                updateSlideOut.snapTo(0f)
                 if (!animationsEnabled) {
                     bgProgress.snapTo(1f)
                     panelUnfold.snapTo(1f)
@@ -184,6 +188,7 @@ fun MetroOverlayHost(
                         bgProgress.snapTo(0f)
                         panelUnfold.snapTo(0f)
                         panelAlpha.snapTo(1f)
+                        updateSlideOut.snapTo(0f)
                         activeContextMenu = null
                         mountedUpdateWindow = false
                     }
@@ -198,23 +203,38 @@ fun MetroOverlayHost(
         openJob?.cancel()
         dismissJob?.cancel()
         dismissJob = scope.launch {
+            val isUpdateDismiss = mountedUpdateWindow
             try {
                 if (!animationsEnabled) {
-                    panelAlpha.snapTo(0f)
+                    if (isUpdateDismiss) {
+                        updateSlideOut.snapTo(1f)
+                    } else {
+                        panelAlpha.snapTo(0f)
+                    }
                     bgProgress.snapTo(0f)
                 } else {
-                    // Keep panelUnfold at 1f during dismiss
+                    // Slide up the top-anchored update panel; fade out context menu
                     coroutineScope {
                         launch {
-                            panelAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = DISMISS_FADE_MS, easing = LinearEasing)
-                            )
+                            if (isUpdateDismiss) {
+                                updateSlideOut.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = DISMISS_SLIDE_UP_MS, easing = SLIDE_UP_EASING)
+                                )
+                            } else {
+                                panelAlpha.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(durationMillis = DISMISS_FADE_MS, easing = LinearEasing)
+                                )
+                            }
                         }
                         launch {
                             bgProgress.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(durationMillis = DISMISS_RESTORE_MS, easing = FastOutSlowInEasing)
+                                animationSpec = tween(
+                                    durationMillis = if (isUpdateDismiss) DISMISS_SLIDE_UP_MS else DISMISS_RESTORE_MS,
+                                    easing = FastOutSlowInEasing
+                                )
                             )
                         }
                     }
@@ -225,6 +245,7 @@ fun MetroOverlayHost(
                         bgProgress.snapTo(0f)
                         panelUnfold.snapTo(0f)
                         panelAlpha.snapTo(1f)
+                        updateSlideOut.snapTo(0f)
                         activeContextMenu = null
                         mountedUpdateWindow = false
                         isDismissing = false
@@ -480,13 +501,11 @@ fun MetroOverlayHost(
                 }
             }
 
-            // Update window centered inside MetroOverlayHost
+            // Update window anchored to top edge inside MetroOverlayHost (WP8 MessageBox style)
             if (mountedUpdateWindow && updateWindowContent != null) {
                 Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp)
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     Box(
                         modifier = Modifier
@@ -494,6 +513,7 @@ fun MetroOverlayHost(
                             .graphicsLayer {
                                 transformOrigin = TransformOrigin(0.5f, 0f)
                                 scaleY = panelUnfold.value
+                                translationY = -size.height * updateSlideOut.value
                                 alpha = panelAlpha.value
                             }
                     ) {

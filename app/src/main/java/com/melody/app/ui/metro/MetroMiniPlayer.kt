@@ -83,7 +83,6 @@ fun MetroMiniPlayer(
     visible: Boolean,
     playback: PlaybackUiState,
     positionMsFlow: StateFlow<Long>,
-    showAudioQualityBadge: Boolean = true,
     swipeToSkipEnabled: Boolean = true,
     controlStyle: NowPlayingControlStyle = NowPlayingControlStyle.WINDOWS_PHONE_8_1,
     onOpenNowPlaying: () -> Unit,
@@ -374,13 +373,8 @@ fun MetroMiniPlayer(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val subtitleText = if (showAudioQualityBadge) {
-                                        "${currentTrack.artist} · ${currentTrack.format} ${currentTrack.bitDepth}b/${currentTrack.sampleRateHz / 1000f}k"
-                                    } else {
-                                        currentTrack.artist
-                                    }
                                     Text(
-                                        text = subtitleText,
+                                        text = currentTrack.artist,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.miniPlayerSubtitle,
                                         maxLines = 1,

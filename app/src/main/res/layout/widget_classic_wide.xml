@@ -3,7 +3,7 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FF000000"
+    android:background="#BF121212"
     android:orientation="horizontal">
 
     <!-- Left square album art panel -->
@@ -41,7 +41,7 @@
             android:id="@+id/widget_accent_bar"
             android:layout_width="match_parent"
             android:layout_height="2dp"
-            android:background="#FF1BA1E2"
+            android:background="#FFA20025"
             android:contentDescription="@null" />
 
         <LinearLayout
@@ -71,7 +71,7 @@
                     android:letterSpacing="0.10"
                     android:maxLines="1"
                     android:text="MELODY"
-                    android:textColor="#FF1BA1E2"
+                    android:textColor="#FFA20025"
                     android:textSize="11sp" />
 
                 <TextView
