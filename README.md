@@ -1,5 +1,7 @@
 # Melody
 
+![Melody tour](docs/melody-tour.svg)
+
 Melody is a local music player for Android built with Kotlin and Jetpack Compose.
 
 ## Features
