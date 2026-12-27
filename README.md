@@ -32,12 +32,7 @@ that shows you exactly what happens to your music from file to output.
 
 ## Screenshots
 
-<p align="center">
-    <img src="docs/screenshots/collections.svg" width="200" alt="Collections">
-    <img src="docs/screenshots/recently-added.svg" width="200" alt="Recently added">
-    <img src="docs/screenshots/tracks.svg" width="200" alt="Tracks">
-    <img src="docs/screenshots/audio-inspection.svg" width="200" alt="Audio inspection">
-</p>
+![Melody screenshots](docs/screenshots/collage.svg)
 
 ## Features
 
