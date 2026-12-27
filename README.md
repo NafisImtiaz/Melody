@@ -3,10 +3,10 @@
 
 <p align="center">
     <a href="https://github.com/NafisImtiaz/Melody/releases/latest">
-        <img alt="Latest release" src="https://img.shields.io/github/v/release/NafisImtiaz/Melody?color=c00030&style=flat">
+        <img alt="Latest release" src="https://img.shields.io/github/v/release/NafisImtiaz/Melody?color=c00030&style=flat&cacheSeconds=3600">
     </a>
     <a href="https://github.com/NafisImtiaz/Melody/releases">
-        <img alt="Downloads" src="https://img.shields.io/github/downloads/NafisImtiaz/Melody/total?color=c00030&style=flat">
+        <img alt="Downloads" src="https://img.shields.io/github/downloads/NafisImtiaz/Melody/total?color=c00030&style=flat&cacheSeconds=3600">
     </a>
     <img alt="Minimum SDK Version" src="https://img.shields.io/badge/API-26%2B-c00030?style=flat">
     <img alt="Platform" src="https://img.shields.io/badge/platform-Android-c00030?style=flat">
