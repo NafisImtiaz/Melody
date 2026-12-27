@@ -55,15 +55,3 @@ To build a minified release APK:
 ```
 
 The release APK is written to `app/build/outputs/apk/release/`.
-
-## Testing
-
-Run the unit test suite with:
-
-```sh
-./gradlew testDebugUnitTest
-```
-
-## Releases
-
-Pushing a `v*` tag triggers the GitHub Actions workflow in `.github/workflows/release.yml`, which builds the release APK and publishes it to GitHub Releases.
