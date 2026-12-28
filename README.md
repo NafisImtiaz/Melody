@@ -1,5 +1,5 @@
 <h1 align="center"><b>Melody</b></h1>
-<h4 align="center">A Windows Phone–inspired local music player for Android.</h4>
+<h4 align="center">A Windows Phone inspired local music player for Android.</h4>
 
 <p align="center">
     <a href="https://github.com/NafisImtiaz/Melody/releases/latest">
