@@ -34,6 +34,8 @@ data class AudioInspectionState(
     val sourceBitDepth: Int = 0,
     val sourceChannelCount: Int = 0,
     val sourceCodecLabel: String = "[UNKNOWN]",
+    val activeDecoderName: String = "[UNKNOWN]",
+    val activeDecoderLabel: String = "[UNKNOWN]",
     val requestedBitPerfect: Boolean = false,
     val streamSampleRateHz: Int = 0,
     val streamChannelCount: Int = 0,
@@ -100,6 +102,21 @@ object AudioInspectionLogic {
         AudioFormat.ENCODING_PCM_FLOAT -> "float32"
         AudioFormat.ENCODING_INVALID -> "invalid"
         else -> "enc($encoding)"
+    }
+
+    fun formatDecoderLabel(
+        rawName: String?,
+        isRawPcmPassthrough: Boolean = false
+    ): String {
+        val trimmed = rawName?.trim()
+        if (trimmed.isNullOrEmpty() || trimmed == "[UNKNOWN]") {
+            return if (isRawPcmPassthrough) "raw pcm (no decoder)" else "[UNKNOWN]"
+        }
+        return if (trimmed.contains("ffmpeg", ignoreCase = true)) {
+            "ffmpeg ($trimmed)"
+        } else {
+            "mediacodec ($trimmed)"
+        }
     }
 
     fun formatResamplingSummary(

@@ -56,7 +56,8 @@ class LibraryRepository @Inject constructor(
 
     suspend fun rescanLibrary(
         albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
-        onProgress: ((scanned: Int, total: Int) -> Unit)? = null
+        onProgress: ((scanned: Int, total: Int) -> Unit)? = null,
+        forceFullScan: Boolean = false
     ) {
         val hasStoragePermission = scanner.hasStoragePermission()
         val folders = dao.observeSafFolders().first().map { it.treeUri }
@@ -64,20 +65,28 @@ class LibraryRepository @Inject constructor(
         if (!hasStoragePermission && folders.isEmpty()) {
             return
         }
+        val existingByUri = if (forceFullScan) {
+            emptyMap()
+        } else {
+            dao.getAllTracksOnce().associateBy { it.uri }
+        }
         val accessibleSafTrees = HashSet<String>()
+        var upsertedAny = false
         val scanned = scanner.scanAll(
             safTreeUris = folders,
             excludedFolders = excluded,
             albumArtPriority = albumArtPriority,
             onBatch = { batch ->
                 if (batch.isNotEmpty()) {
+                    upsertedAny = true
                     dao.upsertTracksPreservingState(batch)
                 }
             },
             onProgress = onProgress,
-            onAccessibleSafTrees = { accessibleSafTrees.addAll(it) }
+            onAccessibleSafTrees = { accessibleSafTrees.addAll(it) },
+            existingTracksByUri = existingByUri,
+            forceFullScan = forceFullScan
         )
-        TrackArtworkFetcher.clearTrackArtUriCache()
 
         val scannedUris = scanned.mapTo(HashSet(scanned.size)) { it.uri }
         val allExisting = dao.getAllTracksOnce()
@@ -102,6 +111,9 @@ class LibraryRepository @Inject constructor(
             .toList()
         if (staleIds.isNotEmpty()) {
             dao.deleteTracksAndRefsChunked(staleIds)
+        }
+        if (upsertedAny || staleIds.isNotEmpty() || forceFullScan) {
+            TrackArtworkFetcher.clearTrackArtUriCache()
         }
     }
 

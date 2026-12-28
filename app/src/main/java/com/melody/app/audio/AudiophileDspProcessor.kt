@@ -309,7 +309,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         if (!supported) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        val outEncoding = C.ENCODING_PCM_16BIT
+        val outEncoding = C.ENCODING_PCM_FLOAT
         val outFormat = AudioProcessor.AudioFormat(
             inputAudioFormat.sampleRate,
             inputAudioFormat.channelCount,
@@ -362,14 +362,27 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             val srcSlice = inputBuffer.duplicate()
             srcSlice.limit(srcSlice.position() + copyBytes)
             outBuffer.put(srcSlice)
-            if (fftSubscribed && System.nanoTime() - lastFftUpdateNs >= FFT_THROTTLE_NS && encoding == C.ENCODING_PCM_16BIT) {
+            if (fftSubscribed &&
+                System.nanoTime() - lastFftUpdateNs >= FFT_THROTTLE_NS &&
+                (encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_16BIT)
+            ) {
                 val tapSlice = inputBuffer.duplicate().order(inputBuffer.order())
                 tapSlice.limit(tapSlice.position() + copyBytes)
                 for (frame in 0 until frameCount) {
-                    val l = tapSlice.short / 32768.0
-                    val r = if (channels >= 2) tapSlice.short / 32768.0 else l
-                    for (extra in 2 until channels) {
-                        tapSlice.short
+                    val l: Double
+                    val r: Double
+                    if (encoding == C.ENCODING_PCM_FLOAT) {
+                        l = tapSlice.float.toDouble().coerceIn(-1.0, 1.0)
+                        r = if (channels >= 2) tapSlice.float.toDouble().coerceIn(-1.0, 1.0) else l
+                        for (extra in 2 until channels) {
+                            tapSlice.float
+                        }
+                    } else {
+                        l = tapSlice.short / 32768.0
+                        r = if (channels >= 2) tapSlice.short / 32768.0 else l
+                        for (extra in 2 until channels) {
+                            tapSlice.short
+                        }
                     }
                     fftBuffer[fftWritePos++] = ((l + r) * 0.5).toFloat()
                     if (fftWritePos >= fftSize) {

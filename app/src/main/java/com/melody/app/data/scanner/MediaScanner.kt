@@ -16,11 +16,17 @@ import com.kyant.taglib.TagLib
 import com.melody.app.data.db.TrackEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.nio.charset.Charset
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,6 +50,12 @@ class MediaScanner @Inject constructor(
         "front.jpg", "front.jpeg", "front.png", "front.webp",
         "album.jpg", "album.jpeg", "album.png", "album.webp",
         "artwork.jpg", "artwork.jpeg", "artwork.png", "artwork.webp"
+    )
+
+    private data class ScannedItem(
+        val track: TrackEntity,
+        val fileName: String?,
+        val reused: Boolean
     )
 
     fun hasStoragePermission(): Boolean {
@@ -71,25 +83,29 @@ class MediaScanner @Inject constructor(
         albumArtPriority: AlbumArtPriority = AlbumArtPriority.EMBEDDED_FIRST,
         onBatch: (suspend (List<TrackEntity>) -> Unit)? = null,
         onProgress: ((scanned: Int, total: Int) -> Unit)? = null,
-        onAccessibleSafTrees: ((Set<String>) -> Unit)? = null
+        onAccessibleSafTrees: ((Set<String>) -> Unit)? = null,
+        existingTracksByUri: Map<String, TrackEntity> = emptyMap(),
+        forceFullScan: Boolean = false
     ): List<TrackEntity> = withContext(Dispatchers.IO) {
         val normalizedExcludes = excludedFolders.map { it.trimEnd('/').lowercase() }.filter { it.isNotBlank() }
-        fun isExcluded(folderPath: String): Boolean {
+        val isExcluded: (String) -> Boolean = { folderPath ->
             val norm = folderPath.trimEnd('/').lowercase()
-            return normalizedExcludes.any { ex -> norm == ex || norm.startsWith("$ex/") }
+            normalizedExcludes.any { ex -> norm == ex || norm.startsWith("$ex/") }
         }
 
         val result = LinkedHashMap<String, TrackEntity>()
         val seenDedupKeys = HashSet<String>()
         val pendingBatch = ArrayList<TrackEntity>(SCAN_BATCH_SIZE)
+        val folderArtCache = ConcurrentHashMap<String, String>()
 
-        suspend fun acceptTrack(track: TrackEntity, fileName: String?) {
+        suspend fun acceptTrack(item: ScannedItem) {
+            val track = item.track
             if (isExcluded(track.folderPath)) return
             if (result.containsKey(track.uri)) return
-            val dedupKey = buildDedupKey(fileName, track)
+            val dedupKey = buildDedupKey(item.fileName, track)
             if (!seenDedupKeys.add(dedupKey)) return
             result[track.uri] = track
-            if (onBatch != null) {
+            if (!item.reused && onBatch != null) {
                 pendingBatch.add(track)
                 if (pendingBatch.size >= SCAN_BATCH_SIZE) {
                     onBatch(pendingBatch.toList())
@@ -129,25 +145,79 @@ class MediaScanner @Inject constructor(
             }
         }
 
-        for (row in mediaRows) {
-            val scanned = processMediaRow(row, genreById, albumArtPriority)
-            if (scanned != null) {
-                acceptTrack(scanned.first, scanned.second)
+        processConcurrentlyInOrder(
+            items = mediaRows,
+            concurrency = SCAN_CONCURRENCY,
+            probe = { row ->
+                processMediaRow(
+                    row = row,
+                    genreById = genreById,
+                    albumArtPriority = albumArtPriority,
+                    folderArtCache = folderArtCache,
+                    existingTracksByUri = existingTracksByUri,
+                    forceFullScan = forceFullScan,
+                    isExcluded = isExcluded
+                )
+            },
+            onProcessed = { scanned ->
+                if (scanned != null) {
+                    acceptTrack(scanned)
+                }
+                reportProgress()
             }
-            reportProgress()
-        }
-        for (candidate in safCandidates) {
-            val scanned = processSafCandidate(candidate, albumArtPriority)
-            if (scanned != null) {
-                acceptTrack(scanned.first, scanned.second)
+        )
+
+        processConcurrentlyInOrder(
+            items = safCandidates,
+            concurrency = SCAN_CONCURRENCY,
+            probe = { candidate ->
+                processSafCandidate(
+                    candidate = candidate,
+                    albumArtPriority = albumArtPriority,
+                    existingTracksByUri = existingTracksByUri,
+                    forceFullScan = forceFullScan,
+                    isExcluded = isExcluded
+                )
+            },
+            onProcessed = { scanned ->
+                if (scanned != null) {
+                    acceptTrack(scanned)
+                }
+                reportProgress()
             }
-            reportProgress()
-        }
+        )
+
         if (onBatch != null && pendingBatch.isNotEmpty()) {
             onBatch(pendingBatch.toList())
             pendingBatch.clear()
         }
         result.values.toList()
+    }
+
+    private suspend fun <T> processConcurrentlyInOrder(
+        items: List<T>,
+        concurrency: Int,
+        probe: (T) -> ScannedItem?,
+        onProcessed: suspend (ScannedItem?) -> Unit
+    ) {
+        if (items.isEmpty()) return
+        val windowSize = (concurrency * 8).coerceAtLeast(concurrency)
+        val semaphore = Semaphore(concurrency)
+        for (start in items.indices step windowSize) {
+            val end = minOf(start + windowSize, items.size)
+            val chunkResults = coroutineScope {
+                (start until end).map { index ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            probe(items[index])
+                        }
+                    }
+                }.awaitAll()
+            }
+            for (item in chunkResults) {
+                onProcessed(item)
+            }
+        }
     }
 
     private fun buildDedupKey(fileName: String?, track: TrackEntity): String {
@@ -268,6 +338,20 @@ class MediaScanner @Inject constructor(
         return match?.let { Uri.fromFile(it).toString() }
     }
 
+    private fun findFolderArtUriCached(
+        folderPath: String,
+        cache: ConcurrentHashMap<String, String>
+    ): String? {
+        if (folderPath.isBlank()) return null
+        val cached = cache[folderPath]
+        if (cached != null) {
+            return cached.ifEmpty { null }
+        }
+        val resolved = findFolderArtUri(folderPath)
+        cache.putIfAbsent(folderPath, resolved ?: "")
+        return resolved
+    }
+
     private data class RawMediaRow(
         val id: Long,
         val title: String?,
@@ -284,6 +368,8 @@ class MediaScanner @Inject constructor(
         val fileName: String,
         val extLower: String,
         val dateAddedSec: Long,
+        val dateModifiedSec: Long,
+        val fileSizeBytes: Long,
         val isMusic: Boolean
     )
 
@@ -293,7 +379,9 @@ class MediaScanner @Inject constructor(
         val extLower: String,
         val folderPath: String,
         val albumFallback: String,
-        val folderArtUri: String?
+        val folderArtUri: String?,
+        val dateModifiedSec: Long = 0L,
+        val fileSizeBytes: Long = 0L
     )
 
     private fun snapshotMediaStoreRows(): List<RawMediaRow> {
@@ -309,6 +397,8 @@ class MediaScanner @Inject constructor(
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.IS_MUSIC,
             MediaStore.Audio.Media.DISPLAY_NAME
         )
@@ -335,6 +425,8 @@ class MediaScanner @Inject constructor(
             val durCol = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
             val dataCol = c.getColumnIndex(MediaStore.Audio.Media.DATA)
             val addedCol = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val modifiedCol = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val sizeCol = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
             val isMusicCol = c.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
             val displayNameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
             val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -377,6 +469,8 @@ class MediaScanner @Inject constructor(
                             fileName = fileName,
                             extLower = extLower,
                             dateAddedSec = if (addedCol >= 0) c.getLong(addedCol) else 0L,
+                            dateModifiedSec = if (modifiedCol >= 0) c.getLong(modifiedCol).coerceAtLeast(0L) else 0L,
+                            fileSizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L,
                             isMusic = isMusic
                         )
                     )
@@ -389,9 +483,15 @@ class MediaScanner @Inject constructor(
     private fun processMediaRow(
         row: RawMediaRow,
         genreById: Map<Long, String>,
-        albumArtPriority: AlbumArtPriority
-    ): Pair<TrackEntity, String?>? = runCatching {
+        albumArtPriority: AlbumArtPriority,
+        folderArtCache: ConcurrentHashMap<String, String>,
+        existingTracksByUri: Map<String, TrackEntity>,
+        forceFullScan: Boolean,
+        isExcluded: (String) -> Boolean
+    ): ScannedItem? = runCatching {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val folderPath = File(row.path).parent ?: "/"
+        if (isExcluded(folderPath)) return@runCatching null
         val isDsd = row.extLower == "dsf" || row.extLower == "dff"
         val resolvedGenre = row.genre.orEmpty().ifBlank { genreById[row.id].orEmpty() }.ifBlank { "Unknown Genre" }
         val uri = ContentUris.withAppendedId(collection, row.id)
@@ -403,8 +503,7 @@ class MediaScanner @Inject constructor(
             Uri.parse("content://media/external/audio/albumart"),
             row.albumId
         ).toString()
-        val folderPath = File(row.path).parent ?: "/"
-        val folderArtUri = if (row.path.isNotBlank()) findFolderArtUri(folderPath) else null
+        val folderArtUri = if (row.path.isNotBlank()) findFolderArtUriCached(folderPath, folderArtCache) else null
         val artUri = TrackArtworkFetcher.buildUri(
             trackUri = uri,
             folderArtUri = folderArtUri,
@@ -416,6 +515,26 @@ class MediaScanner @Inject constructor(
             val lrcFile = File(row.path.substringBeforeLast('.') + ".lrc")
             if (lrcFile.exists()) lrcFile.absolutePath else null
         } else null
+
+        val uriString = uri.toString()
+        val existing = existingTracksByUri[uriString]
+        if (canReuseExistingTrack(
+                existing = existing,
+                forceFullScan = forceFullScan,
+                rowDateModifiedSec = row.dateModifiedSec,
+                rowFileSizeBytes = row.fileSizeBytes,
+                expectedFolderPath = folderPath,
+                isFolderExcluded = false,
+                expectedAlbumArtUri = artUri,
+                expectedSidecarLrcPath = lrcCandidate
+            )
+        ) {
+            return@runCatching ScannedItem(
+                track = existing!!,
+                fileName = row.fileName,
+                reused = true
+            )
+        }
 
         val tagMeta = readTagLibMetadata(uri)
         val dsfMeta = when (ext) {
@@ -442,9 +561,9 @@ class MediaScanner @Inject constructor(
             ?: row.artist
             ?: "Unknown Artist"
 
-        Pair(
-            TrackEntity(
-                uri = uri.toString(),
+        ScannedItem(
+            track = TrackEntity(
+                uri = uriString,
                 title = tagMeta?.title?.takeIf { it.isNotBlank() }
                     ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
                     ?: row.title
@@ -478,9 +597,12 @@ class MediaScanner @Inject constructor(
                 folderPath = folderPath,
                 albumArtUri = artUri,
                 lrcPath = lrcCandidate,
-                dateAddedSec = row.dateAddedSec
+                dateAddedSec = row.dateAddedSec,
+                dateModifiedSec = row.dateModifiedSec,
+                fileSizeBytes = row.fileSizeBytes
             ),
-            row.fileName
+            fileName = row.fileName,
+            reused = false
         )
     }.getOrNull()
 
@@ -528,6 +650,10 @@ class MediaScanner @Inject constructor(
                         val name = file.name ?: return@runCatching
                         val ext = name.substringAfterLast('.', "").lowercase()
                         if (ext !in audioExtensions) return@runCatching
+                        val dateModifiedSec = (runCatching { file.lastModified() }.getOrDefault(0L) / 1000L)
+                            .coerceAtLeast(0L)
+                        val fileSizeBytes = runCatching { file.length() }.getOrDefault(0L)
+                            .coerceAtLeast(0L)
                         out.add(
                             SafCandidate(
                                 file = file,
@@ -535,7 +661,9 @@ class MediaScanner @Inject constructor(
                                 extLower = ext,
                                 folderPath = folderPath,
                                 albumFallback = albumFallback,
-                                folderArtUri = folderArt
+                                folderArtUri = folderArt,
+                                dateModifiedSec = dateModifiedSec,
+                                fileSizeBytes = fileSizeBytes
                             )
                         )
                     }
@@ -546,12 +674,41 @@ class MediaScanner @Inject constructor(
 
     private fun processSafCandidate(
         candidate: SafCandidate,
-        albumArtPriority: AlbumArtPriority
-    ): Pair<TrackEntity, String?>? = runCatching {
+        albumArtPriority: AlbumArtPriority,
+        existingTracksByUri: Map<String, TrackEntity>,
+        forceFullScan: Boolean,
+        isExcluded: (String) -> Boolean
+    ): ScannedItem? = runCatching {
+        if (isExcluded(candidate.folderPath)) return@runCatching null
         val file = candidate.file
         if (!runCatching { file.exists() }.getOrDefault(false)) return@runCatching null
         val name = candidate.name
         val ext = candidate.extLower
+        val artUri = TrackArtworkFetcher.buildUri(
+            trackUri = file.uri,
+            folderArtUri = candidate.folderArtUri,
+            mediaStoreArtUri = null,
+            priority = albumArtPriority
+        )
+        val uriString = file.uri.toString()
+        val existing = existingTracksByUri[uriString]
+        if (canReuseExistingTrack(
+                existing = existing,
+                forceFullScan = forceFullScan,
+                rowDateModifiedSec = candidate.dateModifiedSec,
+                rowFileSizeBytes = candidate.fileSizeBytes,
+                expectedFolderPath = candidate.folderPath,
+                isFolderExcluded = false,
+                expectedAlbumArtUri = artUri,
+                expectedSidecarLrcPath = null
+            )
+        ) {
+            return@runCatching ScannedItem(
+                track = existing!!,
+                fileName = name,
+                reused = true
+            )
+        }
         val tagMeta = readTagLibMetadata(file.uri)
         val dsfMeta = when (ext) {
             "dsf" -> probeDsfMetadata(file.uri)
@@ -571,15 +728,9 @@ class MediaScanner @Inject constructor(
         val resolvedArtist = tagMeta?.artist?.takeIf { it.isNotBlank() }
             ?: dsfMeta?.artist?.takeIf { it.isNotBlank() }
             ?: "Unknown Artist"
-        val artUri = TrackArtworkFetcher.buildUri(
-            trackUri = file.uri,
-            folderArtUri = candidate.folderArtUri,
-            mediaStoreArtUri = null,
-            priority = albumArtPriority
-        )
-        Pair(
-            TrackEntity(
-                uri = file.uri.toString(),
+        ScannedItem(
+            track = TrackEntity(
+                uri = uriString,
                 title = tagMeta?.title?.takeIf { it.isNotBlank() }
                     ?: dsfMeta?.title?.takeIf { it.isNotBlank() }
                     ?: name.substringBeforeLast('.'),
@@ -608,9 +759,12 @@ class MediaScanner @Inject constructor(
                 bitrateKbps = props.bitrateKbps,
                 format = dsfMeta?.formatLabel ?: ext.uppercase(),
                 folderPath = candidate.folderPath,
-                albumArtUri = artUri
+                albumArtUri = artUri,
+                dateModifiedSec = candidate.dateModifiedSec,
+                fileSizeBytes = candidate.fileSizeBytes
             ),
-            name
+            fileName = name,
+            reused = false
         )
     }.getOrNull()
 
@@ -974,7 +1128,32 @@ class MediaScanner @Inject constructor(
 
     companion object {
         private const val SCAN_BATCH_SIZE = 50
+        private const val SCAN_CONCURRENCY = 4
         private const val MAX_SAF_TREE_DEPTH = 32
         private const val MAX_DFF_PROP_BYTES = 64L * 1024L
+
+        internal fun canReuseExistingTrack(
+            existing: TrackEntity?,
+            forceFullScan: Boolean,
+            rowDateModifiedSec: Long,
+            rowFileSizeBytes: Long,
+            expectedFolderPath: String,
+            isFolderExcluded: Boolean,
+            expectedAlbumArtUri: String?,
+            expectedSidecarLrcPath: String?
+        ): Boolean {
+            if (forceFullScan) return false
+            if (existing == null) return false
+            if (isFolderExcluded) return false
+            if (existing.dateModifiedSec <= 0L || existing.fileSizeBytes <= 0L) return false
+            if (rowDateModifiedSec != existing.dateModifiedSec || rowFileSizeBytes != existing.fileSizeBytes) return false
+            if (existing.sampleRateHz <= 0) return false
+            if (existing.cueEndMs != 0L) return false
+            if (existing.folderPath != expectedFolderPath) return false
+            if (existing.albumArtUri != expectedAlbumArtUri) return false
+            val isUserSavedLrc = existing.lrcPath?.contains("/lyrics/track_") == true
+            if (!isUserSavedLrc && existing.lrcPath != expectedSidecarLrcPath) return false
+            return true
+        }
     }
 }

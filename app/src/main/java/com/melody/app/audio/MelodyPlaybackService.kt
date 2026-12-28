@@ -100,10 +100,19 @@ class MelodyPlaybackService : MediaLibraryService() {
     private lateinit var player: ExoPlayer
     private lateinit var sessionPlayer: DirectUsbSessionPlayer
     private var usbAudioSink: UsbAudioSink? = null
+    private val shuffleCoordinator = QueueShuffleCoordinator()
+    private var activeDecoderPriority: AudioDecoderPriority = AudioDecoderPriority.MEDIA_CODEC
+    private var isSwappingPlayer = false
     private lateinit var audioManager: AudioManager
     private lateinit var usbManager: UsbManager
     private lateinit var directUsbWakeLock: DirectUsbWakeLockController
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private data class PlayerStack(
+        val player: ExoPlayer,
+        val sessionPlayer: DirectUsbSessionPlayer,
+        val usbAudioSink: UsbAudioSink?
+    )
 
     private var currentSettings = PlaybackEngineSettings()
     private var pausedByFocusLoss = false
@@ -321,6 +330,29 @@ class MelodyPlaybackService : MediaLibraryService() {
             }
         })
 
+        currentSettings = playbackSettingsManager.settings.value
+        val initialStack = buildPlayerStack(currentSettings.decoderPriority)
+        player = initialStack.player
+        sessionPlayer = initialStack.sessionPlayer
+        usbAudioSink = initialStack.usbAudioSink
+        activeDecoderPriority = currentSettings.decoderPriority
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
+            .setBitmapLoader(CacheBitmapLoader(MelodyArtworkBitmapLoader(this)))
+            .build()
+        refreshNotificationCustomLayout()
+
+        registerDeviceConnectReceiver()
+        observePlaybackSettings()
+        observeSleepTimerCommands()
+        observeReprepareTrigger()
+        observeDirectUsbVolumeChanges()
+        observeUsbRouteChanges()
+        startCrossfadeLoop()
+    }
+
+    private fun buildPlayerStack(decoderPriority: AudioDecoderPriority): PlayerStack {
+        var builtUsbAudioSink: UsbAudioSink? = null
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -353,7 +385,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                     .setPcmBufferMultiplicationFactor(PCM_BUFFER_MULTIPLICATION_FACTOR)
                     .build()
                 val baseSink = DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false)
+                    .setEnableFloatOutput(true)
                     .setAudioProcessorChain(dspOnlyChain)
                     .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
                     .build()
@@ -384,7 +416,9 @@ class MelodyPlaybackService : MediaLibraryService() {
                             directUsbVolumeController.state.value.mode == DirectUsbVolumeMode.HARDWARE_UAC2
                         },
                         onDirectUsbStateChanged = { active, rateHz, channels, bitDepth ->
-                            handleDirectUsbStateChanged(active, rateHz, channels, bitDepth)
+                            if (usbAudioSink === builtUsbAudioSink) {
+                                handleDirectUsbStateChanged(active, rateHz, channels, bitDepth)
+                            }
                         },
                         digitalGainProvider = {
                             directUsbVolumeController.getDigitalLinearGain(dspProcessor.dopPassthroughActive)
@@ -392,7 +426,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                         isDopActiveProvider = {
                             dspProcessor.dopPassthroughActive
                         }
-                    ).also { usbAudioSink = it }
+                    ).also { builtUsbAudioSink = it }
                 } else {
                     bitPerfectSink
                 }
@@ -401,13 +435,13 @@ class MelodyPlaybackService : MediaLibraryService() {
                     volumeController = directUsbVolumeController,
                     isDirectUsbActiveProvider = {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                            usbAudioSink?.isDirectUsbActive == true
+                            builtUsbAudioSink?.isDirectUsbActive == true
                     },
                     isDopActive = { dspProcessor.dopPassthroughActive },
                     applyUpstreamDigitalGain = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 )
             }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        }.setExtensionRendererMode(extensionRendererModeFor(decoderPriority))
 
         val defaultExtractorsFactory = DefaultExtractorsFactory()
         val qualityProvider = { currentSettings.dsdConversionQuality }
@@ -463,36 +497,50 @@ class MelodyPlaybackService : MediaLibraryService() {
             .build()
         val loadControl: LoadControl = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             UsbAudioSink.wrapLoadControl(baseLoadControl) {
-                usbAudioSink?.isNativeEngineActive == true
+                builtUsbAudioSink?.isNativeEngineActive == true
             }
         } else {
             baseLoadControl
         }
 
-        player = ExoPlayer.Builder(this, renderersFactory)
+        val builtPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this, dsfExtractorsFactory))
             .setLoadControl(loadControl)
-            .setAudioAttributes(mediaAudioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
+            .setAudioAttributes(mediaAudioAttributes, currentSettings.audioFocusMode == AudioFocusMode.DUCK)
+            .setHandleAudioBecomingNoisy(currentSettings.pauseOnDisconnect)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            usbAudioSink?.attachToPlayer(player)
+        builtPlayer.pauseAtEndOfMediaItems = currentSettings.pauseAtEndOfCurrentTrack
+        if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
+            val targetSpeed = currentSettings.playbackSpeed.coerceIn(0.5f, 2.0f)
+            if (targetSpeed != 1.0f) {
+                builtPlayer.playbackParameters = PlaybackParameters(targetSpeed)
+            }
         }
 
-        player.addListener(object : Player.Listener {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builtUsbAudioSink?.attachToPlayer(builtPlayer)
+        }
+
+        builtPlayer.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 dspProcessor.resetBlockCounters()
                 playbackSettingsManager.updateStreamTelemetry {
-                    it.copy(underrunCount = 0, playerVolume = player.volume)
+                    it.copy(
+                        underrunCount = 0,
+                        playerVolume = builtPlayer.volume,
+                        activeDecoderName = if (mediaItem == null) "[UNKNOWN]" else it.activeDecoderName
+                    )
                 }
-                if (currentSettings.resetSpeedOnNextTrack &&
+                if (!isSwappingPlayer &&
+                    currentSettings.resetSpeedOnNextTrack &&
                     !currentSettings.bitPerfectMode &&
                     !dspProcessor.dopPassthroughActive &&
                     currentSettings.playbackSpeed != 1.0f
                 ) {
-                    player.playbackParameters = PlaybackParameters(1.0f)
+                    builtPlayer.playbackParameters = PlaybackParameters(1.0f)
                     playbackSettingsManager.update { it.copy(playbackSpeed = 1.0f) }
                 }
                 syncCurrentTrackFavouriteForNotification(mediaItem)
@@ -500,9 +548,10 @@ class MelodyPlaybackService : MediaLibraryService() {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     if (!currentSettings.gaplessPlayback) {
                         serviceScope.launch {
-                            player.pause()
+                            if (player !== builtPlayer) return@launch
+                            builtPlayer.pause()
                             delay(220L)
-                            if (!pausedByFocusLoss) player.play()
+                            if (player === builtPlayer && !pausedByFocusLoss) builtPlayer.play()
                         }
                     }
                     val cfMs = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
@@ -510,16 +559,18 @@ class MelodyPlaybackService : MediaLibraryService() {
                     } else 0L
                     if (cfMs > 0L) {
                         fadeInUntilMs = System.currentTimeMillis() + cfMs
-                        player.volume = 0f
+                        builtPlayer.volume = 0f
                     }
                 }
             }
 
             override fun onVolumeChanged(volume: Float) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 playbackSettingsManager.updateStreamTelemetry { it.copy(playerVolume = volume) }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!::player.isInitialized || player !== builtPlayer || isSwappingPlayer) return
                 updateDirectUsbWakeLock(isPlaying = isPlaying)
                 if (isPlaying && isDirectUsbSessionActive()) {
                     mediaLibrarySession?.let { session ->
@@ -533,9 +584,10 @@ class MelodyPlaybackService : MediaLibraryService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!::player.isInitialized || player !== builtPlayer || isSwappingPlayer) return
                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     updateDirectUsbWakeLock(isPlaying = false)
-                    if (playbackState == Player.STATE_IDLE && player.mediaItemCount == 0) {
+                    if (playbackState == Player.STATE_IDLE && builtPlayer.mediaItemCount == 0) {
                         clearWidgetPlaybackState()
                     } else if (playbackState == Player.STATE_ENDED) {
                         pushWidgetPlayingState(false)
@@ -544,20 +596,47 @@ class MelodyPlaybackService : MediaLibraryService() {
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 refreshNotificationCustomLayout()
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 refreshNotificationCustomLayout()
             }
         })
 
-        player.addAnalyticsListener(object : AnalyticsListener {
+        builtPlayer.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                if (!::player.isInitialized || player !== builtPlayer) return
+                playbackSettingsManager.updateStreamTelemetry {
+                    it.copy(activeDecoderName = decoderName.takeIf { n -> n.isNotBlank() } ?: "[UNKNOWN]")
+                }
+            }
+
+            override fun onAudioDecoderReleased(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String
+            ) {
+                if (!::player.isInitialized || player !== builtPlayer) return
+                if (builtPlayer.playbackState == Player.STATE_IDLE || builtPlayer.mediaItemCount == 0) {
+                    playbackSettingsManager.updateStreamTelemetry {
+                        it.copy(activeDecoderName = "[UNKNOWN]")
+                    }
+                }
+            }
+
             override fun onAudioInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?
             ) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 val bitDepth = when (format.pcmEncoding) {
                     C.ENCODING_PCM_8BIT -> 8
                     C.ENCODING_PCM_16BIT -> 16
@@ -570,13 +649,15 @@ class MelodyPlaybackService : MediaLibraryService() {
                     ?.takeIf { it.isNotBlank() }
                     ?: format.codecs?.takeIf { it.isNotBlank() }
                     ?: "[UNKNOWN]"
+                val isRawAudio = format.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_RAW
                 playbackSettingsManager.updateStreamTelemetry {
                     it.copy(
                         sourceSampleRateHz = format.sampleRate.coerceAtLeast(0),
                         sourceChannelCount = format.channelCount.coerceAtLeast(0),
                         sourceBitDepth = bitDepth,
                         sourceCodecLabel = codec,
-                        isDsdPcmConverted = if (format.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_RAW) it.isDsdPcmConverted else false
+                        activeDecoderName = if (isRawAudio) "[UNKNOWN]" else it.activeDecoderName,
+                        isDsdPcmConverted = if (isRawAudio) it.isDsdPcmConverted else false
                     )
                 }
             }
@@ -585,6 +666,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                 eventTime: AnalyticsListener.EventTime,
                 audioTrackConfig: AudioSink.AudioTrackConfig
             ) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 val encLabel = when (audioTrackConfig.encoding) {
                     C.ENCODING_PCM_FLOAT -> "float32"
                     C.ENCODING_PCM_24BIT -> "pcm24"
@@ -607,7 +689,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                         streamEncoding = androidEncoding,
                         streamEncodingLabel = encLabel,
                         audioTrackBufferBytes = audioTrackConfig.bufferSize.coerceAtLeast(0),
-                        playerVolume = player.volume
+                        playerVolume = builtPlayer.volume
                     )
                 }
             }
@@ -618,6 +700,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                 bufferSizeMs: Long,
                 elapsedSinceLastFeedMs: Long
             ) {
+                if (!::player.isInitialized || player !== builtPlayer) return
                 playbackSettingsManager.updateStreamTelemetry {
                     it.copy(underrunCount = it.underrunCount + 1)
                 }
@@ -625,8 +708,8 @@ class MelodyPlaybackService : MediaLibraryService() {
             }
         })
 
-        sessionPlayer = DirectUsbSessionPlayer(
-            wrappedPlayer = player,
+        val builtSessionPlayer = DirectUsbSessionPlayer(
+            wrappedPlayer = builtPlayer,
             directUsbVolumeController = directUsbVolumeController,
             isDirectUsbActiveProvider = { isDirectUsbSessionActive() },
             onPlayIntercept = {
@@ -645,7 +728,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                     !currentSettings.bitPerfectMode &&
                     !dspProcessor.dopPassthroughActive &&
                     playbackSettingsManager.sleepTimerVolumeGain.value > 0.01f &&
-                    player.isPlaying
+                    builtPlayer.isPlaying
                 ) {
                     performFadePause()
                     true
@@ -655,20 +738,15 @@ class MelodyPlaybackService : MediaLibraryService() {
             },
             onShuffleModeChanged = {
                 refreshNotificationCustomLayout()
-            }
+            },
+            shuffleCoordinator = shuffleCoordinator
         )
-        mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
-            .setBitmapLoader(CacheBitmapLoader(MelodyArtworkBitmapLoader(this)))
-            .build()
-        refreshNotificationCustomLayout()
 
-        registerDeviceConnectReceiver()
-        observePlaybackSettings()
-        observeSleepTimerCommands()
-        observeReprepareTrigger()
-        observeDirectUsbVolumeChanges()
-        observeUsbRouteChanges()
-        startCrossfadeLoop()
+        return PlayerStack(
+            player = builtPlayer,
+            sessionPlayer = builtSessionPlayer,
+            usbAudioSink = builtUsbAudioSink
+        )
     }
 
     private fun updateDopExtractorState(owner: Any, active: Boolean) {
@@ -729,15 +807,12 @@ class MelodyPlaybackService : MediaLibraryService() {
                 val bitPerfectChanged = settings.bitPerfectMode != prevSettings.bitPerfectMode
                 val directUsbChanged = settings.directUsbDriverEnabled != prevSettings.directUsbDriverEnabled
                 val dsdOutputModeChanged = settings.dsdOutputMode != prevSettings.dsdOutputMode
+                val decoderPriorityChanged = settings.decoderPriority != activeDecoderPriority
                 val focusChanged = settings.audioFocusMode != prevSettings.audioFocusMode
                 val notifStyleChanged = settings.notificationActionStyle != prevSettings.notificationActionStyle
                 val speedChanged = settings.playbackSpeed != prevSettings.playbackSpeed
                 val pauseAtEndChanged = settings.pauseAtEndOfCurrentTrack != prevSettings.pauseAtEndOfCurrentTrack
                 currentSettings = settings
-                player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
-                if (pauseAtEndChanged) {
-                    player.pauseAtEndOfMediaItems = settings.pauseAtEndOfCurrentTrack
-                }
 
                 val wasDirectUsbActive = prevSettings.bitPerfectMode && prevSettings.directUsbDriverEnabled
                 val directUsbActiveNow = settings.bitPerfectMode && settings.directUsbDriverEnabled
@@ -757,6 +832,9 @@ class MelodyPlaybackService : MediaLibraryService() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         usbAudioSink?.disconnectAndReleaseToKernel()
                     }
+                    if (decoderPriorityChanged) {
+                        swapPlayerForDecoderPriority(settings, prepareImmediately = false)
+                    }
                     sessionPlayer.notifyDeviceInfoAndVolumeChanged()
                     if (!settings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
                         usbDacManager.resetBitPerfectRoute()
@@ -774,6 +852,15 @@ class MelodyPlaybackService : MediaLibraryService() {
                             player.playWhenReady = wasPlaying
                         }
                     }
+                } else if (decoderPriorityChanged) {
+                    directUsbReleaseJob?.cancel()
+                    if ((bitPerfectChanged || directUsbChanged || dsdOutputModeChanged) &&
+                        !settings.bitPerfectMode &&
+                        !dspProcessor.dopPassthroughActive
+                    ) {
+                        usbDacManager.resetBitPerfectRoute()
+                    }
+                    swapPlayerForDecoderPriority(settings, prepareImmediately = true)
                 } else if (bitPerfectChanged || directUsbChanged || dsdOutputModeChanged) {
                     if (!settings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
                         usbDacManager.resetBitPerfectRoute()
@@ -781,7 +868,12 @@ class MelodyPlaybackService : MediaLibraryService() {
                     reprepareActivePlayer()
                 }
 
-                if (focusChanged) {
+                player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
+                if (pauseAtEndChanged) {
+                    player.pauseAtEndOfMediaItems = settings.pauseAtEndOfCurrentTrack
+                }
+
+                if (focusChanged && !decoderPriorityChanged) {
                     applyAudioFocusMode(settings.audioFocusMode)
                 }
 
@@ -805,6 +897,88 @@ class MelodyPlaybackService : MediaLibraryService() {
                     refreshNotificationCustomLayout()
                 }
             }
+        }
+    }
+
+    private fun swapPlayerForDecoderPriority(
+        settings: PlaybackEngineSettings,
+        prepareImmediately: Boolean
+    ) {
+        val oldPlayer = player
+        val oldSessionPlayer = sessionPlayer
+        val oldUsbAudioSink = usbAudioSink
+
+        pauseResumeFadeSeq++
+        pauseResumeFadeJob?.cancel()
+        isPauseResumeFading = false
+        fadeInUntilMs = 0L
+
+        val savedItemCount = oldPlayer.mediaItemCount
+        val savedItems = if (savedItemCount > 0) {
+            List(savedItemCount) { idx -> oldPlayer.getMediaItemAt(idx) }
+        } else {
+            emptyList()
+        }
+        val savedIndex = if (savedItems.isNotEmpty()) {
+            oldPlayer.currentMediaItemIndex.coerceIn(0, savedItems.lastIndex)
+        } else {
+            0
+        }
+        val savedPosition = if (savedItems.isNotEmpty()) {
+            oldPlayer.currentPosition.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val savedPlayWhenReady = oldPlayer.playWhenReady
+        val savedRepeatMode = oldPlayer.repeatMode
+        val savedShuffleModeEnabled = oldSessionPlayer.shuffleModeEnabled
+        val savedPlaybackParameters = oldPlayer.playbackParameters
+        val savedPauseAtEnd = oldPlayer.pauseAtEndOfMediaItems
+
+        isSwappingPlayer = true
+        try {
+            oldPlayer.playWhenReady = false
+            oldPlayer.stop()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                oldUsbAudioSink?.detachFromPlayer()
+                oldUsbAudioSink?.shutdownUsbStream()
+            }
+
+            val newStack = buildPlayerStack(settings.decoderPriority)
+            player = newStack.player
+            sessionPlayer = newStack.sessionPlayer
+            usbAudioSink = newStack.usbAudioSink
+            activeDecoderPriority = settings.decoderPriority
+
+            player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
+            player.pauseAtEndOfMediaItems = savedPauseAtEnd || settings.pauseAtEndOfCurrentTrack
+            player.repeatMode = savedRepeatMode
+            player.playbackParameters = if (settings.bitPerfectMode || dspProcessor.dopPassthroughActive) {
+                PlaybackParameters.DEFAULT
+            } else {
+                savedPlaybackParameters
+            }
+            player.volume = effectiveSleepTimerGain()
+            applyAudioFocusMode(settings.audioFocusMode)
+
+            if (savedItems.isNotEmpty()) {
+                player.setMediaItems(savedItems, savedIndex, savedPosition)
+                if (prepareImmediately) {
+                    player.prepare()
+                    player.playWhenReady = savedPlayWhenReady
+                }
+            }
+
+            if (sessionPlayer.shuffleModeEnabled != savedShuffleModeEnabled) {
+                sessionPlayer.shuffleModeEnabled = savedShuffleModeEnabled
+            }
+
+            mediaLibrarySession?.player = sessionPlayer
+            refreshNotificationCustomLayout()
+        } finally {
+            isSwappingPlayer = false
+            runCatching { oldPlayer.release() }
+            updateDirectUsbWakeLock()
         }
     }
 
@@ -1631,5 +1805,10 @@ class MelodyPlaybackService : MediaLibraryService() {
         const val MIN_PCM_BUFFER_DURATION_US = 750_000
         const val MAX_PCM_BUFFER_DURATION_US = 1_500_000
         const val PCM_BUFFER_MULTIPLICATION_FACTOR = 4
+
+        internal fun extensionRendererModeFor(priority: AudioDecoderPriority): Int = when (priority) {
+            AudioDecoderPriority.MEDIA_CODEC -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            AudioDecoderPriority.FFMPEG -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+        }
     }
 }

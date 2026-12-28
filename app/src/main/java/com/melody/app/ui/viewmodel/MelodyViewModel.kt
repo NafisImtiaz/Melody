@@ -20,13 +20,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.floatPreferencesKey
-import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.Coil
@@ -40,10 +33,10 @@ import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
-import androidx.documentfile.provider.DocumentFile
 import com.google.common.util.concurrent.ListenableFuture
 import com.melody.app.BuildConfig
 import com.melody.app.audio.ActiveOutputDevice
+import com.melody.app.audio.AudioDecoderPriority
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
@@ -70,15 +63,18 @@ import com.melody.app.audio.ReplayGainMode
 import com.melody.app.audio.TrackTapBehavior
 import com.melody.app.audio.UsbDacManager
 import com.melody.app.audio.UsbInspectionTelemetry
+import com.melody.app.data.AppSettingsBackupSnapshot
 import com.melody.app.data.AppUpdateManager
 import com.melody.app.data.AppUpdatePolicy
+import com.melody.app.data.BackupRepository
+import com.melody.app.data.EqPresetRepository
 import com.melody.app.data.FetchReleaseResult
 import com.melody.app.data.GitHubRateLimitException
 import com.melody.app.data.LibraryRepository
+import com.melody.app.data.MelodyPreferenceKeys as Keys
+import com.melody.app.data.PreferencesRepository
 import com.melody.app.data.ReleaseInfo
-import com.melody.app.data.parser.EqTextSerializer
 import com.melody.app.data.parser.ParametricEqPreset
-import com.melody.app.data.parser.M3uSerializer
 import com.melody.app.data.scanner.AlbumArtPriority
 import com.melody.app.ui.screens.AlbumSortOption
 import com.melody.app.ui.screens.ArtistSortOption
@@ -145,7 +141,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
@@ -154,112 +149,6 @@ import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
-
-private val Context.playbackDataStore by preferencesDataStore(name = "playback_prefs")
-private val KEY_LAST_TRACK_URI = stringPreferencesKey("last_track_uri")
-private val KEY_LAST_POSITION_MS = longPreferencesKey("last_position_ms")
-private val KEY_LAST_QUEUE_URIS = stringPreferencesKey("last_queue_uris")
-private val KEY_MIN_TRACK_DURATION_SEC = intPreferencesKey("min_track_duration_sec")
-private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
-private val KEY_ACCENT = stringPreferencesKey("accent")
-private val KEY_CUSTOM_ACCENT_HEX = stringPreferencesKey("custom_accent_hex")
-private val KEY_SAVED_CUSTOM_ACCENTS = stringPreferencesKey("saved_custom_accents")
-private val KEY_AMOLED_PURE_BLACK = booleanPreferencesKey("amoled_pure_black")
-private val KEY_ALBUM_GRADIENT = booleanPreferencesKey("album_gradient_enabled")
-private val KEY_ARTIST_WATERMARK = booleanPreferencesKey("artist_watermark_enabled")
-private val KEY_ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
-private val KEY_ANIMATION_TYPE = stringPreferencesKey("animation_type")
-private val KEY_STARTUP_TAB = stringPreferencesKey("startup_tab")
-private val KEY_NOW_PLAYING_CONTROL_STYLE = stringPreferencesKey("now_playing_control_style")
-private val KEY_WP10_BUTTON_PLACEMENT = stringPreferencesKey("wp10_button_placement")
-private val KEY_SHOW_AUDIO_BADGE = booleanPreferencesKey("show_audio_quality_badge")
-private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
-private val KEY_BIT_PERFECT_MODE = booleanPreferencesKey("bit_perfect_mode")
-private val KEY_DIRECT_USB_DRIVER = booleanPreferencesKey("direct_usb_driver_enabled")
-private val KEY_DIRECT_USB_VOLUME_PERCENT = intPreferencesKey("direct_usb_volume_percent")
-private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
-private val KEY_EQ_BANDS_JSON = stringPreferencesKey("eq_bands_serialized")
-private val KEY_EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
-private val KEY_EQ_AUTO_PREAMP = booleanPreferencesKey("eq_auto_preamp")
-private val KEY_ACTIVE_EQ_PRESET = stringPreferencesKey("active_eq_preset_name")
-private val KEY_EQ_MODE = stringPreferencesKey("eq_mode")
-private val KEY_PEQ_BANDS_JSON = stringPreferencesKey("peq_bands_json")
-private val KEY_PEQ_PREAMP_DB = floatPreferencesKey("peq_preamp_db")
-private val KEY_PEQ_ACTIVE_PRESET = stringPreferencesKey("peq_active_preset")
-private val KEY_PEQ_SAVED_PRESETS_JSON = stringPreferencesKey("peq_saved_presets_json")
-private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("crossfeed_enabled")
-private val KEY_CROSSFEED_LEVEL = floatPreferencesKey("crossfeed_level")
-private val KEY_STEREO_BALANCE = floatPreferencesKey("stereo_balance")
-private val KEY_MONO_DOWNMIX = booleanPreferencesKey("mono_downmix_enabled")
-private val KEY_SOFT_LIMITER_ENABLED = booleanPreferencesKey("soft_limiter_enabled")
-private val KEY_RENEGOTIATE_ON_DAC_CONNECT = booleanPreferencesKey("renegotiate_on_dac_connect")
-private val KEY_GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
-private val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
-private val KEY_REPLAY_GAIN_PREAMP = floatPreferencesKey("replay_gain_preamp_db")
-private val KEY_CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
-private val KEY_AUDIO_FOCUS_MODE = stringPreferencesKey("audio_focus_mode")
-private val KEY_DSD_QUALITY = stringPreferencesKey("dsd_conversion_quality")
-private val KEY_DSD_TARGET_RATE = stringPreferencesKey("dsd_target_pcm_rate")
-private val KEY_DSD_OUTPUT_MODE = stringPreferencesKey("dsd_output_mode")
-private val KEY_RESUME_ON_LAUNCH = booleanPreferencesKey("resume_on_launch")
-private val KEY_PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
-private val KEY_AUTO_PLAY_ON_CONNECT = booleanPreferencesKey("auto_play_on_connect")
-private val KEY_SWIPE_MINI_PLAYER = booleanPreferencesKey("swipe_mini_player_to_skip")
-private val KEY_NOW_PLAYING_ARTWORK_GESTURES = booleanPreferencesKey("now_playing_artwork_gestures")
-private val KEY_HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
-private val KEY_HEADSET_BUTTON_BEHAVIOR = stringPreferencesKey("headset_button_behavior")
-private val KEY_NOTIFICATION_ACTION_STYLE = stringPreferencesKey("notification_action_style")
-private val KEY_DEFAULT_SLEEP_TIMER = stringPreferencesKey("default_sleep_timer")
-private val KEY_FADE_OUT_ON_SLEEP_TIMER = booleanPreferencesKey("fade_out_on_sleep_timer")
-private val KEY_SLEEP_TIMER_FINISH_CURRENT_SONG = booleanPreferencesKey("sleep_timer_finish_current_song")
-private val KEY_INCLUDE_SETTINGS_IN_BACKUP = booleanPreferencesKey("include_settings_in_backup")
-private val KEY_FADE_ON_PAUSE_RESUME = booleanPreferencesKey("fade_on_pause_resume")
-private val KEY_TRACK_TAP_BEHAVIOR = stringPreferencesKey("track_tap_behavior")
-private val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
-private val KEY_RESET_SPEED_ON_NEXT_TRACK = booleanPreferencesKey("reset_speed_on_next_track")
-private val KEY_IGNORE_LEADING_ARTICLES = booleanPreferencesKey("ignore_leading_articles")
-private val KEY_HIDE_CUE_BACKING_FILES = booleanPreferencesKey("hide_cue_backing_files")
-private val KEY_SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time")
-private val KEY_HIDDEN_COLLECTION_ITEMS = stringPreferencesKey("hidden_collection_items")
-private val KEY_COLLECTION_SCROLLBAR_POSITION = stringPreferencesKey("collection_scrollbar_position")
-private val KEY_AUTO_SCAN_ON_STARTUP = booleanPreferencesKey("auto_scan_on_startup")
-private val KEY_ALBUM_ART_PRIORITY = stringPreferencesKey("album_art_priority")
-private val KEY_SPLIT_MULTI_ARTIST = booleanPreferencesKey("split_multi_artist")
-private val KEY_LOCAL_LYRICS = booleanPreferencesKey("local_lyrics")
-private val KEY_ALBUMS_IS_GRID = booleanPreferencesKey("albums_is_grid")
-private val KEY_ARTISTS_IS_GRID = booleanPreferencesKey("artists_is_grid")
-private val KEY_GENRES_IS_GRID = booleanPreferencesKey("genres_is_grid")
-private val KEY_ALBUM_SORT = stringPreferencesKey("album_sort_option")
-private val KEY_ARTIST_SORT = stringPreferencesKey("artist_sort_option")
-private val KEY_TRACK_SORT = stringPreferencesKey("track_sort_option")
-private val KEY_GENRE_SORT = stringPreferencesKey("genre_sort_option")
-private val KEY_PLAYLIST_SORT = stringPreferencesKey("playlist_sort_option")
-private val KEY_ALBUM_SORT_ASC = booleanPreferencesKey("album_sort_asc")
-private val KEY_ARTIST_SORT_ASC = booleanPreferencesKey("artist_sort_asc")
-private val KEY_TRACK_SORT_ASC = booleanPreferencesKey("track_sort_asc")
-private val KEY_GENRE_SORT_ASC = booleanPreferencesKey("genre_sort_asc")
-private val KEY_PLAYLIST_SORT_ASC = booleanPreferencesKey("playlist_sort_asc")
-private val KEY_AUTO_SWITCH_DSP = booleanPreferencesKey("auto_switch_dsp_by_device")
-private val KEY_DEVICE_DSP_PROFILES = stringPreferencesKey("device_dsp_profiles_json")
-private val KEY_UPDATE_SNOOZE_UNTIL_MS = longPreferencesKey("update_snooze_until_ms")
-private val KEY_IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
-private val KEY_SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
-private val KEY_SKIPPED_UPDATE_CODE = intPreferencesKey("skipped_update_code")
-private val KEY_UPDATE_ETAG = stringPreferencesKey("update_etag")
-private val KEY_UPDATE_LAST_MODIFIED = stringPreferencesKey("update_last_modified")
-private val KEY_UPDATE_RATE_LIMIT_UNTIL_MS = longPreferencesKey("update_rate_limit_until_ms")
-private val KEY_UPDATE_LAST_SUCCESS_MS = longPreferencesKey("update_last_success_ms")
-private val KEY_CACHED_RELEASE_TAG = stringPreferencesKey("cached_release_tag")
-private val KEY_CACHED_RELEASE_VERSION_NAME = stringPreferencesKey("cached_release_version_name")
-private val KEY_CACHED_RELEASE_VERSION_CODE = intPreferencesKey("cached_release_version_code")
-private val KEY_CACHED_RELEASE_NAME = stringPreferencesKey("cached_release_name")
-private val KEY_CACHED_RELEASE_CHANGELOG = stringPreferencesKey("cached_release_changelog")
-private val KEY_CACHED_RELEASE_HTML_URL = stringPreferencesKey("cached_release_html_url")
-private val KEY_CACHED_RELEASE_APK_URL = stringPreferencesKey("cached_release_apk_url")
-private val KEY_CACHED_RELEASE_APK_NAME = stringPreferencesKey("cached_release_apk_name")
-private val KEY_CACHED_RELEASE_APK_SIZE = longPreferencesKey("cached_release_apk_size")
-private val KEY_CURRENT_CHANGELOG_VERSION = stringPreferencesKey("current_changelog_version")
-private val KEY_CURRENT_CHANGELOG_BODY = stringPreferencesKey("current_changelog_body")
 
 @Immutable
 data class AppUpdateUiState(
@@ -399,6 +288,9 @@ data class PlaybackUiState(
 class MelodyViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: LibraryRepository,
+    private val preferencesRepository: PreferencesRepository,
+    private val eqPresetRepository: EqPresetRepository,
+    private val backupRepository: BackupRepository,
     private val dspProcessor: AudiophileDspProcessor,
     private val playbackSettingsManager: PlaybackSettingsManager,
     private val usbDacManager: UsbDacManager,
@@ -458,6 +350,9 @@ class MelodyViewModel @Inject constructor(
 
     private val _audioFocusMode = MutableStateFlow(AudioFocusMode.DUCK)
     val audioFocusMode: StateFlow<AudioFocusMode> = _audioFocusMode.asStateFlow()
+
+    private val _decoderPriority = MutableStateFlow(AudioDecoderPriority.MEDIA_CODEC)
+    val decoderPriority: StateFlow<AudioDecoderPriority> = _decoderPriority.asStateFlow()
 
     private val _dsdConversionQuality = MutableStateFlow(DsdConversionQuality.HIGH)
     val dsdConversionQuality: StateFlow<DsdConversionQuality> = _dsdConversionQuality.asStateFlow()
@@ -702,12 +597,12 @@ class MelodyViewModel @Inject constructor(
 
     private suspend fun preloadInitialUiState() {
         val preloaded = withContext(Dispatchers.IO) {
-            val prefs = context.playbackDataStore.data.first()
-            val resumeLaunch = prefs[KEY_RESUME_ON_LAUNCH] ?: true
-            val lastTrackUri = prefs[KEY_LAST_TRACK_URI]
-            val lastPosMs = (prefs[KEY_LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L)
-            val albumGradient = prefs[KEY_ALBUM_GRADIENT] ?: true
-            val minDurSec = (prefs[KEY_MIN_TRACK_DURATION_SEC] ?: 0).coerceIn(0, 60)
+            val prefs = preferencesRepository.snapshot()
+            val resumeLaunch = prefs[Keys.KEY_RESUME_ON_LAUNCH] ?: true
+            val lastTrackUri = prefs[Keys.KEY_LAST_TRACK_URI]
+            val lastPosMs = (prefs[Keys.KEY_LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L)
+            val albumGradient = prefs[Keys.KEY_ALBUM_GRADIENT] ?: true
+            val minDurSec = (prefs[Keys.KEY_MIN_TRACK_DURATION_SEC] ?: 0).coerceIn(0, 60)
 
             val canPreloadLastTrack = resumeLaunch &&
                 !lastTrackUri.isNullOrBlank() &&
@@ -719,7 +614,7 @@ class MelodyViewModel @Inject constructor(
             } else null
 
             val nextTrack = if (lastTrack != null) {
-                val queueUris = prefs[KEY_LAST_QUEUE_URIS].orEmpty()
+                val queueUris = prefs[Keys.KEY_LAST_QUEUE_URIS].orEmpty()
                     .split("\n")
                     .filter { it.isNotBlank() }
                 val currentIdx = queueUris.indexOf(lastTrack.uri)
@@ -750,11 +645,11 @@ class MelodyViewModel @Inject constructor(
         }
 
         val prefs = preloaded.prefs
-        _minTrackDurationSec.value = (prefs[KEY_MIN_TRACK_DURATION_SEC] ?: 0).coerceIn(0, 60)
-        prefs[KEY_THEME_MODE]?.let { raw ->
+        _minTrackDurationSec.value = (prefs[Keys.KEY_MIN_TRACK_DURATION_SEC] ?: 0).coerceIn(0, 60)
+        prefs[Keys.KEY_THEME_MODE]?.let { raw ->
             runCatching { MetroThemeMode.valueOf(raw) }.getOrNull()?.let { _themeMode.value = it }
         }
-        val savedAccentRaw = prefs[KEY_ACCENT]
+        val savedAccentRaw = prefs[Keys.KEY_ACCENT]
         if (savedAccentRaw != null) {
             runCatching { MetroAccent.valueOf(savedAccentRaw) }.getOrNull()?.let { _accent.value = it }
         } else {
@@ -766,94 +661,96 @@ class MelodyViewModel @Inject constructor(
             val resolvedDefaultAccent = if (isExistingInstall) MetroAccent.CYAN else MetroAccent.CRIMSON
             _accent.value = resolvedDefaultAccent
             viewModelScope.launch(Dispatchers.IO) {
-                context.playbackDataStore.edit { it[KEY_ACCENT] = resolvedDefaultAccent.name }
+                preferencesRepository.edit { it[Keys.KEY_ACCENT] = resolvedDefaultAccent.name }
             }
         }
-        _customAccentHex.value = prefs[KEY_CUSTOM_ACCENT_HEX]?.let { normalizeHexColor(it) }
-        _savedCustomAccents.value = prefs[KEY_SAVED_CUSTOM_ACCENTS]
+        _customAccentHex.value = prefs[Keys.KEY_CUSTOM_ACCENT_HEX]?.let { normalizeHexColor(it) }
+        _savedCustomAccents.value = prefs[Keys.KEY_SAVED_CUSTOM_ACCENTS]
             ?.lines()
             ?.mapNotNull { normalizeHexColor(it) }
             ?.distinct()
             .orEmpty()
-        _amoledPureBlack.value = prefs[KEY_AMOLED_PURE_BLACK] ?: false
-        _albumGradientEnabled.value = prefs[KEY_ALBUM_GRADIENT] ?: true
-        _artistWatermarkEnabled.value = prefs[KEY_ARTIST_WATERMARK] ?: true
+        _amoledPureBlack.value = prefs[Keys.KEY_AMOLED_PURE_BLACK] ?: false
+        _albumGradientEnabled.value = prefs[Keys.KEY_ALBUM_GRADIENT] ?: true
+        _artistWatermarkEnabled.value = prefs[Keys.KEY_ARTIST_WATERMARK] ?: true
         _animationsEnabled.value = true
-        _animationType.value = MetroAnimationType.fromKey(prefs[KEY_ANIMATION_TYPE])
-        prefs[KEY_STARTUP_TAB]?.let { raw ->
+        _animationType.value = MetroAnimationType.fromKey(prefs[Keys.KEY_ANIMATION_TYPE])
+        prefs[Keys.KEY_STARTUP_TAB]?.let { raw ->
             runCatching { MetroStartupTab.valueOf(raw) }.getOrNull()?.let { _startupTab.value = it }
         }
-        prefs[KEY_NOW_PLAYING_CONTROL_STYLE]?.let { raw ->
+        prefs[Keys.KEY_NOW_PLAYING_CONTROL_STYLE]?.let { raw ->
             runCatching { NowPlayingControlStyle.valueOf(raw) }.getOrNull()?.let {
                 _nowPlayingControlStyle.value = it
             }
         }
-        prefs[KEY_WP10_BUTTON_PLACEMENT]?.let { raw ->
+        prefs[Keys.KEY_WP10_BUTTON_PLACEMENT]?.let { raw ->
             runCatching { Wp10ButtonPlacement.valueOf(raw) }.getOrNull()?.let {
                 _wp10ButtonPlacement.value = it
             }
         }
-        _showAudioQualityBadge.value = prefs[KEY_SHOW_AUDIO_BADGE] ?: false
-        _keepScreenOn.value = prefs[KEY_KEEP_SCREEN_ON] ?: false
+        _showAudioQualityBadge.value = prefs[Keys.KEY_SHOW_AUDIO_BADGE] ?: false
+        _keepScreenOn.value = prefs[Keys.KEY_KEEP_SCREEN_ON] ?: false
 
-        val bitPerfect = prefs[KEY_BIT_PERFECT_MODE] ?: false
-        val directUsbDriver = prefs[KEY_DIRECT_USB_DRIVER] ?: false
-        val directUsbVolPercent = (prefs[KEY_DIRECT_USB_VOLUME_PERCENT]
+        val bitPerfect = prefs[Keys.KEY_BIT_PERFECT_MODE] ?: false
+        val directUsbDriver = prefs[Keys.KEY_DIRECT_USB_DRIVER] ?: false
+        val directUsbVolPercent = (prefs[Keys.KEY_DIRECT_USB_VOLUME_PERCENT]
             ?: DirectUsbVolumeMath.DEFAULT_SAFE_PERCENT).coerceIn(0, 100)
-        val eqEnabled = prefs[KEY_EQ_ENABLED] ?: false
-        val eqMode = prefs[KEY_EQ_MODE]?.let { raw ->
+        val eqEnabled = prefs[Keys.KEY_EQ_ENABLED] ?: false
+        val eqMode = prefs[Keys.KEY_EQ_MODE]?.let { raw ->
             runCatching { EqMode.valueOf(raw) }.getOrNull()
         } ?: EqMode.GRAPHIC
-        val savedBands = prefs[KEY_EQ_BANDS_JSON]?.let { deserializeBands(it) }?.takeIf { it.size == 10 }
+        val savedBands = prefs[Keys.KEY_EQ_BANDS_JSON]?.let { EqPresetRepository.deserializeBands(it) }?.takeIf { it.size == 10 }
             ?: DspConfig.defaultEqBands()
-        val preAmpDb = (prefs[KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f)
-        val savedPeqBands = prefs[KEY_PEQ_BANDS_JSON]
-            ?.let { deserializeParametricBandsJson(it) }
+        val preAmpDb = (prefs[Keys.KEY_EQ_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f)
+        val savedPeqBands = prefs[Keys.KEY_PEQ_BANDS_JSON]
+            ?.let { EqPresetRepository.deserializeParametricBandsJson(it) }
             ?.takeIf { it.isNotEmpty() }
             ?: DspConfig.defaultParametricBands()
-        val peqPreAmpDb = (prefs[KEY_PEQ_PREAMP_DB] ?: 0f).coerceIn(-18f, 6f)
-        val savedPeqActivePreset = if (prefs.contains(KEY_PEQ_ACTIVE_PRESET)) {
-            prefs[KEY_PEQ_ACTIVE_PRESET]?.takeIf { it.isNotBlank() }
+        val peqPreAmpDb = (prefs[Keys.KEY_PEQ_PREAMP_DB] ?: 0f).coerceIn(-18f, 6f)
+        val savedPeqActivePreset = if (prefs.contains(Keys.KEY_PEQ_ACTIVE_PRESET)) {
+            prefs[Keys.KEY_PEQ_ACTIVE_PRESET]?.takeIf { it.isNotBlank() }
         } else {
             "flat"
         }
         _activeParametricPresetName.value = savedPeqActivePreset
-        _userParametricPresets.value = prefs[KEY_PEQ_SAVED_PRESETS_JSON]
-            ?.let { deserializeParametricPresetsJson(it) }
+        _userParametricPresets.value = prefs[Keys.KEY_PEQ_SAVED_PRESETS_JSON]
+            ?.let { EqPresetRepository.deserializeParametricPresetsJson(it) }
             ?: emptyList()
-        val autoPreAmp = prefs[KEY_EQ_AUTO_PREAMP] ?: true
-        val monoDownmix = prefs[KEY_MONO_DOWNMIX] ?: false
-        val savedActivePreset = if (prefs.contains(KEY_ACTIVE_EQ_PRESET)) {
-            prefs[KEY_ACTIVE_EQ_PRESET]?.takeIf { it.isNotBlank() }
+        val autoPreAmp = prefs[Keys.KEY_EQ_AUTO_PREAMP] ?: true
+        val monoDownmix = prefs[Keys.KEY_MONO_DOWNMIX] ?: false
+        val savedActivePreset = if (prefs.contains(Keys.KEY_ACTIVE_EQ_PRESET)) {
+            prefs[Keys.KEY_ACTIVE_EQ_PRESET]?.takeIf { it.isNotBlank() }
         } else {
             "Flat"
         }
         _activePresetName.value = savedActivePreset
-        val crossfeedEnabled = prefs[KEY_CROSSFEED_ENABLED] ?: false
-        val crossfeedLevel = (prefs[KEY_CROSSFEED_LEVEL] ?: 0.35f).coerceIn(0f, 0.75f)
-        val stereoBalance = (prefs[KEY_STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f)
-        val softLimiter = prefs[KEY_SOFT_LIMITER_ENABLED] ?: true
-        val renegotiateDac = prefs[KEY_RENEGOTIATE_ON_DAC_CONNECT] ?: true
-        val gapless = prefs[KEY_GAPLESS_PLAYBACK] ?: true
-        val rgMode = prefs[KEY_REPLAY_GAIN_MODE]?.let { raw ->
+        val crossfeedEnabled = prefs[Keys.KEY_CROSSFEED_ENABLED] ?: false
+        val crossfeedLevel = (prefs[Keys.KEY_CROSSFEED_LEVEL] ?: 0.35f).coerceIn(0f, 0.75f)
+        val stereoBalance = (prefs[Keys.KEY_STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f)
+        val softLimiter = prefs[Keys.KEY_SOFT_LIMITER_ENABLED] ?: true
+        val renegotiateDac = prefs[Keys.KEY_RENEGOTIATE_ON_DAC_CONNECT] ?: true
+        val gapless = prefs[Keys.KEY_GAPLESS_PLAYBACK] ?: true
+        val rgMode = prefs[Keys.KEY_REPLAY_GAIN_MODE]?.let { raw ->
             runCatching { ReplayGainMode.valueOf(raw) }.getOrNull()
         } ?: ReplayGainMode.OFF
-        val rgPreAmp = (prefs[KEY_REPLAY_GAIN_PREAMP] ?: 0f).coerceIn(-6f, 6f)
-        val crossfade = (prefs[KEY_CROSSFADE_SEC] ?: 0).coerceIn(0, 12)
-        val focusMode = prefs[KEY_AUDIO_FOCUS_MODE]?.let { raw ->
+        val rgPreAmp = (prefs[Keys.KEY_REPLAY_GAIN_PREAMP] ?: 0f).coerceIn(-6f, 6f)
+        val crossfade = (prefs[Keys.KEY_CROSSFADE_SEC] ?: 0).coerceIn(0, 12)
+        val focusMode = prefs[Keys.KEY_AUDIO_FOCUS_MODE]?.let { raw ->
             runCatching { AudioFocusMode.valueOf(raw) }.getOrNull()
         } ?: AudioFocusMode.DUCK
-        val dsdQuality = DsdConversionQuality.fromKey(prefs[KEY_DSD_QUALITY])
-        val dsdTargetRate = DsdTargetPcmRate.fromKey(prefs[KEY_DSD_TARGET_RATE])
-        val dsdOutMode = DsdOutputMode.fromKey(prefs[KEY_DSD_OUTPUT_MODE])
-        val resumeLaunch = prefs[KEY_RESUME_ON_LAUNCH] ?: true
-        val pauseDisconnect = prefs[KEY_PAUSE_ON_DISCONNECT] ?: true
-        val autoPlayConnect = prefs[KEY_AUTO_PLAY_ON_CONNECT] ?: false
-        val swipeMini = prefs[KEY_SWIPE_MINI_PLAYER] ?: true
+        val decoderPriority = AudioDecoderPriority.fromKey(prefs[Keys.KEY_DECODER_PRIORITY])
+        val dsdQuality = DsdConversionQuality.fromKey(prefs[Keys.KEY_DSD_QUALITY])
+        val dsdTargetRate = DsdTargetPcmRate.fromKey(prefs[Keys.KEY_DSD_TARGET_RATE])
+        val dsdOutMode = DsdOutputMode.fromKey(prefs[Keys.KEY_DSD_OUTPUT_MODE])
+        val resumeLaunch = prefs[Keys.KEY_RESUME_ON_LAUNCH] ?: true
+        val pauseDisconnect = prefs[Keys.KEY_PAUSE_ON_DISCONNECT] ?: true
+        val autoPlayConnect = prefs[Keys.KEY_AUTO_PLAY_ON_CONNECT] ?: false
+        val swipeMini = prefs[Keys.KEY_SWIPE_MINI_PLAYER] ?: true
 
         _gaplessPlayback.value = gapless
         _crossfadeSec.value = crossfade
         _audioFocusMode.value = focusMode
+        _decoderPriority.value = decoderPriority
         _dsdConversionQuality.value = dsdQuality
         _dsdTargetPcmRate.value = dsdTargetRate
         _dsdOutputMode.value = dsdOutMode
@@ -866,22 +763,22 @@ class MelodyViewModel @Inject constructor(
         _autoPlayOnConnect.value = autoPlayConnect
         _swipeMiniPlayerToSkip.value = swipeMini
 
-        val artworkGestures = prefs[KEY_NOW_PLAYING_ARTWORK_GESTURES] ?: true
-        val haptics = prefs[KEY_HAPTIC_FEEDBACK] ?: true
-        val headsetBehavior = HeadsetButtonBehavior.fromKey(prefs[KEY_HEADSET_BUTTON_BEHAVIOR])
-        val notifStyle = NotificationActionStyle.fromKey(prefs[KEY_NOTIFICATION_ACTION_STYLE])
-        val defaultSleep = DefaultSleepTimerOption.fromKey(prefs[KEY_DEFAULT_SLEEP_TIMER])
-        val fadeSleep = prefs[KEY_FADE_OUT_ON_SLEEP_TIMER] ?: true
-        val finishCurrentSong = prefs[KEY_SLEEP_TIMER_FINISH_CURRENT_SONG] ?: false
-        val includeSettingsBackup = prefs[KEY_INCLUDE_SETTINGS_IN_BACKUP] ?: true
-        val fadePauseResume = prefs[KEY_FADE_ON_PAUSE_RESUME] ?: false
-        val tapBehavior = TrackTapBehavior.fromKey(prefs[KEY_TRACK_TAP_BEHAVIOR])
-        val speed = (prefs[KEY_PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f)
-        val resetSpeedNext = prefs[KEY_RESET_SPEED_ON_NEXT_TRACK] ?: true
-        val ignoreArticles = prefs[KEY_IGNORE_LEADING_ARTICLES] ?: true
-        val hideCue = prefs[KEY_HIDE_CUE_BACKING_FILES] ?: true
-        val remainingTime = prefs[KEY_SHOW_REMAINING_TIME] ?: false
-        val hiddenCollection = prefs[KEY_HIDDEN_COLLECTION_ITEMS]
+        val artworkGestures = prefs[Keys.KEY_NOW_PLAYING_ARTWORK_GESTURES] ?: true
+        val haptics = prefs[Keys.KEY_HAPTIC_FEEDBACK] ?: true
+        val headsetBehavior = HeadsetButtonBehavior.fromKey(prefs[Keys.KEY_HEADSET_BUTTON_BEHAVIOR])
+        val notifStyle = NotificationActionStyle.fromKey(prefs[Keys.KEY_NOTIFICATION_ACTION_STYLE])
+        val defaultSleep = DefaultSleepTimerOption.fromKey(prefs[Keys.KEY_DEFAULT_SLEEP_TIMER])
+        val fadeSleep = prefs[Keys.KEY_FADE_OUT_ON_SLEEP_TIMER] ?: true
+        val finishCurrentSong = prefs[Keys.KEY_SLEEP_TIMER_FINISH_CURRENT_SONG] ?: false
+        val includeSettingsBackup = prefs[Keys.KEY_INCLUDE_SETTINGS_IN_BACKUP] ?: true
+        val fadePauseResume = prefs[Keys.KEY_FADE_ON_PAUSE_RESUME] ?: false
+        val tapBehavior = TrackTapBehavior.fromKey(prefs[Keys.KEY_TRACK_TAP_BEHAVIOR])
+        val speed = (prefs[Keys.KEY_PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f)
+        val resetSpeedNext = prefs[Keys.KEY_RESET_SPEED_ON_NEXT_TRACK] ?: true
+        val ignoreArticles = prefs[Keys.KEY_IGNORE_LEADING_ARTICLES] ?: true
+        val hideCue = prefs[Keys.KEY_HIDE_CUE_BACKING_FILES] ?: true
+        val remainingTime = prefs[Keys.KEY_SHOW_REMAINING_TIME] ?: false
+        val hiddenCollection = prefs[Keys.KEY_HIDDEN_COLLECTION_ITEMS]
             ?.split(",")
             ?.map { it.trim() }
             ?.filter { it in com.melody.app.ui.metro.HomeCollectionOptionalItem.validKeys }
@@ -906,46 +803,46 @@ class MelodyViewModel @Inject constructor(
         _showRemainingTime.value = remainingTime
         _hiddenCollectionItems.value = hiddenCollection
         _scrollbarPosition.value = com.melody.app.ui.metro.CollectionScrollbarPosition.fromKey(
-            prefs[KEY_COLLECTION_SCROLLBAR_POSITION]
+            prefs[Keys.KEY_COLLECTION_SCROLLBAR_POSITION]
         )
 
-        _autoScanOnStartup.value = prefs[KEY_AUTO_SCAN_ON_STARTUP] ?: true
-        prefs[KEY_ALBUM_ART_PRIORITY]?.let { raw ->
+        _autoScanOnStartup.value = prefs[Keys.KEY_AUTO_SCAN_ON_STARTUP] ?: true
+        prefs[Keys.KEY_ALBUM_ART_PRIORITY]?.let { raw ->
             runCatching { AlbumArtPriority.valueOf(raw) }.getOrNull()?.let { _albumArtPriority.value = it }
         }
-        _splitMultiArtist.value = prefs[KEY_SPLIT_MULTI_ARTIST] ?: false
-        _localLyrics.value = prefs[KEY_LOCAL_LYRICS] ?: true
-        _albumsIsGrid.value = prefs[KEY_ALBUMS_IS_GRID] ?: true
-        _artistsIsGrid.value = prefs[KEY_ARTISTS_IS_GRID] ?: true
-        _genresIsGrid.value = prefs[KEY_GENRES_IS_GRID] ?: true
-        prefs[KEY_ALBUM_SORT]?.let { raw ->
+        _splitMultiArtist.value = prefs[Keys.KEY_SPLIT_MULTI_ARTIST] ?: false
+        _localLyrics.value = prefs[Keys.KEY_LOCAL_LYRICS] ?: true
+        _albumsIsGrid.value = prefs[Keys.KEY_ALBUMS_IS_GRID] ?: true
+        _artistsIsGrid.value = prefs[Keys.KEY_ARTISTS_IS_GRID] ?: true
+        _genresIsGrid.value = prefs[Keys.KEY_GENRES_IS_GRID] ?: true
+        prefs[Keys.KEY_ALBUM_SORT]?.let { raw ->
             runCatching { AlbumSortOption.valueOf(raw) }.getOrNull()?.let { _albumSort.value = it }
         }
-        prefs[KEY_ARTIST_SORT]?.let { raw ->
+        prefs[Keys.KEY_ARTIST_SORT]?.let { raw ->
             runCatching { ArtistSortOption.valueOf(raw) }.getOrNull()?.let { _artistSort.value = it }
         }
-        prefs[KEY_TRACK_SORT]?.let { raw ->
+        prefs[Keys.KEY_TRACK_SORT]?.let { raw ->
             runCatching { TrackSortOption.valueOf(raw) }.getOrNull()?.let { _trackSort.value = it }
         }
-        prefs[KEY_GENRE_SORT]?.let { raw ->
+        prefs[Keys.KEY_GENRE_SORT]?.let { raw ->
             runCatching { GenreSortOption.valueOf(raw) }.getOrNull()?.let { _genreSort.value = it }
         }
-        prefs[KEY_PLAYLIST_SORT]?.let { raw ->
+        prefs[Keys.KEY_PLAYLIST_SORT]?.let { raw ->
             runCatching { PlaylistSortOption.valueOf(raw) }.getOrNull()?.let { _playlistSort.value = it }
         }
-        _albumSortAsc.value = prefs[KEY_ALBUM_SORT_ASC]
+        _albumSortAsc.value = prefs[Keys.KEY_ALBUM_SORT_ASC]
             ?: (_albumSort.value == AlbumSortOption.NAME_ASC || _albumSort.value == AlbumSortOption.ARTIST)
-        _artistSortAsc.value = prefs[KEY_ARTIST_SORT_ASC]
+        _artistSortAsc.value = prefs[Keys.KEY_ARTIST_SORT_ASC]
             ?: (_artistSort.value == ArtistSortOption.NAME_ASC)
-        _trackSortAsc.value = prefs[KEY_TRACK_SORT_ASC]
+        _trackSortAsc.value = prefs[Keys.KEY_TRACK_SORT_ASC]
             ?: (_trackSort.value == TrackSortOption.TITLE_ASC || _trackSort.value == TrackSortOption.ARTIST || _trackSort.value == TrackSortOption.ALBUM)
-        _genreSortAsc.value = prefs[KEY_GENRE_SORT_ASC]
+        _genreSortAsc.value = prefs[Keys.KEY_GENRE_SORT_ASC]
             ?: (_genreSort.value == GenreSortOption.NAME_ASC)
-        _playlistSortAsc.value = prefs[KEY_PLAYLIST_SORT_ASC]
+        _playlistSortAsc.value = prefs[Keys.KEY_PLAYLIST_SORT_ASC]
             ?: (_playlistSort.value == PlaylistSortOption.NAME_ASC)
-        val loadedProfiles = parseDeviceProfilesJson(prefs[KEY_DEVICE_DSP_PROFILES].orEmpty())
+        val loadedProfiles = EqPresetRepository.parseDeviceProfilesJson(prefs[Keys.KEY_DEVICE_DSP_PROFILES].orEmpty())
         _deviceProfiles.value = loadedProfiles
-        _autoSwitchDsp.value = prefs[KEY_AUTO_SWITCH_DSP] ?: true
+        _autoSwitchDsp.value = prefs[Keys.KEY_AUTO_SWITCH_DSP] ?: true
         dspPrefsLoaded = true
 
         if (preloaded.lastTrack != null) {
@@ -1005,6 +902,7 @@ class MelodyViewModel @Inject constructor(
                 gaplessPlayback = gapless,
                 crossfadeSec = crossfade,
                 audioFocusMode = focusMode,
+                decoderPriority = decoderPriority,
                 pauseOnDisconnect = pauseDisconnect,
                 autoPlayOnConnect = autoPlayConnect,
                 dsdConversionQuality = dsdQuality,
@@ -1343,8 +1241,8 @@ class MelodyViewModel @Inject constructor(
                     if (!dspPrefsLoaded) return@collectLatest
                     delay(250L)
                     withContext(Dispatchers.IO) {
-                        context.playbackDataStore.edit {
-                            it[KEY_DIRECT_USB_VOLUME_PERCENT] = percent.coerceIn(0, 100)
+                        preferencesRepository.edit {
+                            it[Keys.KEY_DIRECT_USB_VOLUME_PERCENT] = percent.coerceIn(0, 100)
                         }
                     }
                 }
@@ -1730,18 +1628,18 @@ class MelodyViewModel @Inject constructor(
 
     private suspend fun restorePlaybackState(ctrl: MediaController, tracks: List<TrackEntity>): Boolean {
         val prefs = withContext(Dispatchers.IO) {
-            context.playbackDataStore.data.first()
+            preferencesRepository.snapshot()
         }
-        val shouldResume = prefs[KEY_RESUME_ON_LAUNCH] ?: true
+        val shouldResume = prefs[Keys.KEY_RESUME_ON_LAUNCH] ?: true
         if (!shouldResume) return true
-        val lastTrackUri = prefs[KEY_LAST_TRACK_URI] ?: return true
+        val lastTrackUri = prefs[Keys.KEY_LAST_TRACK_URI] ?: return true
         val hasAudioPerm = hasAudioStoragePermission()
         if (lastTrackUri.startsWith("content://media/") && !hasAudioPerm) {
             // Defer restore until audio permission is granted so we never prepare an unreadable URI.
             return false
         }
-        val lastPosMs = (prefs[KEY_LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L)
-        val queueUrisStr = prefs[KEY_LAST_QUEUE_URIS].orEmpty()
+        val lastPosMs = (prefs[Keys.KEY_LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L)
+        val queueUrisStr = prefs[Keys.KEY_LAST_QUEUE_URIS].orEmpty()
 
         val restored = withContext(Dispatchers.Default) {
             val trackByUri = tracks
@@ -1812,10 +1710,10 @@ class MelodyViewModel @Inject constructor(
         val queueSnapshot = state.queue
         persistScope.launch {
             val queueUris = queueSnapshot.joinToString("\n") { it.uri }
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_LAST_TRACK_URI] = track.uri
-                prefs[KEY_LAST_POSITION_MS] = posMs
-                prefs[KEY_LAST_QUEUE_URIS] = queueUris
+            preferencesRepository.edit { prefs ->
+                prefs[Keys.KEY_LAST_TRACK_URI] = track.uri
+                prefs[Keys.KEY_LAST_POSITION_MS] = posMs
+                prefs[Keys.KEY_LAST_QUEUE_URIS] = queueUris
             }
         }
     }
@@ -2421,7 +2319,7 @@ class MelodyViewModel @Inject constructor(
         startupScanJob = viewModelScope.launch {
             delay(450L)
             val enabled = withContext(Dispatchers.IO) {
-                context.playbackDataStore.data.first()[KEY_AUTO_SCAN_ON_STARTUP] ?: true
+                preferencesRepository.snapshot()[Keys.KEY_AUTO_SCAN_ON_STARTUP] ?: true
             }
             if (enabled && scanMutex.tryLock()) {
                 try {
@@ -2453,17 +2351,21 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun rescanLibrary() {
+        rescanLibraryInternal(forceFullScan = false)
+    }
+
+    private fun rescanLibraryInternal(forceFullScan: Boolean) {
         if (!scanMutex.tryLock()) return
         activeScanJob = viewModelScope.launch {
             try {
-                performRescanLibraryLocked()
+                performRescanLibraryLocked(forceFullScan = forceFullScan)
             } finally {
                 scanMutex.unlock()
             }
         }
     }
 
-    private suspend fun performRescanLibraryLocked() {
+    private suspend fun performRescanLibraryLocked(forceFullScan: Boolean = false) {
         _isScanning.value = true
         _scanProgress.value = ScanProgress(isScanning = true, scanned = 0, total = 0)
         try {
@@ -2476,7 +2378,8 @@ class MelodyViewModel @Inject constructor(
                             scanned = scanned,
                             total = total
                         )
-                    }
+                    },
+                    forceFullScan = forceFullScan
                 )
             }
         } catch (ce: CancellationException) {
@@ -2572,23 +2475,23 @@ class MelodyViewModel @Inject constructor(
         if (prev.bitPerfectMode != newConfig.bitPerfectMode) {
             playbackSettingsManager.update { it.copy(bitPerfectMode = newConfig.bitPerfectMode) }
             viewModelScope.launch(Dispatchers.IO) {
-                context.playbackDataStore.edit { it[KEY_BIT_PERFECT_MODE] = newConfig.bitPerfectMode }
+                preferencesRepository.set(Keys.KEY_BIT_PERFECT_MODE, newConfig.bitPerfectMode)
             }
         }
         if (prev.replayGainMode != newConfig.replayGainMode) {
             viewModelScope.launch(Dispatchers.IO) {
-                context.playbackDataStore.edit { it[KEY_REPLAY_GAIN_MODE] = newConfig.replayGainMode.name }
+                preferencesRepository.set(Keys.KEY_REPLAY_GAIN_MODE, newConfig.replayGainMode.name)
             }
         }
         if (prev.replayGainPreAmpDb != newConfig.replayGainPreAmpDb) {
             viewModelScope.launch(Dispatchers.IO) {
-                context.playbackDataStore.edit { it[KEY_REPLAY_GAIN_PREAMP] = newConfig.replayGainPreAmpDb }
+                preferencesRepository.set(Keys.KEY_REPLAY_GAIN_PREAMP, newConfig.replayGainPreAmpDb)
             }
         }
         if (prev.softLimiterEnabled != newConfig.softLimiterEnabled) {
             _softLimiterEnabled.value = newConfig.softLimiterEnabled
             viewModelScope.launch(Dispatchers.IO) {
-                context.playbackDataStore.edit { it[KEY_SOFT_LIMITER_ENABLED] = newConfig.softLimiterEnabled }
+                preferencesRepository.set(Keys.KEY_SOFT_LIMITER_ENABLED, newConfig.softLimiterEnabled)
             }
         }
         if (prev.eqEnabled != newConfig.eqEnabled ||
@@ -2606,19 +2509,7 @@ class MelodyViewModel @Inject constructor(
             eqPersistJob?.cancel()
             eqPersistJob = viewModelScope.launch(Dispatchers.IO) {
                 delay(200L)
-                context.playbackDataStore.edit { prefs ->
-                    prefs[KEY_EQ_ENABLED] = newConfig.eqEnabled
-                    prefs[KEY_EQ_MODE] = newConfig.eqMode.name
-                    prefs[KEY_EQ_BANDS_JSON] = serializeBands(newConfig.bands)
-                    prefs[KEY_EQ_PREAMP_DB] = newConfig.preAmpDb
-                    prefs[KEY_PEQ_BANDS_JSON] = serializeParametricBandsJson(newConfig.parametricBands)
-                    prefs[KEY_PEQ_PREAMP_DB] = newConfig.parametricPreAmpDb
-                    prefs[KEY_EQ_AUTO_PREAMP] = newConfig.autoPreAmpEnabled
-                    prefs[KEY_CROSSFEED_ENABLED] = newConfig.crossfeedEnabled
-                    prefs[KEY_CROSSFEED_LEVEL] = newConfig.crossfeedLevel
-                    prefs[KEY_STEREO_BALANCE] = newConfig.balance
-                    prefs[KEY_MONO_DOWNMIX] = newConfig.monoDownmixEnabled
-                }
+                eqPresetRepository.saveDspConfig(newConfig)
             }
         }
     }
@@ -2626,9 +2517,7 @@ class MelodyViewModel @Inject constructor(
     private fun setActivePresetName(name: String?) {
         _activePresetName.value = name
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_ACTIVE_EQ_PRESET] = name.orEmpty()
-            }
+            eqPresetRepository.saveActiveEqPresetName(name)
         }
     }
 
@@ -2712,7 +2601,7 @@ class MelodyViewModel @Inject constructor(
     fun deleteEqPreset(preset: EqPresetEntity) {
         val wasActive = _activePresetName.value == preset.name
         viewModelScope.launch {
-            repository.deleteEqPreset(preset.id)
+            eqPresetRepository.deleteEqPreset(preset.id)
         }
         if (wasActive) {
             resetEq()
@@ -2734,18 +2623,9 @@ class MelodyViewModel @Inject constructor(
         if (name.isBlank()) return
         val trimmed = name.trim()
         val cfg = _dspConfig.value
-        val serialized = serializeBands(cfg.bands)
         setActivePresetName(trimmed)
         viewModelScope.launch {
-            repository.saveEqPreset(
-                EqPresetEntity(
-                    name = trimmed,
-                    bandsJson = serialized,
-                    preAmpDb = cfg.preAmpDb.coerceIn(-12f, 12f),
-                    crossfeedEnabled = cfg.crossfeedEnabled,
-                    crossfeedLevel = cfg.crossfeedLevel
-                )
-            )
+            eqPresetRepository.saveEqPreset(trimmed, cfg)
         }
     }
 
@@ -2756,7 +2636,7 @@ class MelodyViewModel @Inject constructor(
             if (existingPreset.isBuiltIn) return
             setActivePresetName(trimmed)
             viewModelScope.launch {
-                repository.saveEqPreset(existingPreset.copy(name = trimmed))
+                eqPresetRepository.renameEqPreset(existingPreset, trimmed)
             }
         } else {
             saveEqPreset(trimmed)
@@ -2764,7 +2644,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun applyEqPreset(preset: EqPresetEntity) {
-        val bands = deserializeBands(preset.bandsJson)
+        val bands = EqPresetRepository.deserializeBands(preset.bandsJson)
         if (bands.isNotEmpty()) {
             setActivePresetName(preset.name)
             updateDspConfig(
@@ -2782,15 +2662,7 @@ class MelodyViewModel @Inject constructor(
 
     fun importEqFromUri(uri: Uri, onResult: (String) -> Unit) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: throw IllegalStateException("unable to open file")
-                    EqTextSerializer.parseFromText(raw).getOrThrow()
-                }
-            }
-            result.onSuccess { imported ->
+            eqPresetRepository.importEqFromUri(uri).onSuccess { imported ->
                 val defaults = DspConfig.defaultEqBands()
                 val updatedBands = defaults.mapIndexed { idx, band ->
                     val g = imported.bandGains.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
@@ -2817,20 +2689,12 @@ class MelodyViewModel @Inject constructor(
         val cfg = _dspConfig.value
         val activeName = _activePresetName.value
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val text = EqTextSerializer.exportToText(
-                        presetName = activeName,
-                        preAmpDb = cfg.preAmpDb,
-                        bands = cfg.bands
-                    )
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(text.toByteArray(Charsets.UTF_8))
-                        stream.flush()
-                    } ?: throw IllegalStateException("unable to write file")
-                }
-            }
-            result.onSuccess {
+            eqPresetRepository.exportEqToUri(
+                uri = uri,
+                presetName = activeName,
+                preAmpDb = cfg.preAmpDb,
+                bands = cfg.bands
+            ).onSuccess {
                 onResult("eq exported")
             }.onFailure { err ->
                 val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "write error"
@@ -2842,19 +2706,14 @@ class MelodyViewModel @Inject constructor(
     private fun setActiveParametricPresetName(name: String?) {
         _activeParametricPresetName.value = name
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_PEQ_ACTIVE_PRESET] = name.orEmpty()
-            }
+            eqPresetRepository.saveActiveParametricPresetName(name)
         }
     }
 
     private fun persistUserParametricPresets(list: List<ParametricEqPreset>) {
         _userParametricPresets.value = list
-        val serialized = serializeParametricPresetsJson(list)
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_PEQ_SAVED_PRESETS_JSON] = serialized
-            }
+            eqPresetRepository.saveUserParametricPresets(list)
         }
     }
 
@@ -3030,15 +2889,7 @@ class MelodyViewModel @Inject constructor(
 
     fun importParametricEqFromUri(uri: Uri, onResult: (String) -> Unit) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: throw IllegalStateException("unable to open file")
-                    EqTextSerializer.parseParametricFromText(raw).getOrThrow()
-                }
-            }
-            result.onSuccess { imported ->
+            eqPresetRepository.importParametricEqFromUri(uri).onSuccess { imported ->
                 setActiveParametricPresetName("imported")
                 updateDspConfig(
                     _dspConfig.value.copy(
@@ -3061,20 +2912,12 @@ class MelodyViewModel @Inject constructor(
         val cfg = _dspConfig.value
         val activeName = _activeParametricPresetName.value
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val text = EqTextSerializer.exportParametricToText(
-                        presetName = activeName,
-                        preAmpDb = cfg.parametricPreAmpDb,
-                        bands = cfg.parametricBands
-                    )
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(text.toByteArray(Charsets.UTF_8))
-                        stream.flush()
-                    } ?: throw IllegalStateException("unable to write file")
-                }
-            }
-            result.onSuccess {
+            eqPresetRepository.exportParametricEqToUri(
+                uri = uri,
+                presetName = activeName,
+                preAmpDb = cfg.parametricPreAmpDb,
+                bands = cfg.parametricBands
+            ).onSuccess {
                 onResult("parametric eq exported")
             }.onFailure { err ->
                 val msg = err.message?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "write error"
@@ -3086,7 +2929,7 @@ class MelodyViewModel @Inject constructor(
     fun setAutoSwitchDsp(enabled: Boolean) {
         _autoSwitchDsp.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_AUTO_SWITCH_DSP] = enabled }
+            preferencesRepository.set(Keys.KEY_AUTO_SWITCH_DSP, enabled)
         }
         if (enabled) {
             val deviceKey = outputDevice.value.deviceKey
@@ -3108,7 +2951,7 @@ class MelodyViewModel @Inject constructor(
                 deviceKey = deviceKey,
                 label = label,
                 eqEnabled = cfg.eqEnabled,
-                bandsSerialized = serializeBands(cfg.bands),
+                bandsSerialized = EqPresetRepository.serializeBands(cfg.bands),
                 preAmpDb = cfg.preAmpDb.coerceIn(-12f, 12f),
                 crossfeedEnabled = cfg.crossfeedEnabled,
                 crossfeedLevel = cfg.crossfeedLevel,
@@ -3117,7 +2960,7 @@ class MelodyViewModel @Inject constructor(
             if (!_autoSwitchDsp.value) {
                 _autoSwitchDsp.value = true
                 viewModelScope.launch(Dispatchers.IO) {
-                    context.playbackDataStore.edit { it[KEY_AUTO_SWITCH_DSP] = true }
+                    preferencesRepository.set(Keys.KEY_AUTO_SWITCH_DSP, true)
                 }
             }
             showDspBanner("linked $label to $deviceKey")
@@ -3130,7 +2973,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     private fun applyDeviceProfile(profile: DeviceDspProfile) {
-        val bands = deserializeBands(profile.bandsSerialized).ifEmpty { _dspConfig.value.bands }
+        val bands = EqPresetRepository.deserializeBands(profile.bandsSerialized).ifEmpty { _dspConfig.value.bands }
         setActivePresetName(profile.label.takeIf { it != "custom eq" })
         updateDspConfig(
             _dspConfig.value.copy(
@@ -3144,147 +2987,10 @@ class MelodyViewModel @Inject constructor(
         )
     }
 
-    private fun serializeBands(bands: List<EqBandConfig>): String =
-        bands.joinToString(";") { "${it.frequencyHz},${it.gainDb},${it.q},${it.type.name},${if (it.enabled) 1 else 0}" }
-
-    private fun deserializeBands(raw: String): List<EqBandConfig> =
-        raw.split(";").mapIndexedNotNull { idx, token ->
-            val parts = token.split(",")
-            if (parts.size < 4) null
-            else EqBandConfig(
-                index = idx,
-                frequencyHz = parts[0].toFloatOrNull() ?: 1000f,
-                gainDb = (parts[1].toFloatOrNull() ?: 0f).coerceIn(-12f, 12f),
-                q = parts[2].toFloatOrNull() ?: 1.41f,
-                type = runCatching { EqFilterType.valueOf(parts[3]) }.getOrDefault(EqFilterType.PEAKING),
-                enabled = parts.getOrNull(4)?.let { it != "0" } ?: true
-            )
-        }
-
-    private fun serializeParametricBandsJson(bands: List<EqBandConfig>): String {
-        val arr = JSONArray()
-        bands.take(DspConfig.MAX_EQ_BANDS).forEachIndexed { idx, band ->
-            arr.put(
-                JSONObject().apply {
-                    put("index", idx)
-                    put("frequencyHz", band.frequencyHz.toDouble())
-                    put("gainDb", band.gainDb.toDouble())
-                    put("q", band.q.toDouble())
-                    put("type", band.type.name)
-                    put("enabled", band.enabled)
-                }
-            )
-        }
-        return arr.toString()
-    }
-
-    private fun deserializeParametricBandsJson(raw: String): List<EqBandConfig> = runCatching {
-        val arr = JSONArray(raw)
-        val out = ArrayList<EqBandConfig>(arr.length().coerceAtMost(DspConfig.MAX_EQ_BANDS))
-        for (i in 0 until minOf(arr.length(), DspConfig.MAX_EQ_BANDS)) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val type = runCatching { EqFilterType.valueOf(obj.optString("type", "PEAKING")) }
-                .getOrDefault(EqFilterType.PEAKING)
-            out.add(
-                EqBandConfig(
-                    index = out.size,
-                    frequencyHz = obj.optDouble("frequencyHz", 1000.0).toFloat().coerceIn(20f, 20000f),
-                    gainDb = if (type.supportsGain) obj.optDouble("gainDb", 0.0).toFloat().coerceIn(-15f, 15f) else 0f,
-                    q = obj.optDouble("q", 1.0).toFloat().coerceIn(0.1f, 18.0f),
-                    type = type,
-                    enabled = obj.optBoolean("enabled", true)
-                )
-            )
-        }
-        out
-    }.getOrDefault(emptyList())
-
-    private fun serializeParametricPresetsJson(presets: List<ParametricEqPreset>): String {
-        val arr = JSONArray()
-        presets.filterNot { it.isBuiltIn }.forEach { preset ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", preset.id)
-                    put("name", preset.name)
-                    put("preAmpDb", preset.preAmpDb.toDouble())
-                    put("bands", JSONArray(serializeParametricBandsJson(preset.bands)))
-                }
-            )
-        }
-        return arr.toString()
-    }
-
-    private fun deserializeParametricPresetsJson(raw: String): List<ParametricEqPreset> = runCatching {
-        val arr = JSONArray(raw)
-        val out = ArrayList<ParametricEqPreset>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val name = obj.optString("name").trim()
-            if (name.isEmpty()) continue
-            val bandsRaw = obj.optJSONArray("bands")?.toString() ?: continue
-            val bands = deserializeParametricBandsJson(bandsRaw)
-            if (bands.isEmpty()) continue
-            out.add(
-                ParametricEqPreset(
-                    id = obj.optString("id").takeIf { it.isNotBlank() } ?: "user_$i",
-                    name = name,
-                    preAmpDb = obj.optDouble("preAmpDb", 0.0).toFloat().coerceIn(-18f, 6f),
-                    bands = bands,
-                    isBuiltIn = false
-                )
-            )
-        }
-        out
-    }.getOrDefault(emptyList())
-
-    private fun serializeDeviceProfilesJson(profiles: Map<String, DeviceDspProfile>): String {
-        val arr = JSONArray()
-        profiles.values.forEach { p ->
-            arr.put(
-                JSONObject().apply {
-                    put("deviceKey", p.deviceKey)
-                    put("label", p.label)
-                    put("eqEnabled", p.eqEnabled)
-                    put("bandsSerialized", p.bandsSerialized)
-                    put("preAmpDb", p.preAmpDb.toDouble())
-                    put("crossfeedEnabled", p.crossfeedEnabled)
-                    put("crossfeedLevel", p.crossfeedLevel.toDouble())
-                    put("balance", p.balance.toDouble())
-                }
-            )
-        }
-        return arr.toString()
-    }
-
     private fun persistDeviceProfiles(profiles: Map<String, DeviceDspProfile>) {
-        val json = serializeDeviceProfilesJson(profiles)
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_DEVICE_DSP_PROFILES] = json }
+            eqPresetRepository.saveDeviceProfiles(profiles)
         }
-    }
-
-    private fun parseDeviceProfilesJson(raw: String): Map<String, DeviceDspProfile> {
-        if (raw.isBlank()) return emptyMap()
-        return runCatching {
-            val arr = JSONArray(raw)
-            val map = LinkedHashMap<String, DeviceDspProfile>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val key = obj.optString("deviceKey")
-                if (key.isBlank()) continue
-                map[key] = DeviceDspProfile(
-                    deviceKey = key,
-                    label = obj.optString("label", "custom eq"),
-                    eqEnabled = obj.optBoolean("eqEnabled", true),
-                    bandsSerialized = obj.optString("bandsSerialized", ""),
-                    preAmpDb = obj.optDouble("preAmpDb", 0.0).toFloat(),
-                    crossfeedEnabled = obj.optBoolean("crossfeedEnabled", false),
-                    crossfeedLevel = obj.optDouble("crossfeedLevel", 0.35).toFloat(),
-                    balance = obj.optDouble("balance", 0.0).toFloat()
-                )
-            }
-            map
-        }.getOrDefault(emptyMap())
     }
 
     // Theme & Motion actions
@@ -3304,7 +3010,7 @@ class MelodyViewModel @Inject constructor(
         _themeMode.value = mode
         syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_THEME_MODE] = mode.name }
+            preferencesRepository.edit { it[Keys.KEY_THEME_MODE] = mode.name }
         }
     }
 
@@ -3317,9 +3023,9 @@ class MelodyViewModel @Inject constructor(
         _customAccentHex.value = null
         syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_ACCENT] = accent.name
-                it.remove(KEY_CUSTOM_ACCENT_HEX)
+            preferencesRepository.edit {
+                it[Keys.KEY_ACCENT] = accent.name
+                it.remove(Keys.KEY_CUSTOM_ACCENT_HEX)
             }
         }
     }
@@ -3331,8 +3037,8 @@ class MelodyViewModel @Inject constructor(
         val updated = current + normalized
         _savedCustomAccents.value = updated
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_SAVED_CUSTOM_ACCENTS] = updated.joinToString("\n")
+            preferencesRepository.edit {
+                it[Keys.KEY_SAVED_CUSTOM_ACCENTS] = updated.joinToString("\n")
             }
         }
     }
@@ -3342,8 +3048,8 @@ class MelodyViewModel @Inject constructor(
         _customAccentHex.value = normalized
         syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_CUSTOM_ACCENT_HEX] = normalized
+            preferencesRepository.edit {
+                it[Keys.KEY_CUSTOM_ACCENT_HEX] = normalized
             }
         }
     }
@@ -3358,10 +3064,10 @@ class MelodyViewModel @Inject constructor(
             syncWidgetAppearance()
         }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_SAVED_CUSTOM_ACCENTS] = updated.joinToString("\n")
+            preferencesRepository.edit {
+                it[Keys.KEY_SAVED_CUSTOM_ACCENTS] = updated.joinToString("\n")
                 if (wasActive) {
-                    it.remove(KEY_CUSTOM_ACCENT_HEX)
+                    it.remove(Keys.KEY_CUSTOM_ACCENT_HEX)
                 }
             }
         }
@@ -3371,21 +3077,21 @@ class MelodyViewModel @Inject constructor(
         _amoledPureBlack.value = enabled
         syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_AMOLED_PURE_BLACK] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_AMOLED_PURE_BLACK] = enabled }
         }
     }
 
     fun setAlbumGradientEnabled(enabled: Boolean) {
         _albumGradientEnabled.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ALBUM_GRADIENT] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_ALBUM_GRADIENT] = enabled }
         }
     }
 
     fun setArtistWatermarkEnabled(enabled: Boolean) {
         _artistWatermarkEnabled.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ARTIST_WATERMARK] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_ARTIST_WATERMARK] = enabled }
         }
     }
 
@@ -3411,14 +3117,14 @@ class MelodyViewModel @Inject constructor(
     fun setAnimationType(type: MetroAnimationType) {
         _animationType.value = type
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ANIMATION_TYPE] = type.key }
+            preferencesRepository.edit { it[Keys.KEY_ANIMATION_TYPE] = type.key }
         }
     }
 
     fun setStartupTab(tab: MetroStartupTab) {
         _startupTab.value = tab
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_STARTUP_TAB] = tab.name }
+            preferencesRepository.edit { it[Keys.KEY_STARTUP_TAB] = tab.name }
         }
     }
 
@@ -3426,28 +3132,28 @@ class MelodyViewModel @Inject constructor(
         _nowPlayingControlStyle.value = style
         syncWidgetAppearance()
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_NOW_PLAYING_CONTROL_STYLE] = style.name }
+            preferencesRepository.edit { it[Keys.KEY_NOW_PLAYING_CONTROL_STYLE] = style.name }
         }
     }
 
     fun setWp10ButtonPlacement(placement: Wp10ButtonPlacement) {
         _wp10ButtonPlacement.value = placement
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_WP10_BUTTON_PLACEMENT] = placement.name }
+            preferencesRepository.edit { it[Keys.KEY_WP10_BUTTON_PLACEMENT] = placement.name }
         }
     }
 
     fun setShowAudioQualityBadge(enabled: Boolean) {
         _showAudioQualityBadge.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SHOW_AUDIO_BADGE] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_SHOW_AUDIO_BADGE] = enabled }
         }
     }
 
     fun setKeepScreenOn(enabled: Boolean) {
         _keepScreenOn.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_KEEP_SCREEN_ON] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_KEEP_SCREEN_ON] = enabled }
         }
     }
 
@@ -3455,8 +3161,8 @@ class MelodyViewModel @Inject constructor(
         val clamped = seconds.coerceIn(0, 60)
         _minTrackDurationSec.value = clamped
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { prefs ->
-                prefs[KEY_MIN_TRACK_DURATION_SEC] = clamped
+            preferencesRepository.edit { prefs ->
+                prefs[Keys.KEY_MIN_TRACK_DURATION_SEC] = clamped
             }
         }
     }
@@ -3499,9 +3205,9 @@ class MelodyViewModel @Inject constructor(
         }
         updateDspConfig(_dspConfig.value.copy(bitPerfectMode = target.bitPerfectMode))
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_BIT_PERFECT_MODE] = target.bitPerfectMode
-                it[KEY_DIRECT_USB_DRIVER] = target.directUsbDriverEnabled
+            preferencesRepository.edit {
+                it[Keys.KEY_BIT_PERFECT_MODE] = target.bitPerfectMode
+                it[Keys.KEY_DIRECT_USB_DRIVER] = target.directUsbDriverEnabled
             }
         }
     }
@@ -3516,7 +3222,7 @@ class MelodyViewModel @Inject constructor(
         _gaplessPlayback.value = enabled
         playbackSettingsManager.update { it.copy(gaplessPlayback = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_GAPLESS_PLAYBACK] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_GAPLESS_PLAYBACK] = enabled }
         }
     }
 
@@ -3534,7 +3240,7 @@ class MelodyViewModel @Inject constructor(
         _crossfadeSec.value = clamped
         playbackSettingsManager.update { it.copy(crossfadeSec = clamped) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_CROSSFADE_SEC] = clamped }
+            preferencesRepository.edit { it[Keys.KEY_CROSSFADE_SEC] = clamped }
         }
     }
 
@@ -3542,7 +3248,15 @@ class MelodyViewModel @Inject constructor(
         _audioFocusMode.value = mode
         playbackSettingsManager.update { it.copy(audioFocusMode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_AUDIO_FOCUS_MODE] = mode.name }
+            preferencesRepository.edit { it[Keys.KEY_AUDIO_FOCUS_MODE] = mode.name }
+        }
+    }
+
+    fun setDecoderPriority(priority: AudioDecoderPriority) {
+        _decoderPriority.value = priority
+        playbackSettingsManager.update { it.copy(decoderPriority = priority) }
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.edit { it[Keys.KEY_DECODER_PRIORITY] = priority.key }
         }
     }
 
@@ -3550,7 +3264,7 @@ class MelodyViewModel @Inject constructor(
         _dsdConversionQuality.value = quality
         playbackSettingsManager.update { it.copy(dsdConversionQuality = quality) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_DSD_QUALITY] = quality.key }
+            preferencesRepository.edit { it[Keys.KEY_DSD_QUALITY] = quality.key }
         }
     }
 
@@ -3558,7 +3272,7 @@ class MelodyViewModel @Inject constructor(
         _dsdTargetPcmRate.value = rate
         playbackSettingsManager.update { it.copy(dsdTargetPcmRate = rate) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_DSD_TARGET_RATE] = rate.key }
+            preferencesRepository.edit { it[Keys.KEY_DSD_TARGET_RATE] = rate.key }
         }
     }
 
@@ -3566,14 +3280,14 @@ class MelodyViewModel @Inject constructor(
         _dsdOutputMode.value = mode
         playbackSettingsManager.update { it.copy(dsdOutputMode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_DSD_OUTPUT_MODE] = mode.key }
+            preferencesRepository.edit { it[Keys.KEY_DSD_OUTPUT_MODE] = mode.key }
         }
     }
 
     fun setResumeOnLaunch(enabled: Boolean) {
         _resumeOnLaunch.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_RESUME_ON_LAUNCH] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_RESUME_ON_LAUNCH] = enabled }
         }
     }
 
@@ -3581,7 +3295,7 @@ class MelodyViewModel @Inject constructor(
         _pauseOnDisconnect.value = enabled
         playbackSettingsManager.update { it.copy(pauseOnDisconnect = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_PAUSE_ON_DISCONNECT] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_PAUSE_ON_DISCONNECT] = enabled }
         }
     }
 
@@ -3589,28 +3303,28 @@ class MelodyViewModel @Inject constructor(
         _autoPlayOnConnect.value = enabled
         playbackSettingsManager.update { it.copy(autoPlayOnConnect = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_AUTO_PLAY_ON_CONNECT] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_AUTO_PLAY_ON_CONNECT] = enabled }
         }
     }
 
     fun setSwipeMiniPlayerToSkip(enabled: Boolean) {
         _swipeMiniPlayerToSkip.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SWIPE_MINI_PLAYER] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_SWIPE_MINI_PLAYER] = enabled }
         }
     }
 
     fun setNowPlayingArtworkGestures(enabled: Boolean) {
         _nowPlayingArtworkGestures.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_NOW_PLAYING_ARTWORK_GESTURES] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_NOW_PLAYING_ARTWORK_GESTURES] = enabled }
         }
     }
 
     fun setHapticFeedback(enabled: Boolean) {
         _hapticFeedback.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_HAPTIC_FEEDBACK] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_HAPTIC_FEEDBACK] = enabled }
         }
     }
 
@@ -3618,7 +3332,7 @@ class MelodyViewModel @Inject constructor(
         _headsetButtonBehavior.value = behavior
         playbackSettingsManager.update { it.copy(headsetButtonBehavior = behavior) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_HEADSET_BUTTON_BEHAVIOR] = behavior.key }
+            preferencesRepository.edit { it[Keys.KEY_HEADSET_BUTTON_BEHAVIOR] = behavior.key }
         }
     }
 
@@ -3626,14 +3340,14 @@ class MelodyViewModel @Inject constructor(
         _notificationActionStyle.value = style
         playbackSettingsManager.update { it.copy(notificationActionStyle = style) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_NOTIFICATION_ACTION_STYLE] = style.key }
+            preferencesRepository.edit { it[Keys.KEY_NOTIFICATION_ACTION_STYLE] = style.key }
         }
     }
 
     fun setDefaultSleepTimer(option: DefaultSleepTimerOption) {
         _defaultSleepTimer.value = option
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_DEFAULT_SLEEP_TIMER] = option.key }
+            preferencesRepository.edit { it[Keys.KEY_DEFAULT_SLEEP_TIMER] = option.key }
         }
     }
 
@@ -3641,21 +3355,21 @@ class MelodyViewModel @Inject constructor(
         _fadeOutOnSleepTimer.value = enabled
         playbackSettingsManager.setFadeOutOnSleepTimer(enabled)
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_FADE_OUT_ON_SLEEP_TIMER] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_FADE_OUT_ON_SLEEP_TIMER] = enabled }
         }
     }
 
     fun setSleepTimerFinishCurrentSong(enabled: Boolean) {
         _sleepTimerFinishCurrentSong.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SLEEP_TIMER_FINISH_CURRENT_SONG] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_SLEEP_TIMER_FINISH_CURRENT_SONG] = enabled }
         }
     }
 
     fun setIncludeSettingsInBackup(enabled: Boolean) {
         _includeSettingsInBackup.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_INCLUDE_SETTINGS_IN_BACKUP] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_INCLUDE_SETTINGS_IN_BACKUP] = enabled }
         }
     }
 
@@ -3663,14 +3377,14 @@ class MelodyViewModel @Inject constructor(
         _fadeOnPauseResume.value = enabled
         playbackSettingsManager.update { it.copy(fadeOnPauseResume = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_FADE_ON_PAUSE_RESUME] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_FADE_ON_PAUSE_RESUME] = enabled }
         }
     }
 
     fun setTrackTapBehavior(behavior: TrackTapBehavior) {
         _trackTapBehavior.value = behavior
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_TRACK_TAP_BEHAVIOR] = behavior.key }
+            preferencesRepository.edit { it[Keys.KEY_TRACK_TAP_BEHAVIOR] = behavior.key }
         }
     }
 
@@ -3679,7 +3393,7 @@ class MelodyViewModel @Inject constructor(
         _playbackSpeed.value = snapped
         playbackSettingsManager.update { it.copy(playbackSpeed = snapped) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_PLAYBACK_SPEED] = snapped }
+            preferencesRepository.edit { it[Keys.KEY_PLAYBACK_SPEED] = snapped }
         }
     }
 
@@ -3687,35 +3401,35 @@ class MelodyViewModel @Inject constructor(
         _resetSpeedOnNextTrack.value = enabled
         playbackSettingsManager.update { it.copy(resetSpeedOnNextTrack = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_RESET_SPEED_ON_NEXT_TRACK] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_RESET_SPEED_ON_NEXT_TRACK] = enabled }
         }
     }
 
     fun setIgnoreLeadingArticles(enabled: Boolean) {
         _ignoreLeadingArticles.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_IGNORE_LEADING_ARTICLES] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_IGNORE_LEADING_ARTICLES] = enabled }
         }
     }
 
     fun setHideCueBackingFiles(enabled: Boolean) {
         _hideCueBackingFiles.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_HIDE_CUE_BACKING_FILES] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_HIDE_CUE_BACKING_FILES] = enabled }
         }
     }
 
     fun setScrollbarPosition(position: com.melody.app.ui.metro.CollectionScrollbarPosition) {
         _scrollbarPosition.value = position
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_COLLECTION_SCROLLBAR_POSITION] = position.key }
+            preferencesRepository.edit { it[Keys.KEY_COLLECTION_SCROLLBAR_POSITION] = position.key }
         }
     }
 
     fun setShowRemainingTime(enabled: Boolean) {
         _showRemainingTime.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SHOW_REMAINING_TIME] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_SHOW_REMAINING_TIME] = enabled }
         }
     }
 
@@ -3726,8 +3440,8 @@ class MelodyViewModel @Inject constructor(
         }.toSet()
         _hiddenCollectionItems.value = updated
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_HIDDEN_COLLECTION_ITEMS] = updated.sorted().joinToString(",")
+            preferencesRepository.edit {
+                it[Keys.KEY_HIDDEN_COLLECTION_ITEMS] = updated.sorted().joinToString(",")
             }
         }
     }
@@ -3736,8 +3450,8 @@ class MelodyViewModel @Inject constructor(
         val sanitized = hiddenKeys.filter { it in com.melody.app.ui.metro.HomeCollectionOptionalItem.validKeys }.toSet()
         _hiddenCollectionItems.value = sanitized
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_HIDDEN_COLLECTION_ITEMS] = sanitized.sorted().joinToString(",")
+            preferencesRepository.edit {
+                it[Keys.KEY_HIDDEN_COLLECTION_ITEMS] = sanitized.sorted().joinToString(",")
             }
         }
     }
@@ -3746,7 +3460,7 @@ class MelodyViewModel @Inject constructor(
         _softLimiterEnabled.value = enabled
         updateDspConfig(_dspConfig.value.copy(softLimiterEnabled = enabled))
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SOFT_LIMITER_ENABLED] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_SOFT_LIMITER_ENABLED] = enabled }
         }
     }
 
@@ -3754,7 +3468,7 @@ class MelodyViewModel @Inject constructor(
         _renegotiateOnDacConnect.value = enabled
         playbackSettingsManager.update { it.copy(renegotiateOnDacConnect = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_RENEGOTIATE_ON_DAC_CONNECT] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_RENEGOTIATE_ON_DAC_CONNECT] = enabled }
         }
     }
 
@@ -3837,6 +3551,7 @@ class MelodyViewModel @Inject constructor(
                     if (!s.hasActiveTrack) "[UNKNOWN] no active track" else "${s.sourceSampleRateHz}Hz / ${if (s.sourceBitDepth > 0) "${s.sourceBitDepth}b" else "[UNKNOWN]"} / ${s.sourceChannelCount}ch (${s.sourceCodecLabel})"
                 }"
             )
+            appendLine("decoder: ${s.activeDecoderLabel}")
             appendLine(
                 if (s.directUsbActive) {
                     "requested: direct usb uac 2.0"
@@ -3997,6 +3712,11 @@ class MelodyViewModel @Inject constructor(
             streamEncodingLabel = streamTel.streamEncodingLabel
         )
 
+        val activeDecoderLabel = AudioInspectionLogic.formatDecoderLabel(
+            rawName = streamTel.activeDecoderName,
+            isRawPcmPassthrough = streamTel.sourceCodecLabel.equals("raw", ignoreCase = true) || streamTel.isDsdPcmConverted
+        )
+
         return AudioInspectionState(
             isUsbDac = usbTel.isUsbDac,
             deviceName = usbTel.deviceName,
@@ -4015,6 +3735,8 @@ class MelodyViewModel @Inject constructor(
             sourceBitDepth = srcBits,
             sourceChannelCount = srcCh,
             sourceCodecLabel = srcCodec,
+            activeDecoderName = streamTel.activeDecoderName,
+            activeDecoderLabel = activeDecoderLabel,
             requestedBitPerfect = dspCfg.bitPerfectMode,
             streamSampleRateHz = effectiveStreamRate,
             streamChannelCount = effectiveStreamCh,
@@ -4048,29 +3770,29 @@ class MelodyViewModel @Inject constructor(
     fun setAutoScanOnStartup(enabled: Boolean) {
         _autoScanOnStartup.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_AUTO_SCAN_ON_STARTUP] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_AUTO_SCAN_ON_STARTUP] = enabled }
         }
     }
 
     fun setAlbumArtPriority(priority: AlbumArtPriority) {
         _albumArtPriority.value = priority
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ALBUM_ART_PRIORITY] = priority.name }
+            preferencesRepository.edit { it[Keys.KEY_ALBUM_ART_PRIORITY] = priority.name }
         }
-        rescanLibrary()
+        rescanLibraryInternal(forceFullScan = true)
     }
 
     fun setSplitMultiArtist(enabled: Boolean) {
         _splitMultiArtist.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_SPLIT_MULTI_ARTIST] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_SPLIT_MULTI_ARTIST] = enabled }
         }
     }
 
     fun setLocalLyrics(enabled: Boolean) {
         _localLyrics.value = enabled
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_LOCAL_LYRICS] = enabled }
+            preferencesRepository.edit { it[Keys.KEY_LOCAL_LYRICS] = enabled }
         }
         _playback.value.currentTrack?.let { loadLyricsForTrack(it) }
     }
@@ -4078,21 +3800,21 @@ class MelodyViewModel @Inject constructor(
     fun setAlbumsIsGrid(isGrid: Boolean) {
         _albumsIsGrid.value = isGrid
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ALBUMS_IS_GRID] = isGrid }
+            preferencesRepository.edit { it[Keys.KEY_ALBUMS_IS_GRID] = isGrid }
         }
     }
 
     fun setArtistsIsGrid(isGrid: Boolean) {
         _artistsIsGrid.value = isGrid
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_ARTISTS_IS_GRID] = isGrid }
+            preferencesRepository.edit { it[Keys.KEY_ARTISTS_IS_GRID] = isGrid }
         }
     }
 
     fun setGenresIsGrid(isGrid: Boolean) {
         _genresIsGrid.value = isGrid
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit { it[KEY_GENRES_IS_GRID] = isGrid }
+            preferencesRepository.edit { it[Keys.KEY_GENRES_IS_GRID] = isGrid }
         }
     }
 
@@ -4109,9 +3831,9 @@ class MelodyViewModel @Inject constructor(
         _albumSort.value = normalized
         _albumSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_ALBUM_SORT] = normalized.name
-                it[KEY_ALBUM_SORT_ASC] = ascending
+            preferencesRepository.edit {
+                it[Keys.KEY_ALBUM_SORT] = normalized.name
+                it[Keys.KEY_ALBUM_SORT_ASC] = ascending
             }
         }
     }
@@ -4129,9 +3851,9 @@ class MelodyViewModel @Inject constructor(
         _artistSort.value = normalized
         _artistSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_ARTIST_SORT] = normalized.name
-                it[KEY_ARTIST_SORT_ASC] = ascending
+            preferencesRepository.edit {
+                it[Keys.KEY_ARTIST_SORT] = normalized.name
+                it[Keys.KEY_ARTIST_SORT_ASC] = ascending
             }
         }
     }
@@ -4148,9 +3870,9 @@ class MelodyViewModel @Inject constructor(
         _trackSort.value = normalized
         _trackSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_TRACK_SORT] = normalized.name
-                it[KEY_TRACK_SORT_ASC] = ascending
+            preferencesRepository.edit {
+                it[Keys.KEY_TRACK_SORT] = normalized.name
+                it[Keys.KEY_TRACK_SORT_ASC] = ascending
             }
         }
     }
@@ -4168,9 +3890,9 @@ class MelodyViewModel @Inject constructor(
         _genreSort.value = normalized
         _genreSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_GENRE_SORT] = normalized.name
-                it[KEY_GENRE_SORT_ASC] = ascending
+            preferencesRepository.edit {
+                it[Keys.KEY_GENRE_SORT] = normalized.name
+                it[Keys.KEY_GENRE_SORT_ASC] = ascending
             }
         }
     }
@@ -4187,9 +3909,9 @@ class MelodyViewModel @Inject constructor(
         _playlistSort.value = normalized
         _playlistSortAsc.value = ascending
         viewModelScope.launch(Dispatchers.IO) {
-            context.playbackDataStore.edit {
-                it[KEY_PLAYLIST_SORT] = normalized.name
-                it[KEY_PLAYLIST_SORT_ASC] = ascending
+            preferencesRepository.edit {
+                it[Keys.KEY_PLAYLIST_SORT] = normalized.name
+                it[Keys.KEY_PLAYLIST_SORT_ASC] = ascending
             }
         }
     }
@@ -4216,203 +3938,89 @@ class MelodyViewModel @Inject constructor(
     fun exportBackupToUri(uri: Uri, onComplete: (String) -> Unit) {
         viewModelScope.launch {
             val includeSettings = _includeSettingsInBackup.value
-            val msg = withContext(Dispatchers.IO) {
-                runCatching {
-                    val extraSettings = if (includeSettings) buildAppSettingsBackupJson() else null
-                    val json = repository.exportBackupJson(extraAppSettings = extraSettings)
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                    } ?: error("Unable to open destination file")
-                    if (includeSettings) "backup exported (with settings & eq)" else "backup exported"
-                }.getOrElse { "export failed: ${it.message ?: "unknown error"}" }
-            }
+            val msg = backupRepository.exportBackupToUri(
+                uri = uri,
+                includeSettings = includeSettings,
+                settingsJsonProvider = { buildAppSettingsBackupJson() }
+            ).getOrElse { "export failed: ${it.message ?: "unknown error"}" }
             onComplete(msg)
         }
     }
 
     fun importBackupFromUri(uri: Uri, onComplete: (String) -> Unit) {
         viewModelScope.launch {
-            val msg = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: error("Unable to open backup file")
-                    repository.importBackupJson(json) { settingsObj ->
-                        restoreAppSettingsFromBackupJson(settingsObj)
-                    }
-                }.getOrElse { "import failed: ${it.message ?: "invalid backup"}" }
-            }
+            val msg = backupRepository.importBackupFromUri(uri) { settingsObj ->
+                restoreAppSettingsFromBackupJson(settingsObj)
+            }.getOrElse { "import failed: ${it.message ?: "invalid backup"}" }
             onComplete(msg)
         }
     }
 
-    private fun buildAppSettingsBackupJson(): org.json.JSONObject = org.json.JSONObject().apply {
-        put("themeMode", _themeMode.value.name)
-        put("accent", _accent.value.name)
-        _customAccentHex.value?.let { put("customAccentHex", it) }
-        put("savedCustomAccents", org.json.JSONArray(_savedCustomAccents.value))
-        put("amoledPureBlack", _amoledPureBlack.value)
-        put("albumGradientEnabled", _albumGradientEnabled.value)
-        put("artistWatermarkEnabled", _artistWatermarkEnabled.value)
-        put("animationType", _animationType.value.name)
-        put("startupTab", _startupTab.value.name)
-        put("nowPlayingControlStyle", _nowPlayingControlStyle.value.name)
-        put("wp10ButtonPlacement", _wp10ButtonPlacement.value.name)
-        put("showAudioQualityBadge", _showAudioQualityBadge.value)
-        put("keepScreenOn", _keepScreenOn.value)
-        put("showRemainingTime", _showRemainingTime.value)
-        put("hiddenCollectionItems", _hiddenCollectionItems.value.sorted().joinToString(","))
-        put("scrollbarPosition", _scrollbarPosition.value.key)
-        val dsp = _dspConfig.value
-        put("eqEnabled", dsp.eqEnabled)
-        put("eqMode", dsp.eqMode.name)
-        put("eqBands", serializeBands(dsp.bands))
-        put("eqPreAmpDb", dsp.preAmpDb.toDouble())
-        put("peqBandsJson", serializeParametricBandsJson(dsp.parametricBands))
-        put("peqPreAmpDb", dsp.parametricPreAmpDb.toDouble())
-        _activeParametricPresetName.value?.let { put("peqActivePreset", it) }
-        put("peqSavedPresetsJson", serializeParametricPresetsJson(_userParametricPresets.value))
-        put("eqAutoPreAmp", dsp.autoPreAmpEnabled)
-        _activePresetName.value?.let { put("activePresetName", it) }
-        put("crossfeedEnabled", dsp.crossfeedEnabled)
-        put("crossfeedLevel", dsp.crossfeedLevel.toDouble())
-        put("stereoBalance", dsp.balance.toDouble())
-        put("monoDownmix", dsp.monoDownmixEnabled)
-        put("softLimiter", dsp.softLimiterEnabled)
-        put("deviceProfilesJson", serializeDeviceProfilesJson(_deviceProfiles.value))
-    }
-
-    private suspend fun restoreAppSettingsFromBackupJson(obj: org.json.JSONObject) {
-        obj.optString("themeMode").takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { MetroThemeMode.valueOf(raw) }.getOrNull()?.let { setThemeMode(it) }
-        }
-        obj.optString("accent").takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { MetroAccent.valueOf(raw) }.getOrNull()?.let { selectPresetAccent(it) }
-        }
-        obj.optJSONArray("savedCustomAccents")?.let { arr ->
-            val list = ArrayList<String>()
-            for (i in 0 until arr.length()) {
-                normalizeHexColor(arr.optString(i))?.let { if (it !in list) list.add(it) }
-            }
-            if (list.isNotEmpty()) {
-                _savedCustomAccents.value = list
-                context.playbackDataStore.edit { it[KEY_SAVED_CUSTOM_ACCENTS] = list.joinToString("\n") }
-            }
-        }
-        obj.optString("customAccentHex").takeIf { it.isNotBlank() }?.let { hex ->
-            normalizeHexColor(hex)?.let { selectCustomAccent(it) }
-        }
-        if (obj.has("amoledPureBlack")) setAmoledPureBlack(obj.optBoolean("amoledPureBlack", false))
-        if (obj.has("albumGradientEnabled")) setAlbumGradientEnabled(obj.optBoolean("albumGradientEnabled", true))
-        if (obj.has("artistWatermarkEnabled")) setArtistWatermarkEnabled(obj.optBoolean("artistWatermarkEnabled", true))
-        obj.optString("animationType").takeIf { it.isNotBlank() }?.let { raw ->
-            val resolved = runCatching { MetroAnimationType.valueOf(raw) }.getOrNull()
-                ?: if (raw.equals("TURNSTILE_WHOLE_PAGE", ignoreCase = true) ||
-                    raw.equals("turnstile_whole_page", ignoreCase = true)
-                ) {
-                    MetroAnimationType.TURNSTILE
-                } else {
-                    null
-                }
-            resolved?.let { setAnimationType(it) }
-        }
-        obj.optString("startupTab").takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { MetroStartupTab.valueOf(raw) }.getOrNull()?.let { setStartupTab(it) }
-        }
-        obj.optString("nowPlayingControlStyle").takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { NowPlayingControlStyle.valueOf(raw) }.getOrNull()?.let { setNowPlayingControlStyle(it) }
-        }
-        obj.optString("wp10ButtonPlacement").takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { Wp10ButtonPlacement.valueOf(raw) }.getOrNull()?.let { setWp10ButtonPlacement(it) }
-        }
-        if (obj.has("showAudioQualityBadge")) setShowAudioQualityBadge(obj.optBoolean("showAudioQualityBadge", false))
-        if (obj.has("keepScreenOn")) setKeepScreenOn(obj.optBoolean("keepScreenOn", false))
-        if (obj.has("showRemainingTime")) setShowRemainingTime(obj.optBoolean("showRemainingTime", false))
-        if (obj.has("hiddenCollectionItems")) {
-            val parsedHidden = obj.optString("hiddenCollectionItems")
-                .split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet()
-            setHiddenCollectionItems(parsedHidden)
-        }
-        obj.optString("scrollbarPosition").takeIf { it.isNotBlank() }?.let { raw ->
-            setScrollbarPosition(com.melody.app.ui.metro.CollectionScrollbarPosition.fromKey(raw))
-        }
-
-        val cur = _dspConfig.value
-        val restoredBands = obj.optString("eqBands").takeIf { it.isNotBlank() }
-            ?.let { deserializeBands(it) }
-            ?.takeIf { it.size == 10 }
-            ?: cur.bands
-        val restoredEqMode = obj.optString("eqMode").takeIf { it.isNotBlank() }
-            ?.let { raw -> runCatching { EqMode.valueOf(raw) }.getOrNull() }
-            ?: cur.eqMode
-        val restoredPeqBands = obj.optString("peqBandsJson").takeIf { it.isNotBlank() }
-            ?.let { deserializeParametricBandsJson(it) }
-            ?.takeIf { it.isNotEmpty() }
-            ?: cur.parametricBands
-        obj.optString("peqActivePreset").takeIf { obj.has("peqActivePreset") }?.let { name ->
-            setActiveParametricPresetName(name.takeIf { it.isNotBlank() })
-        }
-        obj.optString("peqSavedPresetsJson").takeIf { it.isNotBlank() }?.let { raw ->
-            val parsed = deserializeParametricPresetsJson(raw)
-            if (parsed.isNotEmpty()) {
-                persistUserParametricPresets(parsed)
-            }
-        }
-        updateDspConfig(
-            cur.copy(
-                eqEnabled = obj.optBoolean("eqEnabled", cur.eqEnabled),
-                eqMode = restoredEqMode,
-                bands = restoredBands,
-                preAmpDb = obj.optDouble("eqPreAmpDb", cur.preAmpDb.toDouble()).toFloat().coerceIn(-12f, 12f),
-                parametricBands = restoredPeqBands,
-                parametricPreAmpDb = obj.optDouble("peqPreAmpDb", cur.parametricPreAmpDb.toDouble()).toFloat().coerceIn(-18f, 6f),
-                autoPreAmpEnabled = obj.optBoolean("eqAutoPreAmp", cur.autoPreAmpEnabled),
-                crossfeedEnabled = obj.optBoolean("crossfeedEnabled", cur.crossfeedEnabled),
-                crossfeedLevel = obj.optDouble("crossfeedLevel", cur.crossfeedLevel.toDouble()).toFloat().coerceIn(0f, 0.75f),
-                balance = obj.optDouble("stereoBalance", cur.balance.toDouble()).toFloat().coerceIn(-1f, 1f),
-                monoDownmixEnabled = obj.optBoolean("monoDownmix", cur.monoDownmixEnabled),
-                softLimiterEnabled = obj.optBoolean("softLimiter", cur.softLimiterEnabled)
-            )
+    private fun buildAppSettingsBackupJson(): JSONObject = BackupRepository.buildAppSettingsBackupJson(
+        AppSettingsBackupSnapshot(
+            themeMode = _themeMode.value,
+            accent = _accent.value,
+            customAccentHex = _customAccentHex.value,
+            savedCustomAccents = _savedCustomAccents.value,
+            amoledPureBlack = _amoledPureBlack.value,
+            albumGradientEnabled = _albumGradientEnabled.value,
+            artistWatermarkEnabled = _artistWatermarkEnabled.value,
+            animationType = _animationType.value,
+            startupTab = _startupTab.value,
+            nowPlayingControlStyle = _nowPlayingControlStyle.value,
+            wp10ButtonPlacement = _wp10ButtonPlacement.value,
+            showAudioQualityBadge = _showAudioQualityBadge.value,
+            keepScreenOn = _keepScreenOn.value,
+            showRemainingTime = _showRemainingTime.value,
+            hiddenCollectionItems = _hiddenCollectionItems.value,
+            scrollbarPosition = _scrollbarPosition.value,
+            decoderPriority = _decoderPriority.value,
+            dspConfig = _dspConfig.value,
+            activeParametricPresetName = _activeParametricPresetName.value,
+            userParametricPresets = _userParametricPresets.value,
+            activePresetName = _activePresetName.value,
+            deviceProfiles = _deviceProfiles.value
         )
-        obj.optString("deviceProfilesJson").takeIf { it.isNotBlank() }?.let { raw ->
-            val parsed = parseDeviceProfilesJson(raw)
-            if (parsed.isNotEmpty()) {
-                _deviceProfiles.value = parsed
-                context.playbackDataStore.edit { it[KEY_DEVICE_DSP_PROFILES] = raw }
-            }
+    )
+
+    private suspend fun restoreAppSettingsFromBackupJson(obj: JSONObject) {
+        val parsed = BackupRepository.parseAppSettingsBackupJson(obj, _dspConfig.value)
+        parsed.themeMode?.let { setThemeMode(it) }
+        parsed.accent?.let { selectPresetAccent(it) }
+        parsed.savedCustomAccents?.let { list ->
+            _savedCustomAccents.value = list
+            backupRepository.persistRestoredCustomAccents(list)
+        }
+        parsed.customAccentHex?.let { selectCustomAccent(it) }
+        parsed.amoledPureBlack?.let { setAmoledPureBlack(it) }
+        parsed.albumGradientEnabled?.let { setAlbumGradientEnabled(it) }
+        parsed.artistWatermarkEnabled?.let { setArtistWatermarkEnabled(it) }
+        parsed.animationType?.let { setAnimationType(it) }
+        parsed.startupTab?.let { setStartupTab(it) }
+        parsed.nowPlayingControlStyle?.let { setNowPlayingControlStyle(it) }
+        parsed.wp10ButtonPlacement?.let { setWp10ButtonPlacement(it) }
+        parsed.showAudioQualityBadge?.let { setShowAudioQualityBadge(it) }
+        parsed.keepScreenOn?.let { setKeepScreenOn(it) }
+        parsed.showRemainingTime?.let { setShowRemainingTime(it) }
+        parsed.hiddenCollectionItems?.let { setHiddenCollectionItems(it) }
+        parsed.scrollbarPosition?.let { setScrollbarPosition(it) }
+        setDecoderPriority(parsed.decoderPriority)
+
+        if (parsed.hasPeqActivePreset) {
+            setActiveParametricPresetName(parsed.peqActivePreset)
+        }
+        parsed.peqSavedPresets?.let { persistUserParametricPresets(it) }
+        updateDspConfig(parsed.dspConfig)
+        if (parsed.deviceProfiles != null && parsed.deviceProfilesRaw != null) {
+            _deviceProfiles.value = parsed.deviceProfiles
+            backupRepository.persistRestoredDeviceProfilesRaw(parsed.deviceProfilesRaw)
         }
     }
 
     fun exportAllPlaylistsToTreeUri(treeUri: Uri, onComplete: (String) -> Unit) {
         viewModelScope.launch {
-            val msg = withContext(Dispatchers.IO) {
-                runCatching {
-                    val dir = DocumentFile.fromTreeUri(context, treeUri)
-                        ?: error("Unable to open selected folder")
-                    val playlists = repository.getAllPlaylistsWithTracks()
-                    if (playlists.isEmpty()) return@runCatching "no playlists to export"
-                    var exported = 0
-                    playlists.forEach { (playlist, tracks) ->
-                        val safeName = playlist.name
-                            .replace(Regex("""[\\/:*?"<>|]"""), "_")
-                            .trim()
-                            .ifBlank { "playlist_${playlist.id}" }
-                        val fileName = "$safeName.m3u8"
-                        dir.findFile(fileName)?.delete()
-                        val file = dir.createFile("audio/x-mpegurl", fileName)
-                            ?: return@forEach
-                        val content = M3uSerializer.export(tracks)
-                        context.contentResolver.openOutputStream(file.uri)?.use { out ->
-                            out.write(content.toByteArray(Charsets.UTF_8))
-                        }
-                        exported++
-                    }
-                    "exported $exported playlists (.m3u8)"
-                }.getOrElse { "playlist export failed: ${it.message ?: "unknown error"}" }
-            }
+            val msg = backupRepository.exportAllPlaylistsToTreeUri(treeUri)
+                .getOrElse { "playlist export failed: ${it.message ?: "unknown error"}" }
             onComplete(msg)
         }
     }
@@ -4420,33 +4028,8 @@ class MelodyViewModel @Inject constructor(
     fun importPlaylistsFromUris(uris: List<Uri>, onComplete: (String) -> Unit) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val msg = withContext(Dispatchers.IO) {
-                runCatching {
-                    var importedPlaylists = 0
-                    var importedTracks = 0
-                    uris.forEach { uri ->
-                        val rawName = DocumentFile.fromSingleUri(context, uri)?.name
-                            ?: uri.lastPathSegment?.substringAfterLast('/')
-                            ?: "Imported Playlist"
-                        val playlistName = rawName
-                            .substringBeforeLast('.')
-                            .ifBlank { rawName }
-                        val content = context.contentResolver.openInputStream(uri)?.use { input ->
-                            input.bufferedReader(Charsets.UTF_8).readText()
-                        } ?: return@forEach
-                        val count = repository.importM3uPlaylist(playlistName, content)
-                        if (count > 0) {
-                            importedPlaylists++
-                            importedTracks += count
-                        }
-                    }
-                    if (importedPlaylists > 0) {
-                        "imported $importedPlaylists playlists ($importedTracks tracks)"
-                    } else {
-                        "no matching library tracks found in selected .m3u8 files"
-                    }
-                }.getOrElse { "playlist import failed: ${it.message ?: "unknown error"}" }
-            }
+            val msg = backupRepository.importPlaylistsFromUris(uris)
+                .getOrElse { "playlist import failed: ${it.message ?: "unknown error"}" }
             onComplete(msg)
         }
     }
@@ -4500,28 +4083,28 @@ class MelodyViewModel @Inject constructor(
     )
 
     private suspend fun readUpdateCache(): UpdateCacheSnapshot = withContext(Dispatchers.IO) {
-        val p = context.playbackDataStore.data.first()
-        val tag = p[KEY_CACHED_RELEASE_TAG].orEmpty()
+        val p = preferencesRepository.snapshot()
+        val tag = p[Keys.KEY_CACHED_RELEASE_TAG].orEmpty()
         val release = if (tag.isBlank()) null else ReleaseInfo(
             tagName = tag,
-            displayVersion = p[KEY_CACHED_RELEASE_VERSION_NAME].orEmpty().ifBlank { tag },
-            name = p[KEY_CACHED_RELEASE_NAME].orEmpty(),
-            changelog = p[KEY_CACHED_RELEASE_CHANGELOG].orEmpty(),
-            htmlUrl = p[KEY_CACHED_RELEASE_HTML_URL].orEmpty(),
-            apkDownloadUrl = p[KEY_CACHED_RELEASE_APK_URL]?.takeIf { it.isNotBlank() },
-            apkAssetName = p[KEY_CACHED_RELEASE_APK_NAME]?.takeIf { it.isNotBlank() },
-            apkSizeBytes = p[KEY_CACHED_RELEASE_APK_SIZE] ?: 0L,
-            versionCode = p[KEY_CACHED_RELEASE_VERSION_CODE] ?: 0
+            displayVersion = p[Keys.KEY_CACHED_RELEASE_VERSION_NAME].orEmpty().ifBlank { tag },
+            name = p[Keys.KEY_CACHED_RELEASE_NAME].orEmpty(),
+            changelog = p[Keys.KEY_CACHED_RELEASE_CHANGELOG].orEmpty(),
+            htmlUrl = p[Keys.KEY_CACHED_RELEASE_HTML_URL].orEmpty(),
+            apkDownloadUrl = p[Keys.KEY_CACHED_RELEASE_APK_URL]?.takeIf { it.isNotBlank() },
+            apkAssetName = p[Keys.KEY_CACHED_RELEASE_APK_NAME]?.takeIf { it.isNotBlank() },
+            apkSizeBytes = p[Keys.KEY_CACHED_RELEASE_APK_SIZE] ?: 0L,
+            versionCode = p[Keys.KEY_CACHED_RELEASE_VERSION_CODE] ?: 0
         )
         UpdateCacheSnapshot(
             release = release,
-            currentChangelogVersion = p[KEY_CURRENT_CHANGELOG_VERSION].orEmpty(),
-            currentChangelogBody = p[KEY_CURRENT_CHANGELOG_BODY].orEmpty(),
-            etag = p[KEY_UPDATE_ETAG]?.takeIf { it.isNotBlank() },
-            lastModified = p[KEY_UPDATE_LAST_MODIFIED]?.takeIf { it.isNotBlank() },
-            rateLimitedUntilMs = p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] ?: 0L,
-            skippedTag = p[KEY_SKIPPED_UPDATE_TAG].orEmpty(),
-            skippedCode = p[KEY_SKIPPED_UPDATE_CODE] ?: 0
+            currentChangelogVersion = p[Keys.KEY_CURRENT_CHANGELOG_VERSION].orEmpty(),
+            currentChangelogBody = p[Keys.KEY_CURRENT_CHANGELOG_BODY].orEmpty(),
+            etag = p[Keys.KEY_UPDATE_ETAG]?.takeIf { it.isNotBlank() },
+            lastModified = p[Keys.KEY_UPDATE_LAST_MODIFIED]?.takeIf { it.isNotBlank() },
+            rateLimitedUntilMs = p[Keys.KEY_UPDATE_RATE_LIMIT_UNTIL_MS] ?: 0L,
+            skippedTag = p[Keys.KEY_SKIPPED_UPDATE_TAG].orEmpty(),
+            skippedCode = p[Keys.KEY_SKIPPED_UPDATE_CODE] ?: 0
         )
     }
 
@@ -4529,9 +4112,9 @@ class MelodyViewModel @Inject constructor(
         val clean = changelog.trim()
         if (clean.isBlank()) return
         withContext(Dispatchers.IO) {
-            context.playbackDataStore.edit { p ->
-                p[KEY_CURRENT_CHANGELOG_VERSION] = versionTag
-                p[KEY_CURRENT_CHANGELOG_BODY] = clean
+            preferencesRepository.edit { p ->
+                p[Keys.KEY_CURRENT_CHANGELOG_VERSION] = versionTag
+                p[Keys.KEY_CURRENT_CHANGELOG_BODY] = clean
             }
         }
         _updateState.value = _updateState.value.copy(currentVersionChangelog = clean)
@@ -4539,27 +4122,27 @@ class MelodyViewModel @Inject constructor(
 
     private suspend fun writeCachedRelease(release: ReleaseInfo?) {
         withContext(Dispatchers.IO) {
-            context.playbackDataStore.edit { p ->
+            preferencesRepository.edit { p ->
                 if (release == null) {
-                    p.remove(KEY_CACHED_RELEASE_TAG)
-                    p.remove(KEY_CACHED_RELEASE_VERSION_NAME)
-                    p.remove(KEY_CACHED_RELEASE_VERSION_CODE)
-                    p.remove(KEY_CACHED_RELEASE_NAME)
-                    p.remove(KEY_CACHED_RELEASE_CHANGELOG)
-                    p.remove(KEY_CACHED_RELEASE_HTML_URL)
-                    p.remove(KEY_CACHED_RELEASE_APK_URL)
-                    p.remove(KEY_CACHED_RELEASE_APK_NAME)
-                    p.remove(KEY_CACHED_RELEASE_APK_SIZE)
+                    p.remove(Keys.KEY_CACHED_RELEASE_TAG)
+                    p.remove(Keys.KEY_CACHED_RELEASE_VERSION_NAME)
+                    p.remove(Keys.KEY_CACHED_RELEASE_VERSION_CODE)
+                    p.remove(Keys.KEY_CACHED_RELEASE_NAME)
+                    p.remove(Keys.KEY_CACHED_RELEASE_CHANGELOG)
+                    p.remove(Keys.KEY_CACHED_RELEASE_HTML_URL)
+                    p.remove(Keys.KEY_CACHED_RELEASE_APK_URL)
+                    p.remove(Keys.KEY_CACHED_RELEASE_APK_NAME)
+                    p.remove(Keys.KEY_CACHED_RELEASE_APK_SIZE)
                 } else {
-                    p[KEY_CACHED_RELEASE_TAG] = release.tagName
-                    p[KEY_CACHED_RELEASE_VERSION_NAME] = release.displayVersion
-                    p[KEY_CACHED_RELEASE_VERSION_CODE] = release.versionCode
-                    p[KEY_CACHED_RELEASE_NAME] = release.name
-                    p[KEY_CACHED_RELEASE_CHANGELOG] = release.changelog
-                    p[KEY_CACHED_RELEASE_HTML_URL] = release.htmlUrl
-                    p[KEY_CACHED_RELEASE_APK_URL] = release.apkDownloadUrl.orEmpty()
-                    p[KEY_CACHED_RELEASE_APK_NAME] = release.apkAssetName.orEmpty()
-                    p[KEY_CACHED_RELEASE_APK_SIZE] = release.apkSizeBytes
+                    p[Keys.KEY_CACHED_RELEASE_TAG] = release.tagName
+                    p[Keys.KEY_CACHED_RELEASE_VERSION_NAME] = release.displayVersion
+                    p[Keys.KEY_CACHED_RELEASE_VERSION_CODE] = release.versionCode
+                    p[Keys.KEY_CACHED_RELEASE_NAME] = release.name
+                    p[Keys.KEY_CACHED_RELEASE_CHANGELOG] = release.changelog
+                    p[Keys.KEY_CACHED_RELEASE_HTML_URL] = release.htmlUrl
+                    p[Keys.KEY_CACHED_RELEASE_APK_URL] = release.apkDownloadUrl.orEmpty()
+                    p[Keys.KEY_CACHED_RELEASE_APK_NAME] = release.apkAssetName.orEmpty()
+                    p[Keys.KEY_CACHED_RELEASE_APK_SIZE] = release.apkSizeBytes
                 }
             }
         }
@@ -4613,11 +4196,11 @@ class MelodyViewModel @Inject constructor(
         return when (result) {
             is FetchReleaseResult.Updated -> {
                 withContext(Dispatchers.IO) {
-                    context.playbackDataStore.edit { p ->
-                        result.etag?.let { p[KEY_UPDATE_ETAG] = it } ?: p.remove(KEY_UPDATE_ETAG)
-                        result.lastModified?.let { p[KEY_UPDATE_LAST_MODIFIED] = it } ?: p.remove(KEY_UPDATE_LAST_MODIFIED)
-                        p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = result.rateLimitedUntilEpochMs
-                        p[KEY_UPDATE_LAST_SUCCESS_MS] = now
+                    preferencesRepository.edit { p ->
+                        result.etag?.let { p[Keys.KEY_UPDATE_ETAG] = it } ?: p.remove(Keys.KEY_UPDATE_ETAG)
+                        result.lastModified?.let { p[Keys.KEY_UPDATE_LAST_MODIFIED] = it } ?: p.remove(Keys.KEY_UPDATE_LAST_MODIFIED)
+                        p[Keys.KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = result.rateLimitedUntilEpochMs
+                        p[Keys.KEY_UPDATE_LAST_SUCCESS_MS] = now
                     }
                 }
                 val newer = AppUpdatePolicy.isRemoteNewer(result.release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -4629,11 +4212,11 @@ class MelodyViewModel @Inject constructor(
             }
             is FetchReleaseResult.NotModified -> {
                 withContext(Dispatchers.IO) {
-                    context.playbackDataStore.edit { p ->
-                        result.etag?.let { p[KEY_UPDATE_ETAG] = it }
-                        result.lastModified?.let { p[KEY_UPDATE_LAST_MODIFIED] = it }
-                        p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = 0L
-                        p[KEY_UPDATE_LAST_SUCCESS_MS] = now
+                    preferencesRepository.edit { p ->
+                        result.etag?.let { p[Keys.KEY_UPDATE_ETAG] = it }
+                        result.lastModified?.let { p[Keys.KEY_UPDATE_LAST_MODIFIED] = it }
+                        p[Keys.KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = 0L
+                        p[Keys.KEY_UPDATE_LAST_SUCCESS_MS] = now
                     }
                 }
                 cache.release?.takeIf {
@@ -4643,8 +4226,8 @@ class MelodyViewModel @Inject constructor(
             is FetchReleaseResult.Failure -> {
                 if (result.rateLimitedUntilEpochMs > 0L) {
                     withContext(Dispatchers.IO) {
-                        context.playbackDataStore.edit { p ->
-                            p[KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = result.rateLimitedUntilEpochMs
+                        preferencesRepository.edit { p ->
+                            p[Keys.KEY_UPDATE_RATE_LIMIT_UNTIL_MS] = result.rateLimitedUntilEpochMs
                         }
                     }
                 }
@@ -4791,9 +4374,9 @@ class MelodyViewModel @Inject constructor(
         )
         if (release != null) {
             persistScope.launch {
-                context.playbackDataStore.edit { prefs ->
-                    prefs[KEY_SKIPPED_UPDATE_TAG] = release.tagName
-                    prefs[KEY_SKIPPED_UPDATE_CODE] = release.versionCode
+                preferencesRepository.edit { prefs ->
+                    prefs[Keys.KEY_SKIPPED_UPDATE_TAG] = release.tagName
+                    prefs[Keys.KEY_SKIPPED_UPDATE_CODE] = release.versionCode
                 }
             }
         }

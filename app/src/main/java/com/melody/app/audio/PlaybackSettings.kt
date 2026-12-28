@@ -81,6 +81,30 @@ enum class DsdOutputMode(
     }
 }
 
+enum class AudioDecoderPriority(
+    val key: String,
+    val label: String,
+    val subtitle: String
+) {
+    MEDIA_CODEC(
+        key = "media_codec",
+        label = "mediacodec",
+        subtitle = "uses android built-in decoders first; falls back to ffmpeg for unsupported formats"
+    ),
+    FFMPEG(
+        key = "ffmpeg",
+        label = "ffmpeg",
+        subtitle = "prefers ffmpeg software decoders for consistent 24-bit/hi-res pcm across devices"
+    );
+
+    companion object {
+        fun fromKey(raw: String?): AudioDecoderPriority =
+            entries.firstOrNull {
+                it.key.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+            } ?: MEDIA_CODEC
+    }
+}
+
 enum class BitPerfectOutputMode(
     val label: String,
     val subtitle: String,
@@ -122,6 +146,7 @@ data class PlaybackEngineSettings(
     val gaplessPlayback: Boolean = true,
     val crossfadeSec: Int = 0,
     val audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
+    val decoderPriority: AudioDecoderPriority = AudioDecoderPriority.MEDIA_CODEC,
     val pauseOnDisconnect: Boolean = true,
     val autoPlayOnConnect: Boolean = false,
     val dsdConversionQuality: DsdConversionQuality = DsdConversionQuality.HIGH,
@@ -144,6 +169,7 @@ data class AudioStreamTelemetry(
     val sourceChannelCount: Int = 0,
     val sourceBitDepth: Int = 0,
     val sourceCodecLabel: String = "[UNKNOWN]",
+    val activeDecoderName: String = "[UNKNOWN]",
     val streamSampleRateHz: Int = 0,
     val streamChannelCount: Int = 0,
     val streamEncoding: Int = AudioFormat.ENCODING_INVALID,

@@ -458,4 +458,30 @@ class AudioInspectionLogicTest {
         )
         assertThat(summary).isEqualTo("[VERIFIED] bypassed — direct usb uac 2.0 at 192000Hz")
     }
+
+    @Test
+    fun formatDecoderLabel_formatsFfmpegMediaCodecRawPcmAndUnknownInputs() {
+        assertThat(AudioInspectionLogic.formatDecoderLabel("FfmpegAudioDecoder"))
+            .isEqualTo("ffmpeg (FfmpegAudioDecoder)")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("libffmpeg"))
+            .isEqualTo("ffmpeg (libffmpeg)")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("c2.android.flac.decoder"))
+            .isEqualTo("mediacodec (c2.android.flac.decoder)")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("OMX.google.aac.decoder"))
+            .isEqualTo("mediacodec (OMX.google.aac.decoder)")
+
+        // Raw PCM / DSD-to-PCM passthrough with unknown or missing decoder name
+        assertThat(AudioInspectionLogic.formatDecoderLabel("[UNKNOWN]", isRawPcmPassthrough = true))
+            .isEqualTo("raw pcm (no decoder)")
+        assertThat(AudioInspectionLogic.formatDecoderLabel(null, isRawPcmPassthrough = true))
+            .isEqualTo("raw pcm (no decoder)")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("   ", isRawPcmPassthrough = true))
+            .isEqualTo("raw pcm (no decoder)")
+
+        // Blank, null, or [UNKNOWN] without raw PCM passthrough
+        assertThat(AudioInspectionLogic.formatDecoderLabel(null)).isEqualTo("[UNKNOWN]")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("")).isEqualTo("[UNKNOWN]")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("   ")).isEqualTo("[UNKNOWN]")
+        assertThat(AudioInspectionLogic.formatDecoderLabel("[UNKNOWN]")).isEqualTo("[UNKNOWN]")
+    }
 }

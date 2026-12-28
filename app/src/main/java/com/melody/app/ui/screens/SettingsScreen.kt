@@ -70,6 +70,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.melody.app.BuildConfig
 import com.melody.app.data.AppUpdateManager
 import com.melody.app.audio.ActiveOutputDevice
+import com.melody.app.audio.AudioDecoderPriority
 import com.melody.app.audio.AudioFocusMode
 import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DefaultSleepTimerOption
@@ -306,6 +307,7 @@ data class SettingsCategoryState(
     val gaplessPlayback: Boolean = true,
     val crossfadeSec: Int = 0,
     val audioFocusMode: AudioFocusMode = AudioFocusMode.DUCK,
+    val decoderPriority: AudioDecoderPriority = AudioDecoderPriority.MEDIA_CODEC,
     val fadeOnPauseResume: Boolean = false,
     val trackTapBehavior: TrackTapBehavior = TrackTapBehavior.PLAY_ALL_FROM_HERE,
     val playbackSpeed: Float = 1.0f,
@@ -376,6 +378,7 @@ class SettingsCategoryCallbacks(
     val onSetReplayGainPreAmpDb: (Float) -> Unit = {},
     val onSetCrossfadeSec: (Int) -> Unit = {},
     val onSetAudioFocusMode: (AudioFocusMode) -> Unit = {},
+    val onSetDecoderPriority: (AudioDecoderPriority) -> Unit = {},
     val onSetFadeOnPauseResume: (Boolean) -> Unit = {},
     val onSetTrackTapBehavior: (TrackTapBehavior) -> Unit = {},
     val onSetPlaybackSpeed: (Float) -> Unit = {},
@@ -449,6 +452,7 @@ fun SettingsCategoryScreen(
     val gaplessPlayback = state.gaplessPlayback
     val crossfadeSec = state.crossfadeSec
     val audioFocusMode = state.audioFocusMode
+    val decoderPriority = state.decoderPriority
     val fadeOnPauseResume = state.fadeOnPauseResume
     val trackTapBehavior = state.trackTapBehavior
     val playbackSpeed = state.playbackSpeed
@@ -515,6 +519,7 @@ fun SettingsCategoryScreen(
     val onSetReplayGainPreAmpDb = callbacks.onSetReplayGainPreAmpDb
     val onSetCrossfadeSec = callbacks.onSetCrossfadeSec
     val onSetAudioFocusMode = callbacks.onSetAudioFocusMode
+    val onSetDecoderPriority = callbacks.onSetDecoderPriority
     val onSetFadeOnPauseResume = callbacks.onSetFadeOnPauseResume
     val onSetTrackTapBehavior = callbacks.onSetTrackTapBehavior
     val onSetPlaybackSpeed = callbacks.onSetPlaybackSpeed
@@ -1120,7 +1125,70 @@ fun SettingsCategoryScreen(
                         )
                     }
 
-                    Box(modifier = Modifier.metroListEntrance(index = 5)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .metroListEntrance(index = 5)
+                    ) {
+                        Text(
+                            text = "decoder priority",
+                            style = metroSettingTitleStyle(),
+                            color = colors.onBackground
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .border(2.dp, colors.onBackground, RectangleShape)
+                        ) {
+                            val isMediaCodec = decoderPriority == AudioDecoderPriority.MEDIA_CODEC
+                            val isFfmpeg = decoderPriority == AudioDecoderPriority.FFMPEG
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(if (isMediaCodec) colors.accent else colors.background)
+                                    .metroTilt(onClick = { onSetDecoderPriority(AudioDecoderPriority.MEDIA_CODEC) })
+                            ) {
+                                Text(
+                                    text = AudioDecoderPriority.MEDIA_CODEC.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isMediaCodec) colors.onAccent else colors.onBackground,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.onBackground)
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(if (isFfmpeg) colors.accent else colors.background)
+                                    .metroTilt(onClick = { onSetDecoderPriority(AudioDecoderPriority.FFMPEG) })
+                            ) {
+                                Text(
+                                    text = AudioDecoderPriority.FFMPEG.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isFfmpeg) colors.onAccent else colors.onBackground,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Text(
+                            text = decoderPriority.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onBackgroundMuted
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 6)) {
                         MetroToggleSettingRow(
                             title = "fade on pause & resume",
                             subtitle = if (bitPerfect) {
@@ -1134,7 +1202,7 @@ fun SettingsCategoryScreen(
                         )
                     }
 
-                    Box(modifier = Modifier.metroListEntrance(index = 6)) {
+                    Box(modifier = Modifier.metroListEntrance(index = 7)) {
                         MetroDropdownSelector(
                             label = "track tap behavior",
                             selectedLabel = trackTapBehavior.label,
@@ -1145,7 +1213,7 @@ fun SettingsCategoryScreen(
                         )
                     }
 
-                    Box(modifier = Modifier.metroListEntrance(index = 7)) {
+                    Box(modifier = Modifier.metroListEntrance(index = 8)) {
                         MetroSliderSettingRow(
                             title = "playback speed",
                             valueLabel = String.format("%.2fx", playbackSpeed),
@@ -1168,7 +1236,7 @@ fun SettingsCategoryScreen(
                         )
                     }
 
-                    Box(modifier = Modifier.metroListEntrance(index = 8)) {
+                    Box(modifier = Modifier.metroListEntrance(index = 9)) {
                         MetroToggleSettingRow(
                             title = "reset speed on next track",
                             subtitle = "Automatically return playback speed to 1.00x when the track changes",

@@ -44,6 +44,13 @@ object DatabaseModule {
         }
     }
 
+    internal val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE tracks ADD COLUMN dateModifiedSec INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE tracks ADD COLUMN fileSizeBytes INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMelodyDatabase(@ApplicationContext context: Context): MelodyDatabase {
@@ -51,7 +58,7 @@ object DatabaseModule {
             context,
             MelodyDatabase::class.java,
             "melody_library.db"
-        ).addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        ).addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .fallbackToDestructiveMigrationFrom(1, 2, 3)
             .apply {
                 if (BuildConfig.DEBUG) {

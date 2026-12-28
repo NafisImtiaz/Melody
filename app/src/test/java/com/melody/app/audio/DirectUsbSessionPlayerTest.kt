@@ -48,6 +48,7 @@ class DirectUsbSessionPlayerTest {
         override fun supportsFormat(format: Format): Boolean = true
         override fun getFormatSupport(format: Format): Int = AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
         override fun getCurrentPositionUs(sourceEnded: Boolean): Long = 0L
+        override fun getAudioTrackBufferSizeUs(): Long = C.TIME_UNSET
         override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) = Unit
         override fun play() = Unit
         override fun handleDiscontinuity() {

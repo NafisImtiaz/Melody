@@ -50,7 +50,9 @@ data class TrackEntity(
     val favouriteOrder: Int = 0,
     val playCount: Int = 0,
     val lastPlayedAtMs: Long = 0L,
-    val dateAddedSec: Long = 0L
+    val dateAddedSec: Long = 0L,
+    val dateModifiedSec: Long = 0L,
+    val fileSizeBytes: Long = 0L
 ) {
     val isHiRes: Boolean
         get() = bitDepth >= 24 || sampleRateHz > 48000

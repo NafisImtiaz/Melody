@@ -84,6 +84,10 @@
 -dontwarn androidx.media3.**
 
 # Preserve Jellyfin FFmpeg renderer (loaded via Class.forName) and JNI signatures
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keepclassmembers class androidx.media3.decoder.ffmpeg.** {
+    native <methods>;
+}
 -keep class org.jellyfin.media3.decoder.ffmpeg.** { *; }
 -keepclassmembers class org.jellyfin.media3.decoder.ffmpeg.** {
     native <methods>;

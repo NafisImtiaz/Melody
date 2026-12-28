@@ -27,7 +27,7 @@ class MelodyArtworkBitmapLoader(
 ) : BitmapLoader {
 
     private val appContext: Context = context.applicationContext
-    private val delegate: DataSourceBitmapLoader = DataSourceBitmapLoader(appContext)
+    private val delegate: DataSourceBitmapLoader = DataSourceBitmapLoader.Builder(appContext).build()
     private val executor = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
 
     override fun supportsMimeType(mimeType: String): Boolean =

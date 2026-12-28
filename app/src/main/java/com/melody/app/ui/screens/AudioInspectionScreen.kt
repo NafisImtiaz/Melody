@@ -390,6 +390,15 @@ fun AudioInspectionScreen(
                     "${state.sourceSampleRateHz} Hz / $b / ${state.sourceChannelCount}ch (${state.sourceCodecLabel})"
                 }
                 TaggedLine(if (state.hasActiveTrack && state.sourceSampleRateHz > 0) "[VERIFIED]" else "[UNKNOWN]", "source: $srcText")
+                val decoderText = if (!state.hasActiveTrack) {
+                    "[UNKNOWN] no active track"
+                } else {
+                    state.activeDecoderLabel
+                }
+                TaggedLine(
+                    if (state.hasActiveTrack && state.activeDecoderLabel != "[UNKNOWN]") "[VERIFIED]" else "[UNKNOWN]",
+                    "active decoder: $decoderText"
+                )
                 TaggedLine(
                     "[REQUESTED]",
                     "by melody: ${

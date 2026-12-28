@@ -1542,6 +1542,7 @@ class MainActivity : ComponentActivity() {
                                         val gaplessPlayback by vm.gaplessPlayback.collectAsState()
                                         val crossfadeSec by vm.crossfadeSec.collectAsState()
                                         val audioFocusMode by vm.audioFocusMode.collectAsState()
+                                        val decoderPriority by vm.decoderPriority.collectAsState()
                                         val fadeOnPauseResume by vm.fadeOnPauseResume.collectAsState()
                                         val trackTapBehavior by vm.trackTapBehavior.collectAsState()
                                         val playbackSpeed by vm.playbackSpeed.collectAsState()
@@ -1603,6 +1604,7 @@ class MainActivity : ComponentActivity() {
                                                 gaplessPlayback = gaplessPlayback,
                                                 crossfadeSec = crossfadeSec,
                                                 audioFocusMode = audioFocusMode,
+                                                decoderPriority = decoderPriority,
                                                 fadeOnPauseResume = fadeOnPauseResume,
                                                 trackTapBehavior = trackTapBehavior,
                                                 playbackSpeed = playbackSpeed,
@@ -1680,6 +1682,7 @@ class MainActivity : ComponentActivity() {
                                                 onSetReplayGainPreAmpDb = vm::setReplayGainPreAmpDb,
                                                 onSetCrossfadeSec = vm::setCrossfadeSec,
                                                 onSetAudioFocusMode = vm::setAudioFocusMode,
+                                                onSetDecoderPriority = vm::setDecoderPriority,
                                                 onSetFadeOnPauseResume = vm::setFadeOnPauseResume,
                                                 onSetTrackTapBehavior = vm::setTrackTapBehavior,
                                                 onSetPlaybackSpeed = vm::setPlaybackSpeed,

@@ -73,30 +73,33 @@ internal class NativeEngineAwareLoadControl(
 
     // ── Allocator ──
 
-    override fun getAllocator(): Allocator =
-        delegate.getAllocator()
+    override fun getAllocator(playerId: PlayerId): Allocator =
+        delegate.getAllocator(playerId)
 
     // ── Back buffer ──
 
     override fun getBackBufferDurationUs(playerId: PlayerId): Long =
         delegate.getBackBufferDurationUs(playerId)
 
+    @Suppress("DEPRECATION")
     override fun getBackBufferDurationUs(): Long =
         delegate.getBackBufferDurationUs()
 
     override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean =
         delegate.retainBackBufferFromKeyframe(playerId)
 
+    @Suppress("DEPRECATION")
     override fun retainBackBufferFromKeyframe(): Boolean =
         delegate.retainBackBufferFromKeyframe()
 
     // ── Preloading ──
 
     override fun shouldContinuePreloading(
+        playerId: PlayerId,
         timeline: Timeline,
         mediaPeriodId: MediaSource.MediaPeriodId,
         bufferedDurationUs: Long
-    ): Boolean = delegate.shouldContinuePreloading(timeline, mediaPeriodId, bufferedDurationUs)
+    ): Boolean = delegate.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
 
     // ── Core: throttle loading when native engine active ──
 
