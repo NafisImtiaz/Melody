@@ -113,6 +113,7 @@ import com.melody.app.ui.metro.MetroThemeMode
 import com.melody.app.ui.metro.NowPlayingControlStyle
 import com.melody.app.ui.metro.Wp10ButtonPlacement
 import com.melody.app.ui.metro.extractAlbumAccentColor
+import com.melody.app.quickplayer.QuickPlayerContract
 import com.melody.app.widget.MelodyWidgetRenderer
 import com.melody.app.widget.MelodyWidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -1486,7 +1487,7 @@ class MelodyViewModel @Inject constructor(
         val failedTrack = updatedQueue.getOrNull(failedIndex) ?: _playback.value.currentTrack
         val trackIdToDelete = failedTrack?.id ?: controller.currentMediaItem?.mediaId?.toLongOrNull()
 
-        if (trackIdToDelete != null) {
+        if (trackIdToDelete != null && trackIdToDelete > 0L) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { repository.deleteTrackById(trackIdToDelete) }
             }
@@ -1593,7 +1594,9 @@ class MelodyViewModel @Inject constructor(
                         val seenIds = HashSet<Long>(ctrl.mediaItemCount)
                         for (i in 0 until ctrl.mediaItemCount) {
                             val item = ctrl.getMediaItemAt(i)
-                            val track = item.mediaId.toLongOrNull()?.let { trackById[it] } ?: continue
+                            val track = item.mediaId.toLongOrNull()?.let { trackById[it] }
+                                ?: buildTransientExternalTrack(item, ctrl)
+                                ?: continue
                             val rawUid = extractQueueSlotUid(item)
                             val uid = if (rawUid != null && seenIds.add(rawUid)) {
                                 rawUid
@@ -1706,8 +1709,9 @@ class MelodyViewModel @Inject constructor(
     private fun persistPlaybackState(positionOverrideMs: Long? = null) {
         val state = _playback.value
         val track = state.currentTrack ?: return
+        if (track.id <= 0L) return
         val posMs = (positionOverrideMs ?: _positionMs.value).coerceAtLeast(0L)
-        val queueSnapshot = state.queue
+        val queueSnapshot = state.queue.filter { it.id > 0L }
         persistScope.launch {
             val queueUris = queueSnapshot.joinToString("\n") { it.uri }
             preferencesRepository.edit { prefs ->
@@ -1781,6 +1785,65 @@ class MelodyViewModel @Inject constructor(
         return result
     }
 
+    private fun buildTransientExternalTrack(item: MediaItem, ctrl: MediaController): TrackEntity? {
+        val extras = item.mediaMetadata.extras
+        val uriStr = extras?.getString(QuickPlayerContract.EXTRA_EXTERNAL_URI)
+            ?.takeIf { it.isNotBlank() }
+            ?: item.localConfiguration?.uri?.toString()?.takeIf { it.isNotBlank() }
+            ?: item.mediaId.removePrefix(QuickPlayerContract.EXTERNAL_MEDIA_ID_PREFIX)
+                .takeIf { item.mediaId.startsWith(QuickPlayerContract.EXTERNAL_MEDIA_ID_PREFIX) && it.isNotBlank() }
+            ?: return null
+        val title = item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Unknown Track"
+        val artist = item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+        val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
+        val format = extras?.getString(QuickPlayerContract.EXTRA_EXTERNAL_FORMAT).orEmpty()
+        val sampleRate = extras?.getInt(QuickPlayerContract.EXTRA_EXTERNAL_SAMPLE_RATE, 0) ?: 0
+        val bitDepth = extras?.getInt(QuickPlayerContract.EXTRA_EXTERNAL_BIT_DEPTH, 0) ?: 0
+        val bitrate = extras?.getInt(QuickPlayerContract.EXTRA_EXTERNAL_BITRATE, 0) ?: 0
+        val extraDur = extras?.getLong(QuickPlayerContract.EXTRA_EXTERNAL_DURATION_MS, 0L) ?: 0L
+        val ctrlDur = ctrl.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+        val durationMs = if (ctrlDur > 0L) ctrlDur else extraDur.coerceAtLeast(0L)
+        val fileSize = extras?.getLong(QuickPlayerContract.EXTRA_EXTERNAL_FILE_SIZE, 0L) ?: 0L
+        val artUri = extras?.getString(QuickPlayerContract.EXTRA_EXTERNAL_ART_URI)?.takeIf { it.isNotBlank() }
+        val transientId = -(uriStr.hashCode().toLong() and 0x7FFFFFFFL).coerceAtLeast(1L)
+        return TrackEntity(
+            id = transientId,
+            uri = uriStr,
+            title = title,
+            artist = artist,
+            albumArtist = artist,
+            album = album,
+            genre = "",
+            year = 0,
+            trackNumber = 0,
+            discNumber = 0,
+            durationMs = durationMs,
+            sampleRateHz = sampleRate,
+            bitDepth = bitDepth,
+            bitrateKbps = bitrate,
+            format = format,
+            folderPath = "",
+            albumArtUri = artUri,
+            fileSizeBytes = fileSize
+        )
+    }
+
+    fun syncExternalPlaybackFromService() {
+        withController { ctrl ->
+            if (ctrl.mediaItemCount > 0) {
+                restoredOnce = true
+                syncQueueFromPlayer(ctrl)
+                syncCurrentTrackFromPlayer()
+                _positionMs.value = ctrl.currentPosition.coerceAtLeast(0L)
+                _playback.value = _playback.value.copy(
+                    isPlaying = ctrl.isPlaying,
+                    shuffleEnabled = ctrl.shuffleModeEnabled,
+                    repeatMode = ctrl.repeatMode
+                )
+            }
+        }
+    }
+
     private fun syncQueueFromPlayer(ctrl: MediaController) {
         val count = ctrl.mediaItemCount
         if (count == 0) return
@@ -1793,10 +1856,12 @@ class MelodyViewModel @Inject constructor(
         val seenUids = HashSet<Long>(count)
         for (i in 0 until count) {
             val item = ctrl.getMediaItemAt(i)
-            val id = item.mediaId.toLongOrNull() ?: return
-            val track = lookup[id] ?: return
+            val id = item.mediaId.toLongOrNull()
+            val track = (id?.let { lookup[it] })
+                ?: buildTransientExternalTrack(item, ctrl)
+                ?: return
             val embeddedUid = extractQueueSlotUid(item)
-            val fallbackExistingUid = if (cur.queue.getOrNull(i)?.id == id) cur.queueItemIds.getOrNull(i) else null
+            val fallbackExistingUid = if (cur.queue.getOrNull(i)?.id == track.id) cur.queueItemIds.getOrNull(i) else null
             val uid = when {
                 embeddedUid != null && seenUids.add(embeddedUid) -> embeddedUid
                 fallbackExistingUid != null && fallbackExistingUid > 0L && seenUids.add(fallbackExistingUid) -> fallbackExistingUid
@@ -1832,7 +1897,7 @@ class MelodyViewModel @Inject constructor(
         _playback.value = _playback.value.copy(
             currentIndex = idx,
             currentTrack = track,
-            durationMs = track?.durationMs ?: ctrl.duration.coerceAtLeast(0L)
+            durationMs = track?.durationMs?.takeIf { it > 0L } ?: ctrl.duration.coerceAtLeast(0L)
         )
         if (track != null) {
             mutateDspConfig {
@@ -1842,8 +1907,10 @@ class MelodyViewModel @Inject constructor(
                 )
             }
             loadLyricsForTrack(track)
-            viewModelScope.launch { repository.recordPlay(track.id) }
-            persistPlaybackState(ctrl.currentPosition.coerceAtLeast(0L))
+            if (track.id > 0L) {
+                viewModelScope.launch { repository.recordPlay(track.id) }
+                persistPlaybackState(ctrl.currentPosition.coerceAtLeast(0L))
+            }
         }
     }
 
@@ -2263,6 +2330,7 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun toggleFavourite(track: TrackEntity) {
+        if (track.id <= 0L) return
         viewModelScope.launch {
             val nextFav = repository.toggleFavourite(track)
             val liveCurrent = _playback.value.currentTrack

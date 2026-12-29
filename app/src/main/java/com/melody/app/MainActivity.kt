@@ -119,6 +119,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import com.melody.app.quickplayer.QuickPlayerContract
 import com.melody.app.widget.MelodyWidgetContract
 import com.melody.app.ui.screens.AudioInspectionScreen
 import com.melody.app.ui.screens.EqualizerDspScreen
@@ -155,6 +156,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MelodyViewModel by viewModels()
     private val pendingWidgetDestination = MutableStateFlow<String?>(null)
     private val pendingShortcutAction = MutableStateFlow<String?>(null)
+    private val pendingOpenNowPlaying = MutableStateFlow(false)
 
     companion object {
         const val ACTION_SHORTCUT_SEARCH = "com.melody.app.shortcut.SEARCH"
@@ -211,7 +213,15 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleDirectUsbIntent(intent)
         handleWidgetDestinationIntent(intent)
+        handleOpenNowPlayingIntent(intent)
         handleLauncherShortcutIntent(intent)
+    }
+
+    private fun handleOpenNowPlayingIntent(intent: Intent?) {
+        val shouldOpen = intent?.getBooleanExtra(QuickPlayerContract.EXTRA_OPEN_NOW_PLAYING, false) == true
+        if (!shouldOpen) return
+        intent?.removeExtra(QuickPlayerContract.EXTRA_OPEN_NOW_PLAYING)
+        pendingOpenNowPlaying.value = true
     }
 
     private fun handleWidgetDestinationIntent(intent: Intent?) {
@@ -250,6 +260,7 @@ class MainActivity : ComponentActivity() {
         splashScreen.setKeepOnScreenCondition { !viewModel.uiReady.value }
         handleDirectUsbIntent(intent)
         handleWidgetDestinationIntent(intent)
+        handleOpenNowPlayingIntent(intent)
         handleLauncherShortcutIntent(intent)
         val isSystemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         applyThemeEdgeToEdge(isDark = isSystemNight)
@@ -570,6 +581,17 @@ class MainActivity : ComponentActivity() {
                     vm.onHomeEntranceComplete()
                 }
                 navigateTo(targetRoute)
+            }
+
+            val openNowPlayingFromQuickPlayer by pendingOpenNowPlaying.collectAsState()
+            LaunchedEffect(uiReady, openNowPlayingFromQuickPlayer) {
+                if (!uiReady || !openNowPlayingFromQuickPlayer) return@LaunchedEffect
+                pendingOpenNowPlaying.value = false
+                startupScanTriggered = true
+                vm.markStartupAutoScanConsumed()
+                vm.onHomeEntranceComplete()
+                vm.syncExternalPlaybackFromService()
+                navigateTo(MelodyRoute.NowPlaying)
             }
 
             MetroTheme(
