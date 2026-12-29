@@ -145,6 +145,7 @@ import com.melody.app.ui.screens.SettingsCategoryScreen
 import com.melody.app.ui.screens.SettingsCategoryState
 import com.melody.app.ui.screens.SettingsHubScreen
 import com.melody.app.ui.screens.TrackCollectionScreen
+import com.melody.app.ui.screens.splitArtistNames
 import com.melody.app.ui.viewmodel.AppUpdateUiState
 import com.melody.app.ui.viewmodel.MelodyViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -1139,10 +1140,17 @@ class MainActivity : ComponentActivity() {
 
                                     is MelodyRoute.ArtistDetail -> {
                                         val allTracks by vm.allTracks.collectAsState()
+                                        val splitMultiArtist by vm.splitMultiArtist.collectAsState()
                                         val playback by vm.playback.collectAsState()
-                                        val artistTracks = remember(allTracks, screen.artistName) {
+                                        val artistTracks = remember(allTracks, screen.artistName, splitMultiArtist) {
                                             allTracks
-                                                .filter { it.artist == screen.artistName }
+                                                .filter { track ->
+                                                    if (splitMultiArtist) {
+                                                        screen.artistName in splitArtistNames(track.artist)
+                                                    } else {
+                                                        track.artist == screen.artistName
+                                                    }
+                                                }
                                                 .sortedWith(
                                                     compareBy<com.melody.app.data.db.TrackEntity> { it.album.lowercase() }
                                                         .thenBy { it.trackNumber }

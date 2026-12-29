@@ -122,6 +122,7 @@ object MelodyPreferenceKeys {
     val KEY_CACHED_RELEASE_APK_URL = stringPreferencesKey("cached_release_apk_url")
     val KEY_CACHED_RELEASE_APK_NAME = stringPreferencesKey("cached_release_apk_name")
     val KEY_CACHED_RELEASE_APK_SIZE = longPreferencesKey("cached_release_apk_size")
+    val KEY_CACHED_RELEASE_APK_SHA256 = stringPreferencesKey("cached_release_apk_sha256")
     val KEY_CURRENT_CHANGELOG_VERSION = stringPreferencesKey("current_changelog_version")
     val KEY_CURRENT_CHANGELOG_BODY = stringPreferencesKey("current_changelog_body")
 }

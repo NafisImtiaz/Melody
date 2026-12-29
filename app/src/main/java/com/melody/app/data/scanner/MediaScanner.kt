@@ -89,8 +89,7 @@ class MediaScanner @Inject constructor(
     ): List<TrackEntity> = withContext(Dispatchers.IO) {
         val normalizedExcludes = excludedFolders.map { it.trimEnd('/').lowercase() }.filter { it.isNotBlank() }
         val isExcluded: (String) -> Boolean = { folderPath ->
-            val norm = folderPath.trimEnd('/').lowercase()
-            normalizedExcludes.any { ex -> norm == ex || norm.startsWith("$ex/") }
+            isFolderExcluded(folderPath, normalizedExcludes)
         }
 
         val result = LinkedHashMap<String, TrackEntity>()
@@ -240,7 +239,9 @@ class MediaScanner @Inject constructor(
         val genre: String? = null,
         val year: Int = 0,
         val trackNumber: Int = 0,
-        val discNumber: Int = 0
+        val discNumber: Int = 0,
+        val replayGainTrackDb: Float = 0f,
+        val replayGainAlbumDb: Float = 0f
     )
 
     private fun readTagLibMetadata(uri: Uri): TagLibMetadata? {
@@ -277,6 +278,12 @@ class MediaScanner @Inject constructor(
                     ?.substringBefore('/')
                     ?.trim()
                     ?.toIntOrNull() ?: 0
+                val rgTrackDb = parseReplayGainDb(
+                    firstValue("REPLAYGAIN_TRACK_GAIN", "R128_TRACK_GAIN")
+                )
+                val rgAlbumDb = parseReplayGainDb(
+                    firstValue("REPLAYGAIN_ALBUM_GAIN", "R128_ALBUM_GAIN")
+                )
 
                 TagLibMetadata(
                     title = firstValue("TITLE"),
@@ -286,7 +293,9 @@ class MediaScanner @Inject constructor(
                     genre = firstValue("GENRE"),
                     year = year,
                     trackNumber = trackNumber,
-                    discNumber = discNumber
+                    discNumber = discNumber,
+                    replayGainTrackDb = rgTrackDb,
+                    replayGainAlbumDb = rgAlbumDb
                 )
             }
         }.getOrNull()
@@ -597,6 +606,8 @@ class MediaScanner @Inject constructor(
                 folderPath = folderPath,
                 albumArtUri = artUri,
                 lrcPath = lrcCandidate,
+                replayGainTrackDb = tagMeta?.replayGainTrackDb ?: 0f,
+                replayGainAlbumDb = tagMeta?.replayGainAlbumDb ?: 0f,
                 dateAddedSec = row.dateAddedSec,
                 dateModifiedSec = row.dateModifiedSec,
                 fileSizeBytes = row.fileSizeBytes
@@ -760,6 +771,8 @@ class MediaScanner @Inject constructor(
                 format = dsfMeta?.formatLabel ?: ext.uppercase(),
                 folderPath = candidate.folderPath,
                 albumArtUri = artUri,
+                replayGainTrackDb = tagMeta?.replayGainTrackDb ?: 0f,
+                replayGainAlbumDb = tagMeta?.replayGainAlbumDb ?: 0f,
                 dateModifiedSec = candidate.dateModifiedSec,
                 fileSizeBytes = candidate.fileSizeBytes
             ),
@@ -1154,6 +1167,33 @@ class MediaScanner @Inject constructor(
             val isUserSavedLrc = existing.lrcPath?.contains("/lyrics/track_") == true
             if (!isUserSavedLrc && existing.lrcPath != expectedSidecarLrcPath) return false
             return true
+        }
+
+        private val STORAGE_ROOT_PREFIX_REGEX = Regex("""^/storage/(?:emulated/\d+|[^/]+)/""")
+        private val REPLAY_GAIN_NUMBER_REGEX = Regex("""([+-]?\d+(?:\.\d+)?)""")
+
+        internal fun isFolderExcluded(folderPath: String, normalizedExcludes: List<String>): Boolean {
+            if (normalizedExcludes.isEmpty()) return false
+            val norm = folderPath.trimEnd('/').lowercase()
+            if (norm.isEmpty()) return false
+            val isRelativeSafPath = !norm.startsWith("/")
+            return normalizedExcludes.any { ex ->
+                if (norm == ex || norm.startsWith("$ex/")) {
+                    true
+                } else if (isRelativeSafPath && ex.startsWith("/storage/")) {
+                    val relEx = ex.replaceFirst(STORAGE_ROOT_PREFIX_REGEX, "").trim('/')
+                    relEx.isNotEmpty() && (norm == relEx || norm.startsWith("$relEx/"))
+                } else {
+                    false
+                }
+            }
+        }
+
+        internal fun parseReplayGainDb(raw: String?): Float {
+            if (raw.isNullOrBlank()) return 0f
+            val match = REPLAY_GAIN_NUMBER_REGEX.find(raw.trim()) ?: return 0f
+            val parsed = match.groupValues[1].toFloatOrNull() ?: return 0f
+            return if (parsed.isFinite()) parsed.coerceIn(-24f, 24f) else 0f
         }
     }
 }

@@ -32,5 +32,14 @@ class M3uSerializerTest {
         assertThat(m3u).contains("#EXTINF:180,Artist - Track One")
         val uris = M3uSerializer.parseUris(m3u)
         assertThat(uris).containsExactly("content://media/external/audio/media/42")
+
+        val entries = M3uSerializer.parseEntries(m3u)
+        assertThat(entries).containsExactly(
+            M3uSerializer.M3uEntry(
+                uriOrPath = "content://media/external/audio/media/42",
+                extinfArtist = "Artist",
+                extinfTitle = "Track One"
+            )
+        )
     }
 }

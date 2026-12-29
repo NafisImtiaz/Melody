@@ -69,7 +69,9 @@ data class ParsedAppSettingsBackup(
     val showRemainingTime: Boolean?,
     val hiddenCollectionItems: Set<String>?,
     val scrollbarPosition: CollectionScrollbarPosition?,
-    val decoderPriority: AudioDecoderPriority,
+    val decoderPriority: AudioDecoderPriority?,
+    val hasActivePresetName: Boolean,
+    val activePresetName: String?,
     val hasPeqActivePreset: Boolean,
     val peqActivePreset: String?,
     val peqSavedPresets: List<ParametricEqPreset>?,
@@ -272,7 +274,13 @@ class BackupRepository @Inject constructor(
             val decoderPriority = if (obj.has("decoderPriority")) {
                 AudioDecoderPriority.fromKey(obj.optString("decoderPriority"))
             } else {
-                AudioDecoderPriority.MEDIA_CODEC
+                null
+            }
+            val hasActivePresetName = obj.has("activePresetName")
+            val activePresetName = if (hasActivePresetName) {
+                obj.optString("activePresetName").takeIf { it.isNotBlank() }
+            } else {
+                null
             }
 
             val restoredBands = obj.optString("eqBands").takeIf { it.isNotBlank() }
@@ -334,6 +342,8 @@ class BackupRepository @Inject constructor(
                 hiddenCollectionItems = hiddenCollectionItems,
                 scrollbarPosition = scrollbarPosition,
                 decoderPriority = decoderPriority,
+                hasActivePresetName = hasActivePresetName,
+                activePresetName = activePresetName,
                 hasPeqActivePreset = hasPeqActivePreset,
                 peqActivePreset = peqActivePreset,
                 peqSavedPresets = peqSavedPresets,

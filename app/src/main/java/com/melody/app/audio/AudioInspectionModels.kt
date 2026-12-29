@@ -199,6 +199,32 @@ object AudioInspectionLogic {
         return ((bufferBytes.toDouble() / bytesPerSecond) * 1000.0).toFloat()
     }
 
+    fun describeActiveDspStages(dspCfg: DspConfig): List<String> = buildList {
+        val usingParametric = dspCfg.eqMode == EqMode.PARAMETRIC
+        val effectivePreAmpDb = if (usingParametric) {
+            if (dspCfg.parametricBypass) 0f else dspCfg.parametricPreAmpDb
+        } else {
+            dspCfg.preAmpDb
+        }
+        if (effectivePreAmpDb != 0f) add("pre-amp")
+        if (dspCfg.replayGainMode != ReplayGainMode.OFF) add("replaygain")
+        if (dspCfg.eqEnabled) {
+            if (usingParametric) {
+                if (!dspCfg.parametricBypass &&
+                    dspCfg.parametricBands.any { it.enabled && (it.gainDb != 0f || it.type != EqFilterType.PEAKING) }
+                ) {
+                    add("parametric eq")
+                }
+            } else if (dspCfg.bands.any { it.enabled && (it.gainDb != 0f || it.type != EqFilterType.PEAKING) }) {
+                add("eq")
+            }
+        }
+        if (dspCfg.crossfeedEnabled && dspCfg.crossfeedLevel > 0f) add("crossfeed")
+        if (dspCfg.balance != 0f) add("balance")
+        if (dspCfg.monoDownmixEnabled) add("mono")
+        if (dspCfg.softLimiterEnabled) add("soft limiter")
+    }
+
     fun parseUacRawDescriptors(raw: ByteArray): UacDescriptorSummary {
         if (raw.size < 2) return UacDescriptorSummary()
         val bitResolutions = linkedSetOf<Int>()

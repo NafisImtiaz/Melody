@@ -734,4 +734,182 @@ class AudiophileDspProcessorTest {
 
         assertThat(limitedQuietRms).isWithin(1e-4).of(hardClipQuietRms)
     }
+
+    @Test
+    fun float32HeadroomAboveUnity_recoversCleanlyWithNegativePreAmp() {
+        val sr = 48000
+        val frames = 2048
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                preAmpDb = -6.0206f, // ~0.5x linear attenuation
+                softLimiterEnabled = false
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        // +3 dBFS float sine (~1.414f peak). Without premature clamping to [-1, 1],
+        // -6 dB preamp attenuates peaks cleanly to ~0.707f (RMS ~0.5).
+        // If premature clamping happened, peaks would be flattened to 1.0 * 0.5 = 0.5!
+        val input = generateStereoFloatSine(1000.0, sr, frames, amplitude = 1.4142135f)
+        proc.queueInput(input)
+
+        val out = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        val skipFloats = 256 * 2
+        var maxAbs = 0.0
+        val total = out.remaining() / 4
+        for (i in 0 until total) {
+            val v = kotlin.math.abs(out.float.toDouble())
+            assertThat(v.isFinite()).isTrue()
+            if (i >= skipFloats && v > maxAbs) {
+                maxAbs = v
+            }
+        }
+        assertThat(maxAbs).isWithin(0.03).of(0.707)
+    }
+
+    @Test
+    fun nonFiniteFloatInput_sanitizedWithoutPoisoningCrossfeedOrOutput() {
+        val sr = 48000
+        val frames = 512
+        val proc = AudiophileDspProcessor()
+        val bands = DspConfig.defaultEqBands().map {
+            if (it.index == 5) it.copy(gainDb = 3f) else it
+        }
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = true,
+                bands = bands,
+                crossfeedEnabled = true,
+                crossfeedLevel = 0.4f,
+                softLimiterEnabled = true
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        val poison = ByteBuffer.allocate(frames * 2 * 4).order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) {
+            if (i < 16) {
+                poison.putFloat(Float.NaN)
+                poison.putFloat(Float.POSITIVE_INFINITY)
+            } else {
+                val s = (sin(2.0 * PI * 1000.0 * i / sr) * 0.3).toFloat()
+                poison.putFloat(s)
+                poison.putFloat(s)
+            }
+        }
+        poison.flip()
+
+        proc.queueInput(poison)
+        val out = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        var sumSqTail = 0.0
+        var countTail = 0
+        val total = out.remaining() / 4
+        for (i in 0 until total) {
+            val sample = out.float
+            assertThat(sample.isFinite()).isTrue()
+            assertThat(sample).isAtLeast(-1.0f)
+            assertThat(sample).isAtMost(1.0f)
+            if (i >= 256 * 2) {
+                sumSqTail += sample.toDouble() * sample.toDouble()
+                countTail++
+            }
+        }
+        val tailRms = sqrt(sumSqTail / countTail)
+        assertThat(tailRms).isGreaterThan(0.1)
+    }
+
+    @Test
+    fun multichannelSixChannelAudio_preservesExtraChannelsWithMasterGain() {
+        val sr = 48000
+        val channels = 6
+        val frames = 256
+        val proc = AudiophileDspProcessor()
+        proc.updateConfig(
+            DspConfig(
+                eqEnabled = false,
+                preAmpDb = -6.0206f, // ~0.5x linear gain
+                softLimiterEnabled = false
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sr, channels, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        val input = ByteBuffer.allocate(frames * channels * 4).order(ByteOrder.nativeOrder())
+        val channelLevels = floatArrayOf(0.8f, 0.6f, 0.5f, 0.4f, 0.3f, 0.2f)
+        for (f in 0 until frames) {
+            for (ch in 0 until channels) {
+                input.putFloat(channelLevels[ch])
+            }
+        }
+        input.flip()
+
+        proc.queueInput(input)
+        val out = proc.output.duplicate().order(ByteOrder.nativeOrder())
+        // Check last frame (after gain smoothing settled)
+        out.position((frames - 1) * channels * 4)
+        for (ch in 0 until channels) {
+            val actual = out.float
+            assertThat(actual.toDouble()).isWithin(0.02).of(channelLevels[ch] * 0.5)
+        }
+    }
+
+    @Test
+    fun concurrentUpdateConfigAndQueueInput_producesFiniteOutputWithoutExceptions() {
+        val sr = 48000
+        val frames = 256
+        val proc = AudiophileDspProcessor()
+        proc.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val uiThread = Thread {
+            var toggle = false
+            while (!stop.get()) {
+                try {
+                    toggle = !toggle
+                    val bands = DspConfig.defaultEqBands().mapIndexed { idx, b ->
+                        b.copy(gainDb = if (toggle && idx % 2 == 0) 6f else -4f)
+                    }
+                    proc.updateConfig(
+                        DspConfig(
+                            eqEnabled = true,
+                            eqMode = if (toggle) EqMode.GRAPHIC else EqMode.PARAMETRIC,
+                            bands = bands,
+                            parametricBands = DspConfig.defaultParametricBands().map {
+                                it.copy(gainDb = if (toggle) 4f else -3f)
+                            },
+                            crossfeedEnabled = toggle,
+                            crossfeedLevel = 0.35f,
+                            softLimiterEnabled = true
+                        )
+                    )
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                    break
+                }
+            }
+        }
+        uiThread.start()
+        try {
+            repeat(200) {
+                proc.queueInput(generateStereoFloatSine(1000.0, sr, frames, amplitude = 0.4f))
+                val out = proc.output.duplicate().order(ByteOrder.nativeOrder())
+                while (out.remaining() >= 4) {
+                    val v = out.float
+                    assertThat(v.isFinite()).isTrue()
+                    assertThat(v).isAtLeast(-1.0f)
+                    assertThat(v).isAtMost(1.0f)
+                }
+            }
+        } finally {
+            stop.set(true)
+            uiThread.join(3000L)
+        }
+        assertThat(failure.get()).isNull()
+    }
 }

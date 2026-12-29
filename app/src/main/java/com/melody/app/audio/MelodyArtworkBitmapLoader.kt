@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.melody.app.data.scanner.TrackArtworkFetcher
@@ -43,6 +44,9 @@ class MelodyArtworkBitmapLoader(
         if (!isCustomScheme && providerTrackId == null) {
             return delegate.loadBitmap(uri)
         }
+        if (executor.isShutdown) {
+            return Futures.immediateFailedFuture(IOException("Artwork loader closed"))
+        }
 
         return executor.submit<Bitmap> {
             val bytes = when {
@@ -54,6 +58,10 @@ class MelodyArtworkBitmapLoader(
             decodeBoundedBitmap(bytes, MAX_NOTIFICATION_ART_PX)
                 ?: throw IOException("Unable to decode artwork bitmap for $uri")
         }
+    }
+
+    fun close() {
+        runCatching { executor.shutdownNow() }
     }
 
     private fun decodeBoundedBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {

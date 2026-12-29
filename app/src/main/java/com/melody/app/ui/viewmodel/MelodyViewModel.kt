@@ -58,6 +58,7 @@ import com.melody.app.audio.EqMode
 import com.melody.app.audio.HeadsetButtonBehavior
 import com.melody.app.audio.MelodyPlaybackService
 import com.melody.app.audio.NotificationActionStyle
+import com.melody.app.audio.PlaybackStateHydrator
 import com.melody.app.audio.PlaybackSettingsManager
 import com.melody.app.audio.ReplayGainMode
 import com.melody.app.audio.TrackTapBehavior
@@ -92,6 +93,7 @@ import com.melody.app.ui.screens.sortArtists
 import com.melody.app.ui.screens.sortGenres
 import com.melody.app.ui.screens.sortPlaylists
 import com.melody.app.ui.screens.sortTracks
+import com.melody.app.ui.screens.splitArtistNames
 import com.melody.app.data.db.AlbumSummary
 import com.melody.app.data.db.ArtistSummary
 import com.melody.app.data.db.EqPresetEntity
@@ -296,6 +298,7 @@ class MelodyViewModel @Inject constructor(
     private val playbackSettingsManager: PlaybackSettingsManager,
     private val usbDacManager: UsbDacManager,
     private val directUsbVolumeController: DirectUsbVolumeController,
+    private val playbackStateHydrator: PlaybackStateHydrator,
     private val appUpdateManager: AppUpdateManager
 ) : ViewModel() {
 
@@ -917,6 +920,7 @@ class MelodyViewModel @Inject constructor(
                 resetSpeedOnNextTrack = resetSpeedNext
             )
         }
+        playbackStateHydrator.markHydrated()
         if (preloaded.lastTrack != null && !MelodyWidgetStateStore.load(context).hasTrack) {
             val t = preloaded.lastTrack
             MelodyWidgetStateStore.savePlayback(
@@ -959,17 +963,20 @@ class MelodyViewModel @Inject constructor(
         }
 
     // Library State (kept warm eagerly so destination screens swing in pre-populated on frame 1)
+    private val unfilteredAllTracks: StateFlow<List<TrackEntity>> = repository.allTracks
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val allTracks: StateFlow<List<TrackEntity>> = repository.allTracks
         .filterByMinDuration()
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val albums: StateFlow<List<AlbumSummary>> = combine(repository.albums, _minTrackDurationSec, allTracks) { repoAlbums, minSec, tracks ->
         if (minSec <= 0) repoAlbums
-        else tracks.groupBy { it.album }
-            .map { (album, list) ->
+        else tracks.groupBy { it.album to it.albumArtist }
+            .map { (key, list) ->
                 AlbumSummary(
-                    album = album,
-                    albumArtist = list.firstOrNull()?.albumArtist ?: "",
+                    album = key.first,
+                    albumArtist = key.second,
                     year = list.maxOfOrNull { it.year } ?: 0,
                     trackCount = list.size,
                     albumArtUri = list.firstNotNullOfOrNull { it.albumArtUri }
@@ -977,10 +984,6 @@ class MelodyViewModel @Inject constructor(
             }
             .sortedBy { it.album.lowercase() }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    private val artistSplitRegex = Regex("""\s*(?:,|;|/|feat\.|ft\.)\s*""", RegexOption.IGNORE_CASE)
-
-    private fun splitArtistNames(raw: String): List<String> =
-        raw.split(artistSplitRegex).map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(raw) }
 
     val artists: StateFlow<List<ArtistSummary>> = combine(
         repository.artists,
@@ -1113,10 +1116,11 @@ class MelodyViewModel @Inject constructor(
 
     private val trackMapsAndFoldersFlow = combine(
         filteredTracks,
-        safFolders
-    ) { list, safs ->
+        safFolders,
+        _splitMultiArtist
+    ) { list, safs, splitArtists ->
         Triple(
-            buildArtistArtUris(list),
+            buildArtistArtUris(list, splitMultiArtist = splitArtists),
             buildGenreArtUris(list),
             buildFolderRowModels(list, safs)
         )
@@ -1190,6 +1194,8 @@ class MelodyViewModel @Inject constructor(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var restoredOnce = false
+    private var lastRecordedPlayTrackId: Long = -1L
+    private var lastRecordedPlaySlotUid: Long = -1L
     @Volatile
     private var uiForegroundActive = true
     private val controllerReady = MutableStateFlow(false)
@@ -1384,7 +1390,7 @@ class MelodyViewModel @Inject constructor(
                     _playback.value = _playback.value.copy(
                         playbackError = if (keepMissingNotice) MISSING_FILE_ERROR_MESSAGE else null
                     )
-                    syncCurrentTrackFromPlayer()
+                    syncCurrentTrackFromPlayer(recordPlay = true)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -1588,7 +1594,9 @@ class MelodyViewModel @Inject constructor(
                     if (ctrl.mediaItemCount > 0) {
                         restoredOnce = true
                         // Service is already alive with an active queue
-                        val trackById = tracks.associateBy { it.id }
+                        val trackById = HashMap<Long, TrackEntity>(unfilteredAllTracks.value.size + tracks.size)
+                        unfilteredAllTracks.value.forEach { trackById[it.id] = it }
+                        tracks.forEach { trackById[it.id] = it }
                         val activeQueue = ArrayList<TrackEntity>(ctrl.mediaItemCount)
                         val activeIds = ArrayList<Long>(ctrl.mediaItemCount)
                         val seenIds = HashSet<Long>(ctrl.mediaItemCount)
@@ -1615,7 +1623,7 @@ class MelodyViewModel @Inject constructor(
                                 shuffleEnabled = ctrl.shuffleModeEnabled,
                                 repeatMode = ctrl.repeatMode
                             )
-                            syncCurrentTrackFromPlayer()
+                            syncCurrentTrackFromPlayer(recordPlay = false)
                         }
                     } else if (!userInitiatedPlayback) {
                         val completed = restorePlaybackState(ctrl, tracks)
@@ -1848,7 +1856,8 @@ class MelodyViewModel @Inject constructor(
         val count = ctrl.mediaItemCount
         if (count == 0) return
         val cur = _playback.value
-        val lookup = HashMap<Long, TrackEntity>(allTracks.value.size + cur.queue.size)
+        val lookup = HashMap<Long, TrackEntity>(unfilteredAllTracks.value.size + allTracks.value.size + cur.queue.size)
+        unfilteredAllTracks.value.forEach { lookup[it.id] = it }
         allTracks.value.forEach { lookup[it.id] = it }
         cur.queue.forEach { lookup[it.id] = it }
         val resolved = ArrayList<TrackEntity>(count)
@@ -1888,12 +1897,13 @@ class MelodyViewModel @Inject constructor(
         }
     }
 
-    private fun syncCurrentTrackFromPlayer() {
+    private fun syncCurrentTrackFromPlayer(recordPlay: Boolean = false) {
         val ctrl = mediaController ?: return
         syncQueueFromPlayer(ctrl)
         val idx = ctrl.currentMediaItemIndex
         val q = _playback.value.queue
         val track = q.getOrNull(idx)
+        val slotUid = _playback.value.queueItemIds.getOrNull(idx) ?: -1L
         _playback.value = _playback.value.copy(
             currentIndex = idx,
             currentTrack = track,
@@ -1908,7 +1918,11 @@ class MelodyViewModel @Inject constructor(
             }
             loadLyricsForTrack(track)
             if (track.id > 0L) {
-                viewModelScope.launch { repository.recordPlay(track.id) }
+                if (recordPlay && (track.id != lastRecordedPlayTrackId || slotUid != lastRecordedPlaySlotUid)) {
+                    lastRecordedPlayTrackId = track.id
+                    lastRecordedPlaySlotUid = slotUid
+                    viewModelScope.launch { repository.recordPlay(track.id) }
+                }
                 persistPlaybackState(ctrl.currentPosition.coerceAtLeast(0L))
             }
         }
@@ -2039,20 +2053,27 @@ class MelodyViewModel @Inject constructor(
         userInitiatedPlayback = true
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val slotIds = List(tracks.size) { allocateQueueSlotUid() }
+        val selectedTrack = tracks[safeIdx]
         val shuffleActive = mediaController?.shuffleModeEnabled == true
         _playback.value = _playback.value.copy(
             queue = tracks,
             queueItemIds = slotIds,
             currentIndex = if (shuffleActive) 0 else safeIdx,
-            currentTrack = tracks[safeIdx],
-            durationMs = tracks[safeIdx].durationMs
+            currentTrack = selectedTrack,
+            durationMs = selectedTrack.durationMs
         )
+        mutateDspConfig {
+            it.copy(
+                currentTrackReplayGainDb = selectedTrack.replayGainTrackDb,
+                currentAlbumReplayGainDb = selectedTrack.replayGainAlbumDb
+            )
+        }
+        loadLyricsForTrack(selectedTrack)
         withController { ctrl ->
             val items = tracks.mapIndexed { idx, t -> t.toMediaItem(slotIds[idx]) }
             ctrl.setMediaItems(items, safeIdx, 0L)
             ctrl.prepare()
             ctrl.play()
-            syncCurrentTrackFromPlayer()
         }
     }
 
@@ -2105,64 +2126,67 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun removeFromQueue(index: Int) {
-        val ctrl = mediaController ?: return
-        val q = _playback.value.queue.toMutableList()
-        val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size).toMutableList()
-        if (index !in q.indices) return
-        userInitiatedPlayback = true
-        q.removeAt(index)
-        ids.removeAt(index)
-        ctrl.removeMediaItem(index)
-        _playback.value = _playback.value.copy(
-            queue = q,
-            queueItemIds = ids,
-            currentIndex = ctrl.currentMediaItemIndex
-        )
+        withController { ctrl ->
+            val q = _playback.value.queue.toMutableList()
+            val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size).toMutableList()
+            if (index !in q.indices || index >= ctrl.mediaItemCount) return@withController
+            userInitiatedPlayback = true
+            q.removeAt(index)
+            ids.removeAt(index)
+            ctrl.removeMediaItem(index)
+            _playback.value = _playback.value.copy(
+                queue = q,
+                queueItemIds = ids,
+                currentIndex = ctrl.currentMediaItemIndex
+            )
+        }
     }
 
     fun insertQueueItem(index: Int, track: TrackEntity) {
-        val ctrl = mediaController ?: return
-        userInitiatedPlayback = true
-        val q = _playback.value.queue.toMutableList()
-        val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size).toMutableList()
-        val safeIdx = index.coerceIn(0, q.size)
-        val freshUid = allocateQueueSlotUid()
-        q.add(safeIdx, track)
-        ids.add(safeIdx, freshUid)
-        ctrl.addMediaItem(safeIdx, track.toMediaItem(freshUid))
-        if (ctrl.playbackState == Player.STATE_IDLE) {
-            ctrl.prepare()
+        withController { ctrl ->
+            userInitiatedPlayback = true
+            val q = _playback.value.queue.toMutableList()
+            val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size).toMutableList()
+            val safeIdx = index.coerceIn(0, q.size)
+            val playerIdx = safeIdx.coerceIn(0, ctrl.mediaItemCount)
+            val freshUid = allocateQueueSlotUid()
+            q.add(safeIdx, track)
+            ids.add(safeIdx, freshUid)
+            ctrl.addMediaItem(playerIdx, track.toMediaItem(freshUid))
+            if (ctrl.playbackState == Player.STATE_IDLE) {
+                ctrl.prepare()
+            }
+            _playback.value = _playback.value.copy(
+                queue = q,
+                queueItemIds = ids,
+                currentIndex = ctrl.currentMediaItemIndex
+            )
         }
-        _playback.value = _playback.value.copy(
-            queue = q,
-            queueItemIds = ids,
-            currentIndex = ctrl.currentMediaItemIndex
-        )
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        val ctrl = mediaController ?: return
-        val q = _playback.value.queue.toMutableList()
-        val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size).toMutableList()
-        if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return
-        userInitiatedPlayback = true
-        val moved = q.removeAt(fromIndex)
-        val movedId = ids.removeAt(fromIndex)
-        q.add(toIndex, moved)
-        ids.add(toIndex, movedId)
-        ctrl.moveMediaItem(fromIndex, toIndex)
-        _playback.value = _playback.value.copy(
-            queue = q,
-            queueItemIds = ids,
-            currentIndex = ctrl.currentMediaItemIndex
-        )
+        withController { ctrl ->
+            val q = _playback.value.queue.toMutableList()
+            val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size).toMutableList()
+            if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return@withController
+            if (fromIndex >= ctrl.mediaItemCount || toIndex >= ctrl.mediaItemCount) return@withController
+            userInitiatedPlayback = true
+            val moved = q.removeAt(fromIndex)
+            val movedId = ids.removeAt(fromIndex)
+            q.add(toIndex, moved)
+            ids.add(toIndex, movedId)
+            ctrl.moveMediaItem(fromIndex, toIndex)
+            _playback.value = _playback.value.copy(
+                queue = q,
+                queueItemIds = ids,
+                currentIndex = ctrl.currentMediaItemIndex
+            )
+        }
     }
 
     fun clearQueue() {
-        val ctrl = mediaController ?: return
         userInitiatedPlayback = true
         lyricsJob?.cancel()
-        ctrl.clearMediaItems()
         _positionMs.value = 0L
         _playback.value = _playback.value.copy(
             isPlaying = false,
@@ -2174,6 +2198,9 @@ class MelodyViewModel @Inject constructor(
             lrcLines = emptyList(),
             staticLyrics = emptyList()
         )
+        withController { ctrl ->
+            ctrl.clearMediaItems()
+        }
     }
 
     fun playNext(tracks: List<TrackEntity>) {
@@ -2216,17 +2243,20 @@ class MelodyViewModel @Inject constructor(
     }
 
     fun clearQueueAfterCurrent() {
-        val ctrl = mediaController ?: return
-        val currentIdx = ctrl.currentMediaItemIndex
-        val q = _playback.value.queue
-        val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size)
-        if (currentIdx + 1 < q.size) {
-            userInitiatedPlayback = true
-            ctrl.removeMediaItems(currentIdx + 1, q.size)
-            _playback.value = _playback.value.copy(
-                queue = q.subList(0, currentIdx + 1).toList(),
-                queueItemIds = ids.subList(0, currentIdx + 1).toList()
-            )
+        withController { ctrl ->
+            val currentIdx = ctrl.currentMediaItemIndex
+            val q = _playback.value.queue
+            val ids = ensureQueueItemIds(_playback.value.queueItemIds, q.size)
+            if (currentIdx >= 0 && currentIdx + 1 < q.size) {
+                userInitiatedPlayback = true
+                if (currentIdx + 1 < ctrl.mediaItemCount) {
+                    ctrl.removeMediaItems(currentIdx + 1, ctrl.mediaItemCount)
+                }
+                _playback.value = _playback.value.copy(
+                    queue = q.subList(0, currentIdx + 1).toList(),
+                    queueItemIds = ids.subList(0, currentIdx + 1).toList()
+                )
+            }
         }
     }
 
@@ -3759,14 +3789,7 @@ class MelodyViewModel @Inject constructor(
             androidHardwareRateHz = usbTel.androidHardwareRateHz
         )
 
-        val activeStages = buildList {
-            if (dspCfg.preAmpDb != 0f) add("pre-amp")
-            if (dspCfg.replayGainMode != ReplayGainMode.OFF) add("replaygain")
-            if (dspCfg.eqEnabled && dspCfg.bands.any { it.enabled && (it.gainDb != 0f || it.type != EqFilterType.PEAKING) }) add("eq")
-            if (dspCfg.crossfeedEnabled && dspCfg.crossfeedLevel > 0f) add("crossfeed")
-            if (dspCfg.balance != 0f) add("balance")
-            if (dspCfg.softLimiterEnabled) add("soft limiter")
-        }
+        val activeStages = AudioInspectionLogic.describeActiveDspStages(dspCfg)
         val processingSummary = when {
             dspCfg.bitPerfectMode -> "[VERIFIED] bypassed (TrueSource mode)"
             activeStages.isEmpty() -> "[VERIFIED] float32 pass-through (all dsp stages off)"
@@ -4072,8 +4095,11 @@ class MelodyViewModel @Inject constructor(
         parsed.showRemainingTime?.let { setShowRemainingTime(it) }
         parsed.hiddenCollectionItems?.let { setHiddenCollectionItems(it) }
         parsed.scrollbarPosition?.let { setScrollbarPosition(it) }
-        setDecoderPriority(parsed.decoderPriority)
+        parsed.decoderPriority?.let { setDecoderPriority(it) }
 
+        if (parsed.hasActivePresetName) {
+            setActivePresetName(parsed.activePresetName)
+        }
         if (parsed.hasPeqActivePreset) {
             setActiveParametricPresetName(parsed.peqActivePreset)
         }
@@ -4162,6 +4188,7 @@ class MelodyViewModel @Inject constructor(
             apkDownloadUrl = p[Keys.KEY_CACHED_RELEASE_APK_URL]?.takeIf { it.isNotBlank() },
             apkAssetName = p[Keys.KEY_CACHED_RELEASE_APK_NAME]?.takeIf { it.isNotBlank() },
             apkSizeBytes = p[Keys.KEY_CACHED_RELEASE_APK_SIZE] ?: 0L,
+            apkSha256 = p[Keys.KEY_CACHED_RELEASE_APK_SHA256]?.takeIf { it.isNotBlank() },
             versionCode = p[Keys.KEY_CACHED_RELEASE_VERSION_CODE] ?: 0
         )
         UpdateCacheSnapshot(
@@ -4201,6 +4228,7 @@ class MelodyViewModel @Inject constructor(
                     p.remove(Keys.KEY_CACHED_RELEASE_APK_URL)
                     p.remove(Keys.KEY_CACHED_RELEASE_APK_NAME)
                     p.remove(Keys.KEY_CACHED_RELEASE_APK_SIZE)
+                    p.remove(Keys.KEY_CACHED_RELEASE_APK_SHA256)
                 } else {
                     p[Keys.KEY_CACHED_RELEASE_TAG] = release.tagName
                     p[Keys.KEY_CACHED_RELEASE_VERSION_NAME] = release.displayVersion
@@ -4211,6 +4239,7 @@ class MelodyViewModel @Inject constructor(
                     p[Keys.KEY_CACHED_RELEASE_APK_URL] = release.apkDownloadUrl.orEmpty()
                     p[Keys.KEY_CACHED_RELEASE_APK_NAME] = release.apkAssetName.orEmpty()
                     p[Keys.KEY_CACHED_RELEASE_APK_SIZE] = release.apkSizeBytes
+                    p[Keys.KEY_CACHED_RELEASE_APK_SHA256] = release.apkSha256.orEmpty()
                 }
             }
         }

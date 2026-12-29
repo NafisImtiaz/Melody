@@ -104,29 +104,50 @@ class DsfExtractor(
         }
 
         val remainingDataBytes = audioDataBytes - bytesReadFromData
-        if (remainingDataBytes < frameBytes.toLong()) {
+        if (remainingDataBytes <= 0L) {
             return Extractor.RESULT_END_OF_INPUT
         }
 
-        val readOk = input.readFully(frameBuffer, 0, frameBytes, /* allowEndOfInput= */ true)
-        if (!readOk) {
+        val targetReadBytes = minOf(frameBytes.toLong(), remainingDataBytes).toInt()
+        var totalRead = 0
+        while (totalRead < targetReadBytes) {
+            val n = input.read(frameBuffer, totalRead, targetReadBytes - totalRead)
+            if (n == C.RESULT_END_OF_INPUT) break
+            totalRead += n
+        }
+        if (totalRead <= 0) {
+            return Extractor.RESULT_END_OF_INPUT
+        }
+
+        val actualBlockBytesPerChannel = if (totalRead == frameBytes) {
+            blockSizePerChannel
+        } else {
+            totalRead / channelCount
+        }
+        if (actualBlockBytesPerChannel <= 0) {
             return Extractor.RESULT_END_OF_INPUT
         }
 
         val remainingDsdSamples = (sampleCountPerChannel - dsdSamplesEmitted).coerceAtLeast(0L)
-        val validDsdSamplesThisBlock = minOf(samplesPerBlock, remainingDsdSamples)
-        val rawValidBytesPerChannel = (validDsdSamplesThisBlock / 8L).toInt().coerceIn(0, blockSizePerChannel)
+        val availableDsdSamplesThisBlock = actualBlockBytesPerChannel.toLong() * 8L
+        val validDsdSamplesThisBlock = minOf(availableDsdSamplesThisBlock, remainingDsdSamples)
+        val rawValidBytesPerChannel = (validDsdSamplesThisBlock / 8L).toInt().coerceIn(0, actualBlockBytesPerChannel)
 
         if (useDop) {
             val packer = dopPacker!!
             val validBytesPerChannel = (rawValidBytesPerChannel / 2) * 2
             val outFrames = validBytesPerChannel / 2
             if (outFrames > 0) {
+                val activeOffsets = if (actualBlockBytesPerChannel == blockSizePerChannel) {
+                    channelOffsets
+                } else {
+                    IntArray(channelCount) { it * actualBlockBytesPerChannel }
+                }
                 val totalBytesOut = outFrames * channelCount * 3
                 pcmByteArray.reset(totalBytesOut)
                 val written = packer.packInterleaved24Bit(
                     channelBuffer = frameBuffer,
-                    channelOffsets = channelOffsets,
+                    channelOffsets = activeOffsets,
                     bytesPerChannel = validBytesPerChannel,
                     channelCount = channelCount,
                     outBytes = pcmByteArray.data
@@ -152,7 +173,7 @@ class DsfExtractor(
                     dec.decimateChannel(
                         channelIndex = ch,
                         dsdBytes = frameBuffer,
-                        offset = ch * blockSizePerChannel,
+                        offset = ch * actualBlockBytesPerChannel,
                         byteCount = validBytesPerChannel,
                         outPcm = channelPcmBuffers[ch],
                         outOffset = 0
@@ -184,7 +205,7 @@ class DsfExtractor(
             }
         }
 
-        bytesReadFromData += frameBytes.toLong()
+        bytesReadFromData += totalRead.toLong()
         dsdSamplesEmitted += validDsdSamplesThisBlock
         currentPtsUs = (dsdSamplesEmitted * 1_000_000L) / sampleRateHz
         return Extractor.RESULT_CONTINUE
@@ -202,52 +223,53 @@ class DsfExtractor(
     }
 
     private fun parseHeader(input: ExtractorInput) {
-        val header = ByteArray(TOTAL_HEADER_BYTES)
-        input.readFully(header, 0, TOTAL_HEADER_BYTES)
-
         // 1. DSD chunk (28 bytes)
-        if (!matchesFourCc(header, 0, "DSD ")) {
+        val dsdHeader = ByteArray(DSD_CHUNK_SIZE.toInt())
+        input.readFully(dsdHeader, 0, dsdHeader.size)
+        if (!matchesFourCc(dsdHeader, 0, "DSD ")) {
             throw ParserException.createForMalformedContainer("Invalid DSF header: missing 'DSD ' chunk", null)
         }
-        val dsdChunkSize = readLittleEndianLong(header, 4)
+        val dsdChunkSize = readLittleEndianLong(dsdHeader, 4)
         if (dsdChunkSize != DSD_CHUNK_SIZE) {
             throw ParserException.createForMalformedContainer("Unexpected DSF DSD chunk size: $dsdChunkSize", null)
         }
-        // bytes 12..19 = totalFileSize, bytes 20..27 = metadataOffset
+        // bytes 12..19 = totalFileSize, bytes 20..27 = metadataOffset (0 if no ID3v2 chunk)
+        val metadataOffset = readLittleEndianLong(dsdHeader, 20)
 
-        // 2. fmt chunk (52 bytes starting at offset 28)
-        val fmtOffset = 28
-        if (!matchesFourCc(header, fmtOffset, "fmt ")) {
+        // 2. fmt chunk (52 base bytes + optional vendor extension bytes)
+        val fmtHeader = ByteArray(FMT_CHUNK_SIZE.toInt())
+        input.readFully(fmtHeader, 0, fmtHeader.size)
+        if (!matchesFourCc(fmtHeader, 0, "fmt ")) {
             throw ParserException.createForMalformedContainer("Invalid DSF header: missing 'fmt ' chunk", null)
         }
-        val fmtChunkSize = readLittleEndianLong(header, fmtOffset + 4)
-        if (fmtChunkSize < FMT_CHUNK_SIZE) {
+        val fmtChunkSize = readLittleEndianLong(fmtHeader, 4)
+        if (fmtChunkSize < FMT_CHUNK_SIZE || fmtChunkSize > MAX_FMT_CHUNK_SIZE) {
             throw ParserException.createForMalformedContainer("Invalid DSF fmt chunk size: $fmtChunkSize", null)
         }
-        val formatVersion = readLittleEndianInt(header, fmtOffset + 12)
-        val formatId = readLittleEndianInt(header, fmtOffset + 16)
+        val formatVersion = readLittleEndianInt(fmtHeader, 12)
+        val formatId = readLittleEndianInt(fmtHeader, 16)
         if (formatVersion != 1 || formatId != 0) {
             throw ParserException.createForMalformedContainer("Unsupported DSF format: v$formatVersion id=$formatId", null)
         }
-        val chCount = readLittleEndianInt(header, fmtOffset + 24)
+        val chCount = readLittleEndianInt(fmtHeader, 24)
         if (chCount !in 1..6) {
             throw ParserException.createForMalformedContainer("Unsupported DSF channel count: $chCount", null)
         }
-        val sr = readLittleEndianInt(header, fmtOffset + 28)
+        val sr = readLittleEndianInt(fmtHeader, 28)
         if (sr < MIN_DSD_SAMPLE_RATE_HZ || sr > MAX_DSD_SAMPLE_RATE_HZ) {
             throw ParserException.createForMalformedContainer("Invalid DSF sample rate: $sr", null)
         }
-        val bitsPerSample = readLittleEndianInt(header, fmtOffset + 32)
+        val bitsPerSample = readLittleEndianInt(fmtHeader, 32)
         val lsbFirst = when (bitsPerSample) {
             1 -> true
             8 -> false
             else -> throw ParserException.createForMalformedContainer("Unsupported DSF bitsPerSample: $bitsPerSample", null)
         }
-        val samplesPerCh = readLittleEndianLong(header, fmtOffset + 36)
+        val samplesPerCh = readLittleEndianLong(fmtHeader, 36)
         if (samplesPerCh < 0L) {
             throw ParserException.createForMalformedContainer("Invalid DSF sample count: $samplesPerCh", null)
         }
-        val blockSize = readLittleEndianInt(header, fmtOffset + 44)
+        val blockSize = readLittleEndianInt(fmtHeader, 44)
         if (blockSize <= 0 || blockSize > MAX_BLOCK_SIZE_BYTES) {
             throw ParserException.createForMalformedContainer("Invalid DSF block size: $blockSize", null)
         }
@@ -255,13 +277,18 @@ class DsfExtractor(
         if (frameBytesLong <= 0L || frameBytesLong > MAX_FRAME_BYTES) {
             throw ParserException.createForMalformedContainer("Invalid DSF frame size: $frameBytesLong", null)
         }
+        val extraFmtBytes = (fmtChunkSize - FMT_CHUNK_SIZE).toInt()
+        if (extraFmtBytes > 0) {
+            input.skipFully(extraFmtBytes)
+        }
 
-        // 3. data chunk header (12 bytes starting at offset 80)
-        val dataHeaderOffset = 80
-        if (!matchesFourCc(header, dataHeaderOffset, "data")) {
+        // 3. data chunk header (12 bytes immediately after fmt chunk)
+        val dataHeader = ByteArray(12)
+        input.readFully(dataHeader, 0, dataHeader.size)
+        if (!matchesFourCc(dataHeader, 0, "data")) {
             throw ParserException.createForMalformedContainer("Invalid DSF header: missing 'data' chunk", null)
         }
-        val dataChunkSize = readLittleEndianLong(header, dataHeaderOffset + 4)
+        val dataChunkSize = readLittleEndianLong(dataHeader, 4)
         if (dataChunkSize < 12L) {
             throw ParserException.createForMalformedContainer("Invalid DSF data chunk size: $dataChunkSize", null)
         }
@@ -273,7 +300,15 @@ class DsfExtractor(
         frameBytes = frameBytesLong.toInt()
         samplesPerBlock = blockSize.toLong() * 8L
         dataStartPosition = input.position
-        audioDataBytes = (dataChunkSize - 12L).coerceAtLeast(0L)
+        var clampedAudioBytes = (dataChunkSize - 12L).coerceAtLeast(0L)
+        if (metadataOffset > dataStartPosition) {
+            clampedAudioBytes = minOf(clampedAudioBytes, metadataOffset - dataStartPosition)
+        }
+        val inputLen = input.length
+        if (inputLen != C.LENGTH_UNSET.toLong() && inputLen > dataStartPosition) {
+            clampedAudioBytes = minOf(clampedAudioBytes, inputLen - dataStartPosition)
+        }
+        audioDataBytes = clampedAudioBytes
         val srLong = sr.toLong()
         durationUs = (samplesPerCh / srLong) * 1_000_000L + ((samplesPerCh % srLong) * 1_000_000L) / srLong
 
@@ -356,7 +391,7 @@ class DsfExtractor(
     companion object {
         private const val DSD_CHUNK_SIZE = 28L
         private const val FMT_CHUNK_SIZE = 52L
-        private const val TOTAL_HEADER_BYTES = 92 // 28 + 52 + 12
+        private const val MAX_FMT_CHUNK_SIZE = 1024L * 1024L
         private const val MIN_DSD_SAMPLE_RATE_HZ = 64
         private const val MAX_DSD_SAMPLE_RATE_HZ = 100_000_000
         private const val MAX_BLOCK_SIZE_BYTES = 4 * 1024 * 1024

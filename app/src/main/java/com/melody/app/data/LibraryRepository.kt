@@ -198,13 +198,32 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun importM3uPlaylist(name: String, content: String): Int {
-        val uris = M3uSerializer.parseUris(content)
-        if (uris.isEmpty()) return 0
+        val entries = M3uSerializer.parseEntries(content)
+        if (entries.isEmpty()) return 0
         val allTracks = dao.getAllTracksOnce()
         val byUri = allTracks.associateBy { it.uri }
-        val byFileName = allTracks.associateBy { it.uri.substringAfterLast('/').lowercase() }
-        val matchedIds = uris.mapNotNull { entry ->
-            byUri[entry]?.id ?: byFileName[entry.substringAfterLast('/').substringAfterLast('\\').lowercase()]?.id
+        val byUriTail = allTracks.associateBy { it.uri.substringAfterLast('/').lowercase() }
+        val byArtistTitle = allTracks.associateBy { "${it.artist.trim().lowercase()}|${it.title.trim().lowercase()}" }
+        val byTitle = allTracks.associateBy { it.title.trim().lowercase() }
+        val matchedIds = entries.mapNotNull { entry ->
+            val raw = entry.uriOrPath
+            val fileName = raw.substringAfterLast('/').substringAfterLast('\\').lowercase()
+            val decodedFileName = runCatching { java.net.URLDecoder.decode(fileName, "UTF-8") }
+                .getOrDefault(fileName)
+            val stem = decodedFileName.substringBeforeLast('.').trim()
+            val cleanedStem = stem.replace(Regex("""^\d+\s*[-._)]\s*"""), "").trim()
+            val extKey = if (!entry.extinfArtist.isNullOrBlank() && !entry.extinfTitle.isNullOrBlank()) {
+                "${entry.extinfArtist.lowercase()}|${entry.extinfTitle.lowercase()}"
+            } else {
+                null
+            }
+            byUri[raw]?.id
+                ?: byUriTail[fileName]?.id
+                ?: byUriTail[decodedFileName]?.id
+                ?: extKey?.let { byArtistTitle[it]?.id }
+                ?: entry.extinfTitle?.lowercase()?.let { byTitle[it]?.id }
+                ?: byTitle[stem]?.id
+                ?: byTitle[cleanedStem]?.id
         }.distinct()
         if (matchedIds.isEmpty()) return 0
         val cleanName = name.trim().ifBlank { "Imported Playlist" }
@@ -267,10 +286,22 @@ class LibraryRepository @Inject constructor(
         val root = JSONObject()
         root.put("version", 2)
 
+        val orderedFavs = allTracks
+            .filter { it.isFavourite }
+            .sortedWith(
+                compareBy<TrackEntity> { if (it.favouriteOrder > 0) 0 else 1 }
+                    .thenBy { it.favouriteOrder }
+                    .thenBy { it.title.lowercase() }
+            )
         val favsArr = JSONArray()
+        val favOrdersObj = JSONObject()
+        orderedFavs.forEachIndexed { idx, t ->
+            favsArr.put(t.uri)
+            val order = if (t.favouriteOrder > 0) t.favouriteOrder else idx + 1
+            favOrdersObj.put(t.uri, order)
+        }
         val playsArr = JSONArray()
         allTracks.forEach { t ->
-            if (t.isFavourite) favsArr.put(t.uri)
             if (t.playCount > 0 || t.lastPlayedAtMs > 0L) {
                 playsArr.put(
                     JSONObject().apply {
@@ -282,6 +313,7 @@ class LibraryRepository @Inject constructor(
             }
         }
         root.put("favourites", favsArr)
+        root.put("favouriteOrders", favOrdersObj)
         root.put("playCounts", playsArr)
 
         val playlistsArr = JSONArray()
@@ -331,11 +363,17 @@ class LibraryRepository @Inject constructor(
         val allTracks = dao.getAllTracksOnce()
         val trackByUri = allTracks.associateBy { it.uri }
 
-        val favSet = HashSet<String>()
+        val favSet = LinkedHashSet<String>()
+        val favOrderMap = HashMap<String, Int>()
+        val favOrdersObj = root.optJSONObject("favouriteOrders")
         root.optJSONArray("favourites")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val u = arr.optString(i)
-                if (u.isNotBlank()) favSet.add(u)
+                if (u.isNotBlank()) {
+                    favSet.add(u)
+                    val explicitOrder = favOrdersObj?.optInt(u, 0) ?: 0
+                    favOrderMap[u] = if (explicitOrder > 0) explicitOrder else (i + 1)
+                }
             }
         }
 
@@ -354,16 +392,29 @@ class LibraryRepository @Inject constructor(
         var favRestored = 0
         var playRestored = 0
         allTracks.forEach { track ->
-            val newFav = track.isFavourite || (track.uri in favSet)
+            val inBackupFav = track.uri in favSet
+            val newFav = track.isFavourite || inBackupFav
+            val restoredOrder = favOrderMap[track.uri] ?: 0
+            val newFavOrder = when {
+                !newFav -> 0
+                track.favouriteOrder > 0 -> track.favouriteOrder
+                restoredOrder > 0 -> restoredOrder
+                else -> 0
+            }
             val playEntry = playMap[track.uri]
             val newCount = maxOf(track.playCount, playEntry?.first ?: 0)
             val newPlayedAt = maxOf(track.lastPlayedAtMs, playEntry?.second ?: 0L)
-            if (newFav != track.isFavourite || newCount != track.playCount || newPlayedAt != track.lastPlayedAtMs) {
+            if (newFav != track.isFavourite ||
+                newFavOrder != track.favouriteOrder ||
+                newCount != track.playCount ||
+                newPlayedAt != track.lastPlayedAtMs
+            ) {
                 if (newFav && !track.isFavourite) favRestored++
                 if (newCount > track.playCount) playRestored++
                 updatedTracks.add(
                     track.copy(
                         isFavourite = newFav,
+                        favouriteOrder = newFavOrder,
                         playCount = newCount,
                         lastPlayedAtMs = newPlayedAt
                     )
@@ -371,7 +422,9 @@ class LibraryRepository @Inject constructor(
             }
         }
         if (updatedTracks.isNotEmpty()) {
-            dao.updateTracks(updatedTracks)
+            updatedTracks.chunked(500).forEach { chunk ->
+                dao.updateTracks(chunk)
+            }
         }
 
         val existingPlaylists = dao.observePlaylists().first().associateBy { it.name.lowercase() }

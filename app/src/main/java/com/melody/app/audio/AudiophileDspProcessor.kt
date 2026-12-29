@@ -93,21 +93,38 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     var visualizerActive: Boolean = false
 
     private val filters = Array(DspConfig.MAX_EQ_BANDS) { BiquadFilter() }
-    private val activeFilterScratch = arrayOfNulls<BiquadFilter>(DspConfig.MAX_EQ_BANDS)
+    private var extraChannelScratch = DoubleArray(14)
 
     // Pre-computed 96 log-spaced probe frequencies (20 Hz .. 20 kHz) for zero-allocation headroom detection
     private val headroomProbeFreqs = FloatArray(96) { i ->
         (20.0 * 1000.0.pow(i / 95.0)).toFloat()
     }
 
+    /**
+     * Immutable snapshot of filter coefficients and derived DSP parameters published atomically
+     * across UI (`updateConfig`) and audio (`onConfigure` / `queueInput`) threads so `queueInput()`
+     * never observes torn filter banks or mismatched headroom/sample-rate state.
+     */
+    private class FilterBankSnapshot(
+        val config: DspConfig,
+        val sampleRateHz: Int,
+        val coeffs: Array<BiquadFilter.Coeffs>,
+        val activeIndices: IntArray,
+        val autoHeadroomDb: Double,
+        val gainSmoothingCoeff: Double,
+        val crossfeedLpCoeff: Double
+    )
+
+    private val snapshotLock = Any()
+
+    @Volatile
+    private var filterSnapshot: FilterBankSnapshot = buildFilterSnapshot(DspConfig(), 48000)
+
     @Volatile
     private var autoHeadroomDb: Double = 0.0
 
     private val _autoHeadroomDbFlow = MutableStateFlow(0f)
     val autoHeadroomDbFlow: StateFlow<Float> = _autoHeadroomDbFlow.asStateFlow()
-
-    @Volatile
-    private var gainSmoothingCoeff: Double = 1.0 - exp(-1.0 / (0.010 * 48000.0))
 
     private var currentMasterGain: Double = 1.0
 
@@ -131,8 +148,6 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     @Volatile
     private var crossfeedState = CrossfeedDelayState(14)
 
-    @Volatile
-    private var crossfeedLpCoeff = 0.1
     private var crossfeedLpStateL = 0.0
     private var crossfeedLpStateR = 0.0
     private var crossfeedWasActive = false
@@ -198,8 +213,10 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     fun updateConfig(newConfig: DspConfig) {
-        config = newConfig
-        reconfigureFilters()
+        synchronized(snapshotLock) {
+            config = newConfig
+            publishSnapshotLocked(newConfig, activeSampleRateHz)
+        }
     }
 
     fun getConfig(): DspConfig = config
@@ -208,23 +225,21 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
     fun getAutoHeadroomDbValue(): Float = autoHeadroomDb.toFloat()
 
-    private fun computeTargetMasterGain(cfg: DspConfig): Double {
+    private fun computeTargetMasterGain(cfg: DspConfig, headroomDb: Double): Double {
         val rgDb = when (cfg.replayGainMode) {
             ReplayGainMode.OFF -> 0.0
             ReplayGainMode.TRACK -> (cfg.currentTrackReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
             ReplayGainMode.ALBUM -> (cfg.currentAlbumReplayGainDb + cfg.replayGainPreAmpDb).toDouble()
         }
         val isPeqBypassed = cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass
-        val eqHeadroom = if (cfg.eqEnabled && !isPeqBypassed && cfg.autoPreAmpEnabled) autoHeadroomDb else 0.0
+        val eqHeadroom = if (cfg.eqEnabled && !isPeqBypassed && cfg.autoPreAmpEnabled) headroomDb else 0.0
         val preAmp = effectivePreAmpDb(cfg).toDouble()
         val totalGainDb = (preAmp + eqHeadroom + rgDb).coerceIn(-36.0, 18.0)
         return 10.0.pow(totalGainDb / 20.0)
     }
 
-    private fun reconfigureFilters(sampleRateHz: Int = activeSampleRateHz) {
-        val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
-        activeSampleRateHz = sr
-        val cfg = config
+    private fun buildFilterSnapshot(cfg: DspConfig, sampleRateHz: Int): FilterBankSnapshot {
+        val sr = sampleRateHz.takeIf { it > 0 } ?: 48000
         val isParametric = cfg.eqMode == EqMode.PARAMETRIC
         val isPeqBypassed = isParametric && cfg.parametricBypass
         val activeBands = if (isParametric) cfg.parametricBands else cfg.bands
@@ -232,11 +247,16 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val minQ = if (isParametric) 0.1f else 0.3f
         val maxQ = if (isParametric) 18.0f else 10.0f
 
-        for (index in filters.indices) {
+        val activeIdxBuf = IntArray(DspConfig.MAX_EQ_BANDS)
+        var activeCount = 0
+        val coeffs = Array(DspConfig.MAX_EQ_BANDS) { index ->
             val band = activeBands.getOrNull(index)
             if (band != null && cfg.eqEnabled && !isPeqBypassed && band.enabled) {
+                if (isBandEffectivelyActive(band)) {
+                    activeIdxBuf[activeCount++] = index
+                }
                 val clampedGain = if (band.type.supportsGain) band.gainDb.coerceIn(-maxGain, maxGain) else 0f
-                filters[index].configure(
+                BiquadFilter.computeCoeffs(
                     type = band.type,
                     sampleRateHz = sr,
                     freqHz = band.frequencyHz.coerceIn(20f, 20000f),
@@ -244,29 +264,20 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                     q = band.q.coerceIn(minQ, maxQ)
                 )
             } else {
-                filters[index].configure(
-                    type = EqFilterType.PEAKING,
-                    sampleRateHz = sr,
-                    freqHz = 1000f,
-                    gainDb = 0f,
-                    q = 1.0f
-                )
+                BiquadFilter.Coeffs.IDENTITY
             }
         }
+        val activeIndices = activeIdxBuf.copyOf(activeCount)
 
         // Evaluate combined EQ magnitude response across 96 log-spaced frequencies (20 Hz .. 20 kHz)
         // so overlapping boosted bands are attenuated automatically to prevent clipping.
         var maxCombinedDb = 0.0
-        if (cfg.eqEnabled && !isPeqBypassed && cfg.autoPreAmpEnabled) {
-            val limit = minOf(activeBands.size, filters.size)
+        if (cfg.eqEnabled && !isPeqBypassed && cfg.autoPreAmpEnabled && activeIndices.isNotEmpty()) {
             for (p in headroomProbeFreqs.indices) {
                 val freq = headroomProbeFreqs[p]
                 var totalDb = 0.0
-                for (b in 0 until limit) {
-                    val band = activeBands[b]
-                    if (isBandEffectivelyActive(band)) {
-                        totalDb += filters[b].magnitudeDbAt(freq, sr)
-                    }
+                for (b in activeIndices) {
+                    totalDb += BiquadFilter.magnitudeDbAt(coeffs[b], freq, sr)
                 }
                 if (totalDb > maxCombinedDb) {
                     maxCombinedDb = totalDb
@@ -274,7 +285,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             }
         }
         val peakBoostDb = max(0.0, maxCombinedDb)
-        autoHeadroomDb = if (peakBoostDb > 0.0) {
+        val headroom = if (peakBoostDb > 0.0) {
             if (isParametric) {
                 -(peakBoostDb + 0.5).coerceAtMost(24.0)
             } else {
@@ -283,11 +294,34 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         } else {
             0.0
         }
-        _autoHeadroomDbFlow.value = autoHeadroomDb.toFloat()
-        gainSmoothingCoeff = 1.0 - exp(-1.0 / (0.010 * sr.toDouble()))
+        val smoothingCoeff = 1.0 - exp(-1.0 / (0.010 * sr.toDouble()))
+        val lpCoeff = 1.0 - exp(-2.0 * PI * 700.0 / sr)
+        return FilterBankSnapshot(
+            config = cfg,
+            sampleRateHz = sr,
+            coeffs = coeffs,
+            activeIndices = activeIndices,
+            autoHeadroomDb = headroom,
+            gainSmoothingCoeff = smoothingCoeff,
+            crossfeedLpCoeff = lpCoeff
+        )
+    }
 
-        // Crossfeed 700Hz low-pass coefficient (delay buffer is resized only on the audio thread)
-        crossfeedLpCoeff = 1.0 - exp(-2.0 * PI * 700.0 / sr)
+    private fun publishSnapshotLocked(cfg: DspConfig, sampleRateHz: Int): FilterBankSnapshot {
+        val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
+        val snap = buildFilterSnapshot(cfg, sr)
+        filterSnapshot = snap
+        autoHeadroomDb = snap.autoHeadroomDb
+        _autoHeadroomDbFlow.value = snap.autoHeadroomDb.toFloat()
+        return snap
+    }
+
+    private fun reconfigureFiltersOnAudioThread(sampleRateHz: Int): FilterBankSnapshot {
+        return synchronized(snapshotLock) {
+            val sr = sampleRateHz.takeIf { it > 0 } ?: activeSampleRateHz.takeIf { it > 0 } ?: 48000
+            activeSampleRateHz = sr
+            publishSnapshotLocked(config, sr)
+        }
     }
 
     private fun reconfigureCrossfeedDelayOnAudioThread(sampleRateHz: Int) {
@@ -315,7 +349,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             inputAudioFormat.channelCount,
             outEncoding
         )
-        reconfigureFilters(inputAudioFormat.sampleRate)
+        reconfigureFiltersOnAudioThread(inputAudioFormat.sampleRate)
         reconfigureCrossfeedDelayOnAudioThread(inputAudioFormat.sampleRate)
         return outFormat
     }
@@ -328,7 +362,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val cfg = config
+        var snap = filterSnapshot
+        val inputSr = inputAudioFormat.sampleRate
+        if (inputSr > 0 && snap.sampleRateHz != inputSr) {
+            snap = reconfigureFiltersOnAudioThread(inputSr)
+        }
+        val cfg = snap.config
         totalBlocksProcessed.incrementAndGet()
         if (!cfg.bitPerfectMode && !dopPassthroughActive && hasAnyActiveStage(cfg)) {
             modifiedBlocksCount.incrementAndGet()
@@ -347,7 +386,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val outBuffer = replaceOutputBuffer(frameCount * channels * outBytesPerSample)
         val fftSubscribed = visualizerActive && _spectrumFlow.subscriptionCount.value > 0
 
-        val isFastPassThrough = !hasAnyActiveEqBand(cfg) &&
+        val isFastPassThrough = snap.activeIndices.isEmpty() &&
             !cfg.softLimiterEnabled &&
             !cfg.monoDownmixEnabled &&
             effectivePreAmpDb(cfg) == 0f &&
@@ -372,8 +411,14 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                     val l: Double
                     val r: Double
                     if (encoding == C.ENCODING_PCM_FLOAT) {
-                        l = tapSlice.float.toDouble().coerceIn(-1.0, 1.0)
-                        r = if (channels >= 2) tapSlice.float.toDouble().coerceIn(-1.0, 1.0) else l
+                        val rawL = tapSlice.float.toDouble()
+                        l = if (rawL.isFinite()) rawL.coerceIn(-1.0, 1.0) else 0.0
+                        r = if (channels >= 2) {
+                            val rawR = tapSlice.float.toDouble()
+                            if (rawR.isFinite()) rawR.coerceIn(-1.0, 1.0) else 0.0
+                        } else {
+                            l
+                        }
                         for (extra in 2 until channels) {
                             tapSlice.float
                         }
@@ -397,6 +442,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             return
         }
 
+        val extraChannelCount = (channels - 2).coerceAtLeast(0)
+        if (extraChannelCount > extraChannelScratch.size) {
+            extraChannelScratch = DoubleArray(extraChannelCount)
+        }
+        val extraScratch = extraChannelScratch
+
         fun readSample(): Double = when (encoding) {
             C.ENCODING_PCM_16BIT -> inputBuffer.short / 32768.0
             C.ENCODING_PCM_24BIT -> {
@@ -406,20 +457,27 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
             }
             C.ENCODING_PCM_32BIT -> inputBuffer.int / 2147483648.0
-            else -> inputBuffer.float.toDouble().coerceIn(-1.0, 1.0)
-        }
-
-        fun writeSample(value: Double) {
-            if (outEncoding == C.ENCODING_PCM_16BIT) {
-                val s = (value.coerceIn(-1.0, 1.0) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
-                outBuffer.putShort(s)
-            } else {
-                outBuffer.putFloat(value.toFloat().coerceIn(-1.0f, 1.0f))
+            else -> {
+                // Preserve >0 dBFS float headroom so ReplayGain/preamp attenuation recovers
+                // inter-sample peaks without premature clipping; sanitize NaN/Infinity to 0.0.
+                val v = inputBuffer.float.toDouble()
+                if (v.isFinite()) v else 0.0
             }
         }
 
-        val targetMasterGain = computeTargetMasterGain(cfg)
-        val smoothCoeff = gainSmoothingCoeff
+        fun writeSample(value: Double) {
+            val safe = if (value.isFinite()) value else 0.0
+            if (outEncoding == C.ENCODING_PCM_16BIT) {
+                val s = (safe.coerceIn(-1.0, 1.0) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                outBuffer.putShort(s)
+            } else {
+                outBuffer.putFloat(safe.toFloat().coerceIn(-1.0f, 1.0f))
+            }
+        }
+
+        val targetMasterGain = computeTargetMasterGain(cfg, snap.autoHeadroomDb)
+        val smoothCoeff = snap.gainSmoothingCoeff
+        val lpCoeff = snap.crossfeedLpCoeff
         val leftGain = if (cfg.balance > 0f) (1f - cfg.balance).toDouble() else 1.0
         val rightGain = if (cfg.balance < 0f) (1f + cfg.balance).toDouble() else 1.0
         val cfLevel = if (cfg.crossfeedEnabled) cfg.crossfeedLevel.toDouble().coerceIn(0.0, 0.8) else 0.0
@@ -433,24 +491,16 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
         val cfDirectGain = if (crossfeedActiveNow) 1.0 / (1.0 + cfLevel) else 1.0
         val cfCrossGain = if (crossfeedActiveNow) cfLevel * cfDirectGain else 0.0
 
-        var activeFilterCount = 0
-        if (cfg.eqEnabled && !(cfg.eqMode == EqMode.PARAMETRIC && cfg.parametricBypass)) {
-            val bands = if (cfg.eqMode == EqMode.PARAMETRIC) cfg.parametricBands else cfg.bands
-            val limit = minOf(bands.size, filters.size)
-            for (b in 0 until limit) {
-                if (isBandEffectivelyActive(bands[b])) {
-                    activeFilterScratch[activeFilterCount++] = filters[b]
-                }
-            }
-        }
+        val activeIndices = snap.activeIndices
+        val snapCoeffs = snap.coeffs
+        val activeFilterCount = activeIndices.size
 
         for (frame in 0 until frameCount) {
             var l = readSample()
             var r = if (channels >= 2) readSample() else l
 
-            // Skip extra channels if > 2
-            for (extra in 2 until channels) {
-                readSample()
+            for (extra in 0 until extraChannelCount) {
+                extraScratch[extra] = readSample()
             }
 
             val gainDiff = targetMasterGain - currentMasterGain
@@ -464,10 +514,12 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
 
             if (activeFilterCount > 0) {
                 for (i in 0 until activeFilterCount) {
-                    val filter = activeFilterScratch[i]!!
-                    l = filter.processSample(0, l)
+                    val idx = activeIndices[i]
+                    val filter = filters[idx]
+                    val c = snapCoeffs[idx]
+                    l = filter.processSample(0, l, c)
                     if (channels >= 2) {
-                        r = filter.processSample(1, r)
+                        r = filter.processSample(1, r, c)
                     }
                 }
             }
@@ -481,9 +533,10 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
                 cfState.bufferR[writeIdx] = r
                 cfState.writeIdx = (writeIdx + 1) % cfState.delaySamples
 
-                val lpCoeff = crossfeedLpCoeff
                 crossfeedLpStateL += lpCoeff * (delayedL - crossfeedLpStateL)
                 crossfeedLpStateR += lpCoeff * (delayedR - crossfeedLpStateR)
+                if (!crossfeedLpStateL.isFinite()) crossfeedLpStateL = 0.0
+                if (!crossfeedLpStateR.isFinite()) crossfeedLpStateR = 0.0
 
                 val newL = l * cfDirectGain + crossfeedLpStateR * cfCrossGain
                 val newR = r * cfDirectGain + crossfeedLpStateL * cfCrossGain
@@ -509,8 +562,14 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
             if (channels >= 2) {
                 writeSample(r)
             }
-            for (extra in 2 until channels) {
-                writeSample(0.0)
+            for (extra in 0 until extraChannelCount) {
+                val scaled = extraScratch[extra] * currentMasterGain
+                val outExtra = if (cfg.softLimiterEnabled) {
+                    softLimit(scaled)
+                } else {
+                    scaled.coerceIn(-1.0, 1.0)
+                }
+                writeSample(outExtra)
             }
 
             // Feed mono sum to FFT ring buffer only when a collector is subscribed
@@ -531,6 +590,7 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     internal fun softLimit(x: Double): Double {
+        if (!x.isFinite()) return 0.0
         val threshold = 0.944
         val headroom = 1.0 - threshold
         return when {
@@ -613,9 +673,9 @@ class AudiophileDspProcessor @Inject constructor() : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        reconfigureFilters(inputAudioFormat.sampleRate)
+        val snap = reconfigureFiltersOnAudioThread(inputAudioFormat.sampleRate)
         reconfigureCrossfeedDelayOnAudioThread(inputAudioFormat.sampleRate)
-        currentMasterGain = computeTargetMasterGain(config)
+        currentMasterGain = computeTargetMasterGain(snap.config, snap.autoHeadroomDb)
         filters.forEach { it.reset() }
         crossfeedState.reset()
         crossfeedLpStateL = 0.0

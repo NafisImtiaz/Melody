@@ -484,4 +484,24 @@ class AudioInspectionLogicTest {
         assertThat(AudioInspectionLogic.formatDecoderLabel("   ")).isEqualTo("[UNKNOWN]")
         assertThat(AudioInspectionLogic.formatDecoderLabel("[UNKNOWN]")).isEqualTo("[UNKNOWN]")
     }
+
+    @Test
+    fun describeActiveDspStages_reportsParametricEqAndMonoDownmixAccurately() {
+        val peqConfig = DspConfig(
+            eqEnabled = true,
+            eqMode = EqMode.PARAMETRIC,
+            parametricPreAmpDb = -2.5f,
+            parametricBands = listOf(
+                EqBandConfig(0, 100f, 3.0f, 0.71f, EqFilterType.LOW_SHELF, enabled = true)
+            ),
+            parametricBypass = false,
+            monoDownmixEnabled = true,
+            softLimiterEnabled = false
+        )
+        assertThat(AudioInspectionLogic.describeActiveDspStages(peqConfig))
+            .containsExactly("pre-amp", "parametric eq", "mono").inOrder()
+
+        val bypassedPeq = peqConfig.copy(parametricBypass = true, monoDownmixEnabled = false)
+        assertThat(AudioInspectionLogic.describeActiveDspStages(bypassedPeq)).isEmpty()
+    }
 }

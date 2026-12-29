@@ -4,6 +4,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.util.Log
+import com.decent.usbaudio.UsbAudioDevice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +67,20 @@ object DirectUsbVolumeMath {
     }
 }
 
+internal interface Uac2ControlTransport {
+    fun rawDescriptors(): ByteArray?
+    fun controlTransfer(
+        requestType: Int,
+        request: Int,
+        value: Int,
+        index: Int,
+        buffer: ByteArray,
+        length: Int,
+        timeoutMs: Int
+    ): Int
+    fun close()
+}
+
 @Singleton
 class DirectUsbVolumeController @Inject constructor() {
 
@@ -81,7 +96,7 @@ class DirectUsbVolumeController @Inject constructor() {
     }
 
     private val lock = Any()
-    private var connection: UsbDeviceConnection? = null
+    private var transport: Uac2ControlTransport? = null
     private var activeFeatureUnit: Uac2FeatureUnit? = null
     private var hwMinDb: Float = DirectUsbVolumeMath.DIGITAL_MIN_DB
     private var hwMaxDb: Float = DirectUsbVolumeMath.DIGITAL_MAX_DB
@@ -107,62 +122,138 @@ class DirectUsbVolumeController @Inject constructor() {
         }
     }
 
-    fun onDeviceAttached(device: UsbDevice, usbManager: UsbManager) {
+    fun onDeviceAttached(
+        device: UsbDevice,
+        usbManager: UsbManager,
+        sharedUsbAudioDevice: UsbAudioDevice? = null
+    ) {
         synchronized(lock) {
             closeConnectionLocked()
             val safePercent = _state.value.percent.coerceIn(0, 100)
             val muted = _state.value.muted
 
-            if (!usbManager.hasPermission(device)) {
+            // Prefer reusing UsbAudioDevice's already-open connection (which holds AudioControl
+            // interface 0) so we avoid opening a second competing UsbDeviceConnection (-EBUSY).
+            val deviceId = device.deviceId
+            val activeTransport: Uac2ControlTransport? =
+                if (sharedUsbAudioDevice != null && sharedUsbAudioDevice.getActiveDeviceId() == deviceId) {
+                    object : Uac2ControlTransport {
+                        override fun rawDescriptors(): ByteArray? =
+                            sharedUsbAudioDevice.getActiveRawDescriptors(deviceId)
+
+                        override fun controlTransfer(
+                            requestType: Int,
+                            request: Int,
+                            value: Int,
+                            index: Int,
+                            buffer: ByteArray,
+                            length: Int,
+                            timeoutMs: Int
+                        ): Int = sharedUsbAudioDevice.controlTransferOnActiveConnection(
+                            deviceId = deviceId,
+                            requestType = requestType,
+                            request = request,
+                            value = value,
+                            index = index,
+                            buffer = buffer,
+                            length = length,
+                            timeoutMs = timeoutMs
+                        )
+
+                        // Never close the shared UsbAudioDevice streaming connection from volume controller.
+                        override fun close() = Unit
+                    }
+                } else if (usbManager.hasPermission(device)) {
+                    runCatching { usbManager.openDevice(device) }.getOrNull()?.let { conn ->
+                        wrapOwnedConnection(conn)
+                    }
+                } else {
+                    null
+                }
+
+            if (activeTransport == null) {
                 engageDigitalFallbackLocked(safePercent, muted)
                 return
             }
 
-            val conn = runCatching { usbManager.openDevice(device) }.getOrNull()
-            if (conn == null) {
-                engageDigitalFallbackLocked(safePercent, muted)
-                return
+            attachWithTransportLocked(activeTransport, safePercent, muted)
+        }
+    }
+
+    internal fun attachWithTransport(controlTransport: Uac2ControlTransport) {
+        synchronized(lock) {
+            closeConnectionLocked()
+            val safePercent = _state.value.percent.coerceIn(0, 100)
+            val muted = _state.value.muted
+            attachWithTransportLocked(controlTransport, safePercent, muted)
+        }
+    }
+
+    private fun wrapOwnedConnection(conn: UsbDeviceConnection): Uac2ControlTransport =
+        object : Uac2ControlTransport {
+            override fun rawDescriptors(): ByteArray? = runCatching { conn.rawDescriptors }.getOrNull()
+            override fun controlTransfer(
+                requestType: Int,
+                request: Int,
+                value: Int,
+                index: Int,
+                buffer: ByteArray,
+                length: Int,
+                timeoutMs: Int
+            ): Int = runCatching {
+                conn.controlTransfer(requestType, request, value, index, buffer, length, timeoutMs)
+            }.getOrDefault(-1)
+
+            override fun close() {
+                runCatching { conn.close() }
             }
+        }
 
-            val raw = runCatching { conn.rawDescriptors }.getOrNull()
-            val fu = if (raw != null) Uac2FeatureUnitParser.selectBestOutputFeatureUnit(raw) else null
-            if (fu == null) {
-                conn.close()
-                engageDigitalFallbackLocked(safePercent, muted)
-                return
-            }
+    private fun attachWithTransportLocked(
+        activeTransport: Uac2ControlTransport,
+        safePercent: Int,
+        muted: Boolean
+    ) {
+        val raw = runCatching { activeTransport.rawDescriptors() }.getOrNull()
+        val fu = if (raw != null) Uac2FeatureUnitParser.selectBestOutputFeatureUnit(raw) else null
+        if (fu == null) {
+            activeTransport.close()
+            engageDigitalFallbackLocked(safePercent, muted)
+            return
+        }
 
-            val range = queryVolumeRange(conn, fu)
-            if (range == null) {
-                conn.close()
-                engageDigitalFallbackLocked(safePercent, muted)
-                return
-            }
+        val range = queryVolumeRange(activeTransport, fu)
+        if (range == null) {
+            activeTransport.close()
+            engageDigitalFallbackLocked(safePercent, muted)
+            return
+        }
 
-            val (minDb, maxDb, res256) = range
-            connection = conn
-            activeFeatureUnit = fu
-            hwMinDb = minDb
-            hwMaxDb = minOf(maxDb, 0.0f)
-            hwRes256 = res256.coerceAtLeast(1)
+        val (minDb, maxDb, res256) = range
+        transport = activeTransport
+        activeFeatureUnit = fu
+        hwMinDb = minDb
+        hwMaxDb = minOf(maxDb, 0.0f)
+        hwRes256 = res256.coerceAtLeast(1)
 
-            val targetDb = DirectUsbVolumeMath.percentToDb(safePercent, hwMinDb, hwMaxDb)
-            val hwSuccess = applyHardwareVolumeLocked(targetDb, muted || safePercent == 0)
-            if (!hwSuccess) {
-                closeConnectionLocked()
-                engageDigitalFallbackLocked(safePercent, muted)
-                return
-            }
+        val targetDb = DirectUsbVolumeMath.percentToDb(safePercent, hwMinDb, hwMaxDb)
+        val hwSuccess = applyHardwareVolumeLocked(targetDb, muted || safePercent == 0)
+        if (!hwSuccess) {
+            closeConnectionLocked()
+            engageDigitalFallbackLocked(safePercent, muted)
+            return
+        }
 
-            digitalLinearGain = 1.0
-            _state.value = DirectUsbVolumeState(
-                mode = DirectUsbVolumeMode.HARDWARE_UAC2,
-                percent = safePercent,
-                muted = muted,
-                currentDb = if (muted || safePercent == 0) Float.NEGATIVE_INFINITY else targetDb,
-                minDb = hwMinDb,
-                maxDb = hwMaxDb
-            )
+        digitalLinearGain = 1.0
+        _state.value = DirectUsbVolumeState(
+            mode = DirectUsbVolumeMode.HARDWARE_UAC2,
+            percent = safePercent,
+            muted = muted,
+            currentDb = if (muted || safePercent == 0) Float.NEGATIVE_INFINITY else targetDb,
+            minDb = hwMinDb,
+            maxDb = hwMaxDb
+        )
+        runCatching {
             Log.i(TAG, "Engaged HARDWARE_UAC2 unit=${fu.unitId} range=[$hwMinDb, $hwMaxDb] dB at $safePercent%")
         }
     }
@@ -280,13 +371,13 @@ class DirectUsbVolumeController @Inject constructor() {
     }
 
     private fun queryVolumeRange(
-        conn: UsbDeviceConnection,
+        activeTransport: Uac2ControlTransport,
         fu: Uac2FeatureUnit
     ): Triple<Float, Float, Int>? {
         val channel = if (fu.hasMasterVolume) 0 else 1
         val buf = ByteArray(64)
         val read = runCatching {
-            conn.controlTransfer(
+            activeTransport.controlTransfer(
                 USB_RECIP_INTERFACE_IN,
                 UAC2_REQ_RANGE,
                 (FU_VOLUME_CONTROL shl 8) or channel,
@@ -309,13 +400,13 @@ class DirectUsbVolumeController @Inject constructor() {
     }
 
     private fun applyHardwareVolumeLocked(targetDb: Float, mute: Boolean): Boolean {
-        val conn = connection ?: return false
+        val activeTransport = transport ?: return false
         val fu = activeFeatureUnit ?: return false
 
         if (fu.hasMasterMute) {
             val muteBuf = byteArrayOf(if (mute) 1 else 0)
             val muteRes = runCatching {
-                conn.controlTransfer(
+                activeTransport.controlTransfer(
                     USB_RECIP_INTERFACE_OUT,
                     UAC2_REQ_CUR,
                     (FU_MUTE_CONTROL shl 8) or 0,
@@ -338,7 +429,7 @@ class DirectUsbVolumeController @Inject constructor() {
         val channels = if (fu.hasMasterVolume) intArrayOf(0) else intArrayOf(1, 2)
         for (ch in channels) {
             val res = runCatching {
-                conn.controlTransfer(
+                activeTransport.controlTransfer(
                     USB_RECIP_INTERFACE_OUT,
                     UAC2_REQ_CUR,
                     (FU_VOLUME_CONTROL shl 8) or ch,
@@ -354,8 +445,8 @@ class DirectUsbVolumeController @Inject constructor() {
     }
 
     private fun closeConnectionLocked() {
-        runCatching { connection?.close() }
-        connection = null
+        runCatching { transport?.close() }
+        transport = null
         activeFeatureUnit = null
     }
 

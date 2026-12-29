@@ -273,13 +273,24 @@ fun sortGenres(
     }
 }
 
-fun buildArtistArtUris(tracks: List<TrackEntity>): Map<String, List<String>> {
+private val ARTIST_SPLIT_REGEX = Regex("""\s*(?:,|;|/|feat\.|ft\.)\s*""", RegexOption.IGNORE_CASE)
+
+fun splitArtistNames(raw: String): List<String> =
+    raw.split(ARTIST_SPLIT_REGEX).map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(raw) }
+
+fun buildArtistArtUris(
+    tracks: List<TrackEntity>,
+    splitMultiArtist: Boolean = false
+): Map<String, List<String>> {
     val map = LinkedHashMap<String, LinkedHashSet<String>>()
     tracks.forEach { tr ->
         val art = tr.albumArtUri
         if (!art.isNullOrBlank()) {
-            val set = map.getOrPut(tr.artist) { LinkedHashSet() }
-            if (set.size < 6) set.add(art)
+            val keys = if (splitMultiArtist) splitArtistNames(tr.artist) else listOf(tr.artist)
+            keys.forEach { key ->
+                val set = map.getOrPut(key) { LinkedHashSet() }
+                if (set.size < 6) set.add(art)
+            }
         }
     }
     return map.mapValues { it.value.toList() }

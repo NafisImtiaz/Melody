@@ -27,8 +27,8 @@ android {
         applicationId = "com.melody.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.0.16"
+        versionCode = 19
+        versionName = "1.0.17"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"NafisImtiaz/Melody\"")

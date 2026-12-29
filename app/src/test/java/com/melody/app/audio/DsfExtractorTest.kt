@@ -285,6 +285,111 @@ class DsfExtractorTest {
         }
     }
 
+    @Test
+    fun read_supportsExtendedFmtChunkSizeGreaterThan52() {
+        val blockSize = 4096
+        val channels = 2
+        val sampleRate = 2_822_400
+        val extraFmtBytes = 12 // fmtChunkSize = 64 instead of 52
+        val validSamples = blockSize.toLong() * 8L
+        val audioBytes = channels * blockSize
+        val headerSize = 28L + (52L + extraFmtBytes) + 12L
+
+        val out = ByteArrayOutputStream()
+        // DSD chunk (28 bytes)
+        out.write("DSD ".toByteArray(Charsets.US_ASCII))
+        writeLeLong(out, 28L)
+        writeLeLong(out, headerSize + audioBytes)
+        writeLeLong(out, 0L) // no metadata chunk
+
+        // fmt chunk (64 bytes)
+        out.write("fmt ".toByteArray(Charsets.US_ASCII))
+        writeLeLong(out, 52L + extraFmtBytes)
+        writeLeInt(out, 1)
+        writeLeInt(out, 0)
+        writeLeInt(out, 2)
+        writeLeInt(out, channels)
+        writeLeInt(out, sampleRate)
+        writeLeInt(out, 1)
+        writeLeLong(out, validSamples)
+        writeLeInt(out, blockSize)
+        writeLeInt(out, 0)
+        out.write(ByteArray(extraFmtBytes) { 0x5A }) // vendor extension bytes
+
+        // data chunk
+        out.write("data".toByteArray(Charsets.US_ASCII))
+        writeLeLong(out, 12L + audioBytes)
+        out.write(ByteArray(audioBytes) { 0x69 })
+
+        val extractor = DsfExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        val input = ByteArrayExtractorInput(out.toByteArray())
+        val posHolder = PositionHolder()
+
+        assertThat(extractor.read(input, posHolder)).isEqualTo(Extractor.RESULT_CONTINUE)
+        assertThat(extractor.read(input, posHolder)).isEqualTo(Extractor.RESULT_END_OF_INPUT)
+        assertThat(output.track.chunks).hasSize(1)
+        assertThat(output.seekMap!!.getSeekPoints(0L).first.position).isEqualTo(headerSize)
+    }
+
+    @Test
+    fun read_clampsOversizedDataChunkToMetadataOffsetAndDecodesUnpaddedFinalBlock() {
+        val blockSize = 4096
+        val channels = 2
+        val sampleRate = 2_822_400
+        val partialPerCh = 1024 // unpadded final partial block (less than 4096)
+        val actualAudioBytes = channels * blockSize + channels * partialPerCh
+        val validSamples = (blockSize + partialPerCh).toLong() * 8L
+        val id3Chunk = "ID3\u0003\u0000\u0000\u0000\u0000\u0000\u0000TAGDATA".toByteArray(Charsets.ISO_8859_1)
+        val headerSize = 92L
+        val metadataOffset = headerSize + actualAudioBytes.toLong()
+
+        val out = ByteArrayOutputStream()
+        out.write("DSD ".toByteArray(Charsets.US_ASCII))
+        writeLeLong(out, 28L)
+        writeLeLong(out, metadataOffset + id3Chunk.size)
+        writeLeLong(out, metadataOffset)
+
+        out.write("fmt ".toByteArray(Charsets.US_ASCII))
+        writeLeLong(out, 52L)
+        writeLeInt(out, 1)
+        writeLeInt(out, 0)
+        writeLeInt(out, 2)
+        writeLeInt(out, channels)
+        writeLeInt(out, sampleRate)
+        writeLeInt(out, 1)
+        writeLeLong(out, validSamples)
+        writeLeInt(out, blockSize)
+        writeLeInt(out, 0)
+
+        // Malformed oversized dataChunkSize that would bleed into ID3 unless clamped to metadataOffset
+        out.write("data".toByteArray(Charsets.US_ASCII))
+        writeLeLong(out, 12L + actualAudioBytes.toLong() + id3Chunk.size.toLong() + 1024L)
+        // Full block 0 (silence)
+        out.write(ByteArray(channels * blockSize) { 0x69 })
+        // Partial unpadded final block (1024 bytes ch0 + 1024 bytes ch1)
+        out.write(ByteArray(channels * partialPerCh) { idx -> if ((idx / 8) % 2 == 0) 0xFF.toByte() else 0x00.toByte() })
+        // Trailing ID3
+        out.write(id3Chunk)
+
+        val extractor = DsfExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        val input = ByteArrayExtractorInput(out.toByteArray())
+        val posHolder = PositionHolder()
+
+        assertThat(extractor.read(input, posHolder)).isEqualTo(Extractor.RESULT_CONTINUE)
+        assertThat(extractor.read(input, posHolder)).isEqualTo(Extractor.RESULT_CONTINUE)
+        assertThat(extractor.read(input, posHolder)).isEqualTo(Extractor.RESULT_END_OF_INPUT)
+        // Must have stopped right at metadataOffset without reading ID3
+        assertThat(input.position).isEqualTo(metadataOffset)
+        assertThat(output.track.chunks).hasSize(2)
+        // Partial block decoded 1024 / 4 = 256 samples/ch * 2 ch = 512 floats
+        val partialFloats = decodeLittleEndianFloats(output.track.chunks[1].data)
+        assertThat(partialFloats.size).isEqualTo(256 * 2)
+    }
+
     private fun buildSyntheticDsf(blockCount: Int, validSamplesPerChannel: Long): ByteArray {
         val blockSize = 4096
         val channels = 2

@@ -109,6 +109,8 @@ class BackupRepositoryTest {
         assertThat(parsed.hiddenCollectionItems).containsExactly("genres", "folders")
         assertThat(parsed.scrollbarPosition).isEqualTo(CollectionScrollbarPosition.LEFT)
         assertThat(parsed.decoderPriority).isEqualTo(AudioDecoderPriority.FFMPEG)
+        assertThat(parsed.hasActivePresetName).isTrue()
+        assertThat(parsed.activePresetName).isEqualTo("Studio")
         assertThat(parsed.hasPeqActivePreset).isTrue()
         assertThat(parsed.peqActivePreset).isEqualTo("studio")
         assertThat(parsed.peqSavedPresets).containsExactly(userPreset)
@@ -126,7 +128,7 @@ class BackupRepositoryTest {
     }
 
     @Test
-    fun parseAppSettingsBackupJson_defaultsDecoderPriorityToMediaCodecForLegacyBackups() {
+    fun parseAppSettingsBackupJson_preservesExistingDecoderPriorityWhenMissingFromLegacyBackups() {
         val legacyJson = JSONObject().apply {
             put("themeMode", "LIGHT")
             put("animationType", "TURNSTILE_WHOLE_PAGE")
@@ -136,6 +138,7 @@ class BackupRepositoryTest {
 
         assertThat(parsed.themeMode).isEqualTo(MetroThemeMode.LIGHT)
         assertThat(parsed.animationType).isEqualTo(MetroAnimationType.TURNSTILE)
-        assertThat(parsed.decoderPriority).isEqualTo(AudioDecoderPriority.MEDIA_CODEC)
+        assertThat(parsed.decoderPriority).isNull()
+        assertThat(parsed.hasActivePresetName).isFalse()
     }
 }

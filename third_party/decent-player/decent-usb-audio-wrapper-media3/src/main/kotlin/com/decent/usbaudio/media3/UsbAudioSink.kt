@@ -54,6 +54,17 @@ class UsbAudioSink(
     val isDirectUsbActive: Boolean
         get() = isDirectUsbEnabled() && usbAudioStream?.isAlive == true
 
+    fun hasActiveUsbConnection(): Boolean = usbAudioDevice.getActiveDeviceId() != null
+
+    fun activeUsbDeviceId(): Int? = usbAudioDevice.getActiveDeviceId()
+
+    fun queryAttachedDeviceInfo(): com.decent.usbaudio.UsbAudioDeviceInfo? {
+        usbAudioDevice.getCachedDeviceInfo()?.let { return it }
+        val usbDevice = usbAudioDevice.findUsbAudioDevice() ?: return null
+        if (!usbAudioDevice.hasPermission(usbDevice)) return null
+        return usbAudioDevice.openDevice(usbDevice)
+    }
+
     fun shutdownUsbStream() {
         releaseUsbStream()
     }
@@ -603,6 +614,17 @@ class UsbAudioSink(
             inputRateHz = inputSampleRate,
             dacSupportedRates = deviceInfo.supportedSampleRatesHz
         )
+        val dopActive = isDopActiveProvider()
+        if (dopActive && (targetRate != inputSampleRate || deviceInfo.bestBitDepth < 24)) {
+            Log.w(
+                TAG,
+                "Rejecting Direct USB DoP: input=${inputSampleRate}Hz target=${targetRate}Hz " +
+                    "bitDepth=${deviceInfo.bestBitDepth} supported=${deviceInfo.supportedSampleRatesHz} " +
+                    "(DoP requires exact rate match & >=24-bit)"
+            )
+            pcmResampler = null
+            return false
+        }
         currentInputSampleRate = inputSampleRate
         if (targetRate != inputSampleRate) {
             val existing = pcmResampler

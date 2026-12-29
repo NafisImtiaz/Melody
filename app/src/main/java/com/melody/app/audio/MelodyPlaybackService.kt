@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -50,6 +51,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.decent.usbaudio.UsbAudioDevice
 import com.decent.usbaudio.media3.UsbAudioSink
 import com.decent.usbaudio.media3.UsbAudioSinkConfig
 import com.google.common.util.concurrent.Futures
@@ -96,7 +98,11 @@ class MelodyPlaybackService : MediaLibraryService() {
     @Inject
     lateinit var libraryRepository: LibraryRepository
 
+    @Inject
+    lateinit var playbackStateHydrator: PlaybackStateHydrator
+
     private var mediaLibrarySession: MediaLibrarySession? = null
+    private var artworkBitmapLoader: MelodyArtworkBitmapLoader? = null
     private lateinit var player: ExoPlayer
     private lateinit var sessionPlayer: DirectUsbSessionPlayer
     private var usbAudioSink: UsbAudioSink? = null
@@ -114,6 +120,7 @@ class MelodyPlaybackService : MediaLibraryService() {
         val usbAudioSink: UsbAudioSink?
     )
 
+    @Volatile
     private var currentSettings = PlaybackEngineSettings()
     private var pausedByFocusLoss = false
     private var customFocusRequest: AudioFocusRequest? = null
@@ -125,13 +132,18 @@ class MelodyPlaybackService : MediaLibraryService() {
     private var pauseResumeFadeJob: Job? = null
     private var pauseResumeFadeSeq = 0L
     private var isPauseResumeFading = false
+    private var isFadingToPause = false
+    private var isGaplessPauseActive = false
     private val dsdStateLock = Any()
     private val activeDopExtractors = HashSet<Any>()
     private val activeDsdPcmExtractors = HashSet<Any>()
     private var headsetClickCount = 0
     private var headsetClickJob: Job? = null
+    @Volatile
     private var currentTrackIsFavourite = false
+    private var favouriteLookupSeq = 0L
     private var receiverRegistered = false
+    private var usbDetachedReceiverRegistered = false
     private var currentWidgetTrack: TrackEntity? = null
     private var widgetTrackLookupSeq = 0L
 
@@ -188,6 +200,51 @@ class MelodyPlaybackService : MediaLibraryService() {
         }
     }
 
+    private val usbDetachedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            val detachedDevice = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            val activeUsbId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                usbAudioSink?.activeUsbDeviceId()
+            } else {
+                null
+            }
+            val matchesActiveDirectUsb = activeUsbId != null && detachedDevice?.deviceId == activeUsbId
+            val isDetachedAudioOut = detachedDevice != null && isUsbAudioOutputDevice(detachedDevice)
+            val wasBitPerfectOrDirectUsb = matchesActiveDirectUsb ||
+                isDirectUsbSessionActive() ||
+                (isDetachedAudioOut && (
+                    currentSettings.bitPerfectMode ||
+                        dspProcessor.dopPassthroughActive ||
+                        usbDacManager.telemetry.value.bitPerfectMixerGranted
+                    ))
+            if (!wasBitPerfectOrDirectUsb) return
+
+            serviceScope.launch {
+                if (::player.isInitialized && (player.isPlaying || player.playWhenReady)) {
+                    player.pause()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching { usbAudioSink?.disconnectAndReleaseToKernel() }
+                }
+                directUsbVolumeController.onDeviceDetached()
+                if (::directUsbWakeLock.isInitialized) {
+                    directUsbWakeLock.release()
+                }
+                usbDacManager.resetBitPerfectRoute()
+                if (::sessionPlayer.isInitialized) {
+                    sessionPlayer.notifyDeviceInfoAndVolumeChanged()
+                }
+                usbDacManager.logEvent("usb dac unplugged — playback paused")
+            }
+        }
+    }
+
     private val libraryCallback = object : MediaLibrarySession.Callback {
         override fun onConnect(
             session: MediaSession,
@@ -218,13 +275,16 @@ class MelodyPlaybackService : MediaLibraryService() {
                 COMMAND_TOGGLE_FAVOURITE -> {
                     val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
                     if (!uri.isNullOrBlank()) {
+                        val toggleSeq = ++favouriteLookupSeq
                         serviceScope.launch(Dispatchers.IO) {
                             val track = libraryRepository.getTrackByUri(uri)
                             if (track != null) {
                                 libraryRepository.toggleFavourite(track)
-                                currentTrackIsFavourite = !track.isFavourite
                                 withContext(Dispatchers.Main.immediate) {
-                                    refreshNotificationCustomLayout()
+                                    if (toggleSeq == favouriteLookupSeq) {
+                                        currentTrackIsFavourite = !track.isFavourite
+                                        refreshNotificationCustomLayout()
+                                    }
                                 }
                             }
                         }
@@ -289,7 +349,7 @@ class MelodyPlaybackService : MediaLibraryService() {
                                             if (player.hasNextMediaItem()) player.seekToNextMediaItem()
                                         }
                                         else -> {
-                                            if (player.isPlaying) sessionPlayer.pause() else sessionPlayer.play()
+                                            if (player.isPlaying && !isFadingToPause) sessionPlayer.pause() else sessionPlayer.play()
                                         }
                                     }
                                 }
@@ -337,8 +397,9 @@ class MelodyPlaybackService : MediaLibraryService() {
         usbAudioSink = initialStack.usbAudioSink
         activeDecoderPriority = currentSettings.decoderPriority
 
+        val loader = MelodyArtworkBitmapLoader(this).also { artworkBitmapLoader = it }
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
-            .setBitmapLoader(CacheBitmapLoader(MelodyArtworkBitmapLoader(this)))
+            .setBitmapLoader(CacheBitmapLoader(loader))
             .build()
         refreshNotificationCustomLayout()
 
@@ -349,6 +410,9 @@ class MelodyPlaybackService : MediaLibraryService() {
         observeDirectUsbVolumeChanges()
         observeUsbRouteChanges()
         startCrossfadeLoop()
+        serviceScope.launch {
+            playbackStateHydrator.ensureHydrated()
+        }
     }
 
     private fun buildPlayerStack(decoderPriority: AudioDecoderPriority): PlayerStack {
@@ -451,7 +515,18 @@ class MelodyPlaybackService : MediaLibraryService() {
                 currentSettings.dsdOutputMode != DsdOutputMode.DOP -> false
                 currentSettings.bitPerfectMode &&
                     currentSettings.directUsbDriverEnabled &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> true
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                    val info = builtUsbAudioSink?.queryAttachedDeviceInfo()
+                    val allowed = info != null && DirectUsbDopPolicy.canUseDirectUsbDop(
+                        dopRateHz = dopRate,
+                        supportedRatesHz = info.supportedSampleRatesHz,
+                        bestBitDepth = info.bestBitDepth
+                    )
+                    if (!allowed) {
+                        usbDacManager.logEvent("direct usb dop ${dopRate}Hz unsupported by dac — using dsd->pcm")
+                    }
+                    allowed
+                }
                 else -> usbDacManager.configureBitPerfectDopMixer(dopRate)
             }
         }
@@ -546,19 +621,25 @@ class MelodyPlaybackService : MediaLibraryService() {
                 syncCurrentTrackFavouriteForNotification(mediaItem)
                 pushWidgetStateForMediaItem(mediaItem)
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                    if (!currentSettings.gaplessPlayback) {
+                    val gaplessPauseMs = if (!currentSettings.gaplessPlayback) 220L else 0L
+                    if (gaplessPauseMs > 0L) {
                         serviceScope.launch {
                             if (player !== builtPlayer) return@launch
-                            builtPlayer.pause()
-                            delay(220L)
-                            if (player === builtPlayer && !pausedByFocusLoss) builtPlayer.play()
+                            isGaplessPauseActive = true
+                            try {
+                                builtPlayer.pause()
+                                delay(gaplessPauseMs)
+                                if (player === builtPlayer && !pausedByFocusLoss) builtPlayer.play()
+                            } finally {
+                                isGaplessPauseActive = false
+                            }
                         }
                     }
                     val cfMs = if (!currentSettings.bitPerfectMode && !dspProcessor.dopPassthroughActive) {
                         currentSettings.crossfadeSec * 1000L
                     } else 0L
                     if (cfMs > 0L) {
-                        fadeInUntilMs = System.currentTimeMillis() + cfMs
+                        fadeInUntilMs = System.currentTimeMillis() + cfMs + gaplessPauseMs
                         builtPlayer.volume = 0f
                     }
                 }
@@ -719,12 +800,21 @@ class MelodyPlaybackService : MediaLibraryService() {
                 ) {
                     performFadeResume()
                     true
+                } else if (isFadingToPause) {
+                    pauseResumeFadeSeq++
+                    pauseResumeFadeJob?.cancel()
+                    isPauseResumeFading = false
+                    isFadingToPause = false
+                    builtPlayer.volume = computeTargetPlayerVolume()
+                    false
                 } else {
                     false
                 }
             },
             onPauseIntercept = {
-                if (currentSettings.fadeOnPauseResume &&
+                if (isFadingToPause) {
+                    true
+                } else if (currentSettings.fadeOnPauseResume &&
                     !currentSettings.bitPerfectMode &&
                     !dspProcessor.dopPassthroughActive &&
                     playbackSettingsManager.sleepTimerVolumeGain.value > 0.01f &&
@@ -795,6 +885,16 @@ class MelodyPlaybackService : MediaLibraryService() {
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             receiverRegistered = true
+        }
+        val usbDetachFilter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                usbDetachedReceiver,
+                usbDetachFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            usbDetachedReceiverRegistered = true
         }
     }
 
@@ -911,6 +1011,8 @@ class MelodyPlaybackService : MediaLibraryService() {
         pauseResumeFadeSeq++
         pauseResumeFadeJob?.cancel()
         isPauseResumeFading = false
+        isFadingToPause = false
+        isGaplessPauseActive = false
         fadeInUntilMs = 0L
 
         val savedItemCount = oldPlayer.mediaItemCount
@@ -983,11 +1085,16 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     private fun performFadeResume() {
+        val wasFadingToPause = isFadingToPause
         val fadeToken = ++pauseResumeFadeSeq
         pauseResumeFadeJob?.cancel()
+        isFadingToPause = false
         isPauseResumeFading = true
-        player.volume = 0f
-        player.play()
+        val startVol = if (wasFadingToPause) player.volume.coerceIn(0f, 1f) else 0f
+        player.volume = startVol
+        if (!player.playWhenReady) {
+            player.play()
+        }
         pauseResumeFadeJob = serviceScope.launch {
             try {
                 val steps = 10
@@ -995,11 +1102,12 @@ class MelodyPlaybackService : MediaLibraryService() {
                 for (i in 1..steps) {
                     delay(stepMs)
                     if (!player.playWhenReady) break
-                    player.volume = (i.toFloat() / steps.toFloat()).coerceIn(0f, 1f)
+                    val target = computeTargetPlayerVolume()
+                    player.volume = PlaybackVolumeFadeMath.fadeResumeStepVolume(startVol, target, i, steps)
                 }
             } finally {
                 if (pauseResumeFadeSeq == fadeToken) {
-                    player.volume = effectiveSleepTimerGain()
+                    player.volume = computeTargetPlayerVolume()
                     isPauseResumeFading = false
                 }
             }
@@ -1010,6 +1118,7 @@ class MelodyPlaybackService : MediaLibraryService() {
         val fadeToken = ++pauseResumeFadeSeq
         pauseResumeFadeJob?.cancel()
         isPauseResumeFading = true
+        isFadingToPause = true
         val startVol = player.volume.coerceIn(0f, 1f)
         pauseResumeFadeJob = serviceScope.launch {
             try {
@@ -1017,20 +1126,21 @@ class MelodyPlaybackService : MediaLibraryService() {
                 val stepMs = 20L
                 for (i in 1..steps) {
                     delay(stepMs)
-                    val frac = 1f - (i.toFloat() / steps.toFloat())
-                    player.volume = (startVol * frac).coerceIn(0f, 1f)
+                    player.volume = PlaybackVolumeFadeMath.fadePauseStepVolume(startVol, i, steps)
                 }
                 player.pause()
             } finally {
                 if (pauseResumeFadeSeq == fadeToken) {
-                    player.volume = effectiveSleepTimerGain()
+                    player.volume = computeTargetPlayerVolume()
                     isPauseResumeFading = false
+                    isFadingToPause = false
                 }
             }
         }
     }
 
     private fun syncCurrentTrackFavouriteForNotification(mediaItem: MediaItem?) {
+        val seq = ++favouriteLookupSeq
         val uri = mediaItem?.localConfiguration?.uri?.toString()
         if (uri.isNullOrBlank()) {
             currentTrackIsFavourite = false
@@ -1039,8 +1149,9 @@ class MelodyPlaybackService : MediaLibraryService() {
         }
         serviceScope.launch(Dispatchers.IO) {
             val fav = libraryRepository.getTrackByUri(uri)?.isFavourite == true
-            currentTrackIsFavourite = fav
             withContext(Dispatchers.Main.immediate) {
+                if (seq != favouriteLookupSeq) return@withContext
+                currentTrackIsFavourite = fav
                 refreshNotificationCustomLayout()
             }
         }
@@ -1084,12 +1195,25 @@ class MelodyPlaybackService : MediaLibraryService() {
         session.setCustomLayout(buttons)
     }
 
-    private fun hasPhysicalUsbAudioDevice(): Boolean {
-        return usbManager.deviceList.values.any { dev ->
-            (0 until dev.interfaceCount).any { idx ->
-                dev.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
+    private fun isUsbAudioOutputDevice(dev: UsbDevice): Boolean {
+        for (idx in 0 until dev.interfaceCount) {
+            val iface = dev.getInterface(idx)
+            if (iface.interfaceClass == UsbConstants.USB_CLASS_AUDIO && iface.interfaceSubclass == 2) {
+                for (e in 0 until iface.endpointCount) {
+                    val ep = iface.getEndpoint(e)
+                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC &&
+                        ep.direction == UsbConstants.USB_DIR_OUT
+                    ) {
+                        return true
+                    }
+                }
             }
         }
+        return false
+    }
+
+    private fun hasPhysicalUsbAudioDevice(): Boolean {
+        return usbManager.deviceList.values.any { dev -> isUsbAudioOutputDevice(dev) }
     }
 
     private fun hasAndroidUsbAudioOutput(): Boolean {
@@ -1142,13 +1266,22 @@ class MelodyPlaybackService : MediaLibraryService() {
         bitDepth: Int
     ) {
         if (active) {
-            val audioUsbDevice = usbManager.deviceList.values.firstOrNull { dev ->
-                (0 until dev.interfaceCount).any { idx ->
-                    dev.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
-                }
+            val activeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                usbAudioSink?.activeUsbDeviceId()
+            } else {
+                null
             }
+            val audioUsbDevice = (if (activeId != null) {
+                usbManager.deviceList.values.firstOrNull { it.deviceId == activeId }
+            } else {
+                null
+            }) ?: usbManager.deviceList.values.firstOrNull { dev -> isUsbAudioOutputDevice(dev) }
             if (audioUsbDevice != null) {
-                directUsbVolumeController.onDeviceAttached(audioUsbDevice, usbManager)
+                directUsbVolumeController.onDeviceAttached(
+                    device = audioUsbDevice,
+                    usbManager = usbManager,
+                    sharedUsbAudioDevice = UsbAudioDevice.getInstance(this)
+                )
             }
         } else {
             directUsbVolumeController.onDeviceDetached()
@@ -1190,6 +1323,14 @@ class MelodyPlaybackService : MediaLibraryService() {
     private fun isDirectUsbSessionActive(): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             usbAudioSink?.isDirectUsbActive == true
+    }
+
+    private fun isDirectUsbClaimedOrActive(): Boolean {
+        if (isDirectUsbSessionActive()) return true
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            currentSettings.bitPerfectMode &&
+            currentSettings.directUsbDriverEnabled &&
+            usbAudioSink?.hasActiveUsbConnection() == true
     }
 
     private fun reprepareActivePlayer() {
@@ -1238,7 +1379,14 @@ class MelodyPlaybackService : MediaLibraryService() {
                             )
                         }
                     }
-                } else if (wasUsbDac && !device.isUsbDac) {
+                } else if (
+                    UsbRouteDisconnectPolicy.shouldTreatAudioRouteDropAsUnplug(
+                        wasUsbDac = wasUsbDac,
+                        isUsbDacNow = device.isUsbDac,
+                        isDirectUsbClaimedOrActive = isDirectUsbClaimedOrActive(),
+                        hasPhysicalUsbAudioOutDevice = hasPhysicalUsbAudioDevice()
+                    )
+                ) {
                     val wasBitPerfectActive = currentSettings.bitPerfectMode ||
                         dspProcessor.dopPassthroughActive ||
                         usbDacManager.telemetry.value.bitPerfectMixerGranted
@@ -1354,7 +1502,7 @@ class MelodyPlaybackService : MediaLibraryService() {
     }
 
     private fun syncPlayerVolumeNow() {
-        if (!::player.isInitialized || isPauseResumeFading) return
+        if (!::player.isInitialized || isPauseResumeFading || isGaplessPauseActive) return
         val targetVol = computeTargetPlayerVolume()
         if (player.volume != targetVol) {
             player.volume = targetVol
@@ -1618,10 +1766,11 @@ class MelodyPlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
-        // Cold-start resume: restore the last widget/history track right inside the service
-        // so Play works even after Melody was paused and removed from Recents.
+        // Cold-start resume: ensure persisted audio/DSP/USB settings are hydrated before
+        // restoring the last widget/history track right inside the service.
         val resultFuture = SettableFuture.create<SessionResult>()
         serviceScope.launch {
+            playbackStateHydrator.ensureHydrated()
             val restored = withContext(Dispatchers.IO) {
                 val state = MelodyWidgetStateStore.load(this@MelodyPlaybackService)
                 val targetTrack = state.trackUri.takeIf { it.isNotBlank() }
@@ -1686,7 +1835,7 @@ class MelodyPlaybackService : MediaLibraryService() {
     private fun executeWidgetActionOnLoadedPlayer(action: String) {
         when (action) {
             ACTION_WIDGET_PLAY_PAUSE -> {
-                if (player.isPlaying || player.playWhenReady) {
+                if ((player.isPlaying || player.playWhenReady) && !isFadingToPause) {
                     sessionPlayer.pause()
                 } else {
                     if (player.playbackState == Player.STATE_IDLE) {
@@ -1774,14 +1923,21 @@ class MelodyPlaybackService : MediaLibraryService() {
             runCatching { unregisterReceiver(deviceConnectReceiver) }
             receiverRegistered = false
         }
+        if (usbDetachedReceiverRegistered) {
+            runCatching { unregisterReceiver(usbDetachedReceiver) }
+            usbDetachedReceiverRegistered = false
+        }
         abandonPauseModeAudioFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            usbAudioSink?.detachFromPlayer()
+            runCatching { usbAudioSink?.detachFromPlayer() }
+            runCatching { usbAudioSink?.disconnectAndReleaseToKernel() }
         }
         directUsbVolumeController.onDeviceDetached()
         if (::directUsbWakeLock.isInitialized) {
             directUsbWakeLock.release()
         }
+        artworkBitmapLoader?.close()
+        artworkBitmapLoader = null
         serviceScope.cancel()
         mediaLibrarySession?.run {
             player.release()
