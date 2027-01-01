@@ -122,5 +122,9 @@ Built with Kotlin, Jetpack Compose, AndroidX Media3, Room, and Hilt.
 
 ## License
 
-Melody incorporates third-party open-source software; see
-[NOTICE.md](NOTICE.md).
+Copyright (C) 2026–2027 Nafis Imtiaz
+
+Melody is licensed under the [GNU General Public License v3.0](LICENSE).
+
+Melody also incorporates third-party open-source software; see
+[NOTICE.md](NOTICE.md) for details.
