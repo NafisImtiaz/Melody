@@ -1,6 +1,9 @@
 package com.melody.app.ui.screens
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -1818,11 +1821,65 @@ fun SettingsCategoryScreen(
                         )
                     }
 
+                    val aboutContext = LocalContext.current
+                    val githubRepoUrl = remember { "https://github.com/${BuildConfig.GITHUB_REPO}" }
+                    val contactEmail = "kazinafisimtiazmoon@gmail.com"
+
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .metroListEntrance(index = 7)
+                    ) {
+                        MetroSectionHeader("LINKS")
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 8)) {
+                        MetroButton(
+                            text = "github repository",
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(githubRepoUrl)).apply {
+                                    if (aboutContext !is Activity) {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                runCatching { aboutContext.startActivity(intent) }
+                                    .onFailure {
+                                        clipboardManager.setText(AnnotatedString(githubRepoUrl))
+                                        aboutStatusMessage = "github link copied to clipboard"
+                                    }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Box(modifier = Modifier.metroListEntrance(index = 9)) {
+                        MetroButton(
+                            text = "contact me",
+                            onClick = {
+                                val mailIntent = Intent(
+                                    Intent.ACTION_SENDTO,
+                                    Uri.fromParts("mailto", contactEmail, null)
+                                ).apply {
+                                    putExtra(Intent.EXTRA_EMAIL, arrayOf(contactEmail))
+                                    if (aboutContext !is Activity) {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                runCatching { aboutContext.startActivity(mailIntent) }
+                                    .onFailure {
+                                        clipboardManager.setText(AnnotatedString(contactEmail))
+                                        aboutStatusMessage = "email copied: $contactEmail"
+                                    }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     if (!aboutStatusMessage.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .metroListEntrance(index = 7)
+                                .metroListEntrance(index = 10)
                                 .border(1.dp, colors.accent)
                                 .background(colors.surfaceElevated)
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
