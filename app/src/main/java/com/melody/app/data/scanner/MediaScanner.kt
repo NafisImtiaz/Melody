@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.kyant.taglib.TagLib
 import com.melody.app.data.db.TrackEntity
+import com.melody.app.data.parser.EmbeddedLyricsExtractor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -1105,13 +1106,24 @@ class MediaScanner @Inject constructor(
     private fun decodeId3Text(data: ByteArray, offset: Int, length: Int): String {
         if (length <= 1) return ""
         val encoding = data[offset].toInt() and 0xFF
+        val payloadOffset = offset + 1
+        val payloadLength = length - 1
+        if (encoding == 1) {
+            val charset = EmbeddedLyricsExtractor.inferUtf16Charset(data, payloadOffset, payloadLength)
+            val hasBom = EmbeddedLyricsExtractor.detectUtf16Bom(data, payloadOffset, payloadLength) != null
+            val actualOffset = if (hasBom) payloadOffset + 2 else payloadOffset
+            val actualLen = if (hasBom) payloadLength - 2 else payloadLength
+            if (actualLen <= 0) return ""
+            return String(data, actualOffset, actualLen, charset)
+                .replace("\uFEFF", "")
+                .trim('\u0000', ' ')
+        }
         val charset: Charset = when (encoding) {
-            1 -> Charsets.UTF_16
             2 -> Charsets.UTF_16BE
             3 -> Charsets.UTF_8
             else -> Charsets.ISO_8859_1
         }
-        return String(data, offset + 1, length - 1, charset)
+        return String(data, payloadOffset, payloadLength, charset)
             .trim('\u0000', ' ')
     }
 

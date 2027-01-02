@@ -28,7 +28,7 @@ object EmbeddedLyricsExtractor {
     private const val MAX_LYRICS_FRAME_BYTES = 2 * 1024 * 1024
     private const val MAX_VORBIS_COMMENT_BYTES = 2 * 1024 * 1024
 
-    private fun extractFromStream(stream: InputStream): ExtractedLyrics? {
+    internal fun extractFromStream(stream: InputStream): ExtractedLyrics? {
         val header = ByteArray(10)
         if (!readFullyInto(stream, header, 0, 10)) return null
 
@@ -122,27 +122,54 @@ object EmbeddedLyricsExtractor {
         val timeFormat = data[offset + 4].toInt() and 0xFF
         if (timeFormat != 2) return null // 2 = milliseconds
 
-        var p = offset + 6
+        val descStart = offset + 6
         val end = offset + length
-        p = skipNullTerminated(data, p, end, encoding)
-        if (p < 0) return null
+        var frameUtf16Charset: Charset? = if (encoding == 1) {
+            detectUtf16Bom(data, descStart, end - descStart)
+        } else {
+            null
+        }
 
-        val lines = mutableListOf<LrcLine>()
+        // Handle non-compliant taggers that write a single 0x00 byte instead of 00 00
+        // for an empty UTF-16 SYLT descriptor followed immediately by a BOM.
+        val pStart = if (encoding == 1 &&
+            descStart + 2 < end &&
+            data[descStart].toInt() == 0 &&
+            detectUtf16Bom(data, descStart + 1, end - (descStart + 1)) != null
+        ) {
+            descStart + 1
+        } else {
+            skipNullTerminated(data, descStart, end, encoding)
+        }
+        if (pStart < 0) return null
+
+        val tw = terminatorWidth(encoding)
+        val rawEntries = mutableListOf<Triple<Int, Int, Long>>()
+        var p = pStart
         while (p < end) {
             val textStart = p
             val textEnd = findNullTerminator(data, p, end, encoding)
-            if (textEnd < 0 || textEnd + terminatorWidth(encoding) + 4 > end) break
-            val rawText = decodeText(data, textStart, textEnd - textStart, encoding)
-            val text = LrcParser.cleanLineText(rawText)
-            val tsOffset = textEnd + terminatorWidth(encoding)
+            if (textEnd < 0 || textEnd + tw + 4 > end) break
+            val tsOffset = textEnd + tw
             val ms = ((data[tsOffset].toLong() and 0xFF) shl 24) or
                 ((data[tsOffset + 1].toLong() and 0xFF) shl 16) or
                 ((data[tsOffset + 2].toLong() and 0xFF) shl 8) or
                 (data[tsOffset + 3].toLong() and 0xFF)
+            val textLen = textEnd - textStart
+            if (encoding == 1 && frameUtf16Charset == null) {
+                frameUtf16Charset = detectUtf16Bom(data, textStart, textLen)
+            }
+            rawEntries.add(Triple(textStart, textLen, ms))
+            p = tsOffset + 4
+        }
+
+        val lines = mutableListOf<LrcLine>()
+        for ((textStart, textLen, ms) in rawEntries) {
+            val rawText = decodeText(data, textStart, textLen, encoding, frameUtf16Charset)
+            val text = LrcParser.cleanLineText(rawText)
             if (text.isNotEmpty()) {
                 lines.add(LrcLine(timeMs = ms, text = text))
             }
-            p = tsOffset + 4
         }
         return if (lines.isNotEmpty()) ExtractedLyrics.Synced(lines.sortedBy { it.timeMs }) else null
     }
@@ -150,11 +177,16 @@ object EmbeddedLyricsExtractor {
     private fun parseUsltFrame(data: ByteArray, offset: Int, length: Int): ExtractedLyrics? {
         if (length < 5) return null
         val encoding = data[offset].toInt() and 0xFF
-        var p = offset + 4 // encoding (1) + language (3)
+        val descStart = offset + 4 // encoding (1) + language (3)
         val end = offset + length
-        p = skipNullTerminated(data, p, end, encoding)
+        val utf16Fallback = if (encoding == 1) {
+            detectUtf16Bom(data, descStart, end - descStart)
+        } else {
+            null
+        }
+        val p = skipNullTerminated(data, descStart, end, encoding)
         if (p < 0 || p >= end) return null
-        val text = decodeText(data, p, end - p, encoding).trim()
+        val text = decodeText(data, p, end - p, encoding, utf16Fallback).trim()
         return classifyPlainOrLrc(text)
     }
 
@@ -162,15 +194,21 @@ object EmbeddedLyricsExtractor {
         if (length < 2) return null
         val encoding = data[offset].toInt() and 0xFF
         val end = offset + length
-        val descEnd = findNullTerminator(data, offset + 1, end, encoding)
+        val descStart = offset + 1
+        val descEnd = findNullTerminator(data, descStart, end, encoding)
         if (descEnd < 0) return null
-        val desc = decodeText(data, offset + 1, descEnd - (offset + 1), encoding).trim()
+        val utf16Fallback = if (encoding == 1) {
+            detectUtf16Bom(data, descStart, descEnd - descStart)
+        } else {
+            null
+        }
+        val desc = decodeText(data, descStart, descEnd - descStart, encoding, utf16Fallback).trim()
         if (!desc.equals("LYRICS", ignoreCase = true) && !desc.equals("UNSYNCEDLYRICS", ignoreCase = true)) {
             return null
         }
         val valStart = descEnd + terminatorWidth(encoding)
         if (valStart >= end) return null
-        val text = decodeText(data, valStart, end - valStart, encoding).trim()
+        val text = decodeText(data, valStart, end - valStart, encoding, utf16Fallback).trim()
         return classifyPlainOrLrc(text)
     }
 
@@ -330,10 +368,85 @@ object EmbeddedLyricsExtractor {
         return if (idx >= 0) idx + terminatorWidth(encoding) else -1
     }
 
-    private fun decodeText(data: ByteArray, offset: Int, length: Int, encoding: Int): String {
+    internal fun detectUtf16Bom(data: ByteArray, offset: Int, length: Int): Charset? {
+        if (length < 2) return null
+        val b0 = data[offset].toInt() and 0xFF
+        val b1 = data[offset + 1].toInt() and 0xFF
+        return when {
+            b0 == 0xFF && b1 == 0xFE -> Charsets.UTF_16LE
+            b0 == 0xFE && b1 == 0xFF -> Charsets.UTF_16BE
+            else -> null
+        }
+    }
+
+    internal fun inferUtf16Charset(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+        fallback: Charset? = null
+    ): Charset {
+        detectUtf16Bom(data, offset, length)?.let { return it }
+
+        // Check for a BOM immediately after leading UTF-16LE/BE newline/whitespace characters
+        var pos = offset
+        val end = offset + (length and -2)
+        while (pos + 1 < end) {
+            val b0 = data[pos].toInt() and 0xFF
+            val b1 = data[pos + 1].toInt() and 0xFF
+            val isNewline = (b0 == 0x0A && b1 == 0x00) || (b0 == 0x0D && b1 == 0x00) ||
+                (b0 == 0x00 && b1 == 0x0A) || (b0 == 0x00 && b1 == 0x0D)
+            if (isNewline) {
+                pos += 2
+                detectUtf16Bom(data, pos, end - pos)?.let { return it }
+            } else {
+                break
+            }
+        }
+
+        // Scan for an embedded BOM on an even 2-byte boundary when no fallback is known
+        if (fallback == null) {
+            var i = offset
+            while (i + 1 < end) {
+                detectUtf16Bom(data, i, end - i)?.let { return it }
+                i += 2
+            }
+        } else {
+            return fallback
+        }
+
+        // Count 0x00 bytes at even vs. odd offsets to infer UTF-16LE vs UTF-16BE
+        var evenZeros = 0
+        var oddZeros = 0
+        var i = offset
+        while (i + 1 < end) {
+            if (data[i].toInt() == 0) evenZeros++
+            if (data[i + 1].toInt() == 0) oddZeros++
+            i += 2
+        }
+        return when {
+            oddZeros > evenZeros -> Charsets.UTF_16LE
+            evenZeros > oddZeros -> Charsets.UTF_16BE
+            else -> Charsets.UTF_16LE
+        }
+    }
+
+    private fun decodeText(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+        encoding: Int,
+        utf16Fallback: Charset? = null
+    ): String {
         if (length <= 0) return ""
+        if (encoding == 1) {
+            val charset = inferUtf16Charset(data, offset, length, utf16Fallback)
+            val hasBom = detectUtf16Bom(data, offset, length) != null
+            val actualOffset = if (hasBom) offset + 2 else offset
+            val actualLen = if (hasBom) length - 2 else length
+            if (actualLen <= 0) return ""
+            return String(data, actualOffset, actualLen, charset).replace("\uFEFF", "")
+        }
         val charset: Charset = when (encoding) {
-            1 -> Charsets.UTF_16
             2 -> Charsets.UTF_16BE
             3 -> Charsets.UTF_8
             else -> Charsets.ISO_8859_1
