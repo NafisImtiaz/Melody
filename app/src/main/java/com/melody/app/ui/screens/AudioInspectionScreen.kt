@@ -4,9 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.Uri
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -79,8 +76,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.melody.app.audio.AospBatteryState
 import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
+import com.melody.app.audio.BackgroundPowerIntents
+import com.melody.app.audio.BackgroundPowerPolicy
 import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DirectUsbVolumeMode
 import com.melody.app.ui.metro.BitPerfectOutputSelector
@@ -91,6 +91,7 @@ import com.melody.app.ui.metro.LocalMetroMotionConfig
 import com.melody.app.ui.metro.LocalMetroTurnstilePhase
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroSlider
 import com.melody.app.ui.metro.MetroToggleSwitch
@@ -114,9 +115,11 @@ fun AudioInspectionScreen(
     bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
     softLimiterEnabled: Boolean,
     renegotiateOnDacConnect: Boolean,
+    oemBackgroundActivityConfirmed: Boolean = false,
     bannerMessage: String?,
     onSelectBitPerfectOutputMode: (BitPerfectOutputMode) -> Unit = {},
     onSetRenegotiateOnDacConnect: (Boolean) -> Unit,
+    onSetOemBackgroundActivityConfirmed: (Boolean) -> Unit = {},
     onSetSoftLimiterEnabled: (Boolean) -> Unit,
     onSetMediaVolumePercent: (Int) -> Unit,
     onRefreshVolume: () -> Unit,
@@ -131,16 +134,14 @@ fun AudioInspectionScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val clipboard = LocalClipboardManager.current
     val currentRefreshVolume by rememberUpdatedState(onRefreshVolume)
-    var isIgnoringBatteryOptimizations by remember(context) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        mutableStateOf(pm == null || pm.isIgnoringBatteryOptimizations(context.packageName))
+    var bgPowerSnapshot by remember(context, oemBackgroundActivityConfirmed) {
+        mutableStateOf(BackgroundPowerPolicy.inspect(context, oemBackgroundActivityConfirmed))
     }
 
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner, context, oemBackgroundActivityConfirmed) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                isIgnoringBatteryOptimizations = pm == null || pm.isIgnoringBatteryOptimizations(context.packageName)
+                bgPowerSnapshot = BackgroundPowerPolicy.inspect(context, oemBackgroundActivityConfirmed)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -500,53 +501,67 @@ fun AudioInspectionScreen(
                     selectedMode = bitPerfectOutputMode,
                     onSelectMode = onSelectBitPerfectOutputMode
                 )
-                val showBatteryNotice = (state.directUsbActive || bitPerfectOutputMode == BitPerfectOutputMode.DIRECT_USB) &&
-                    !isIgnoringBatteryOptimizations
+                val showBatteryNotice = bgPowerSnapshot.shouldShowTrueSourceNotice(
+                    bitPerfectMode = bitPerfectOutputMode != BitPerfectOutputMode.OFF,
+                    directUsbActive = state.directUsbActive
+                )
                 if (showBatteryNotice) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, colors.accent, RectangleShape)
-                            .clickable {
-                                val requestIntent = Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    Uri.parse("package:${context.packageName}")
-                                ).apply {
-                                    if (context !is android.app.Activity) {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (bgPowerSnapshot.needsAospExemption) {
+                        val isRestricted = bgPowerSnapshot.aospState == AospBatteryState.RESTRICTED
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.accent, RectangleShape)
+                                .background(colors.surfaceElevated)
+                                .clickable {
+                                    if (isRestricted) {
+                                        BackgroundPowerIntents.openAppPowerSettings(context)
+                                    } else {
+                                        BackgroundPowerIntents.requestDozeExemption(context)
                                     }
                                 }
-                                runCatching { context.startActivity(requestIntent) }
-                                    .onFailure {
-                                        val appDetailsIntent = Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null)
-                                        ).apply {
-                                            if (context !is android.app.Activity) {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                        }
-                                        runCatching { context.startActivity(appDetailsIntent) }
-                                            .onFailure {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                                            if (context !is android.app.Activity) {
-                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                            }
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                    }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = if (isRestricted) {
+                                    "background playback restricted — tap to open app info and allow unrestricted battery usage"
+                                } else {
+                                    "battery optimization active — tap to exempt melody from android doze"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onBackground
+                            )
+                        }
+                    } else if (bgPowerSnapshot.needsOemBackgroundActivity) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.accent, RectangleShape)
+                                .background(colors.surfaceElevated)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = bgPowerSnapshot.oemProfile.inspectionNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onBackground
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                MetroButton(
+                                    text = "open app info",
+                                    accent = true,
+                                    onClick = { BackgroundPowerIntents.openAppPowerSettings(context) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MetroButton(
+                                    text = "done",
+                                    onClick = { onSetOemBackgroundActivityConfirmed(true) }
+                                )
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = "battery optimization active — tap to allow unrestricted background usb playback",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onBackground
-                        )
+                        }
                     }
                 }
                 InspectionToggleRow(

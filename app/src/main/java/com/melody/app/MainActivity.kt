@@ -92,11 +92,17 @@ import com.melody.app.navigation.hasBottomAppBar
 import com.melody.app.ui.metro.LaunchEntranceTracker
 import com.melody.app.ui.metro.LocalMetroBackdropHosted
 import com.melody.app.ui.metro.LocalMetroBottomBarRegistrar
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.melody.app.audio.BackgroundPowerIntents
+import com.melody.app.audio.BackgroundPowerPolicy
 import com.melody.app.ui.metro.LocalMetroColors
 import com.melody.app.ui.metro.MetroAppBar
 import com.melody.app.ui.metro.MetroAppBarAction
 import com.melody.app.ui.metro.MetroBottomBarConfig
+import com.melody.app.ui.metro.MetroButton
 import com.melody.app.ui.metro.MetroCollectionListSheet
+import com.melody.app.ui.metro.MetroEyebrowStyle
 import com.melody.app.ui.metro.MetroSleepTimerSheet
 import com.melody.app.ui.metro.MetroSortSheet
 import com.melody.app.ui.metro.MetroMiniPlayer
@@ -1582,6 +1588,7 @@ class MainActivity : ComponentActivity() {
                                         val dsdOutputMode by vm.dsdOutputMode.collectAsState()
                                         val bitPerfectOutputMode by vm.bitPerfectOutputMode.collectAsState()
                                         val renegotiateOnDacConnect by vm.renegotiateOnDacConnect.collectAsState()
+                                        val oemBackgroundActivityConfirmed by vm.oemBackgroundActivityConfirmed.collectAsState()
                                         val autoSwitchDsp by vm.autoSwitchDsp.collectAsState()
                                         val deviceProfiles by vm.deviceProfiles.collectAsState()
                                         val resumeOnLaunch by vm.resumeOnLaunch.collectAsState()
@@ -1644,6 +1651,7 @@ class MainActivity : ComponentActivity() {
                                                 dsdOutputMode = dsdOutputMode,
                                                 bitPerfectOutputMode = bitPerfectOutputMode,
                                                 renegotiateOnDacConnect = renegotiateOnDacConnect,
+                                                oemBackgroundActivityConfirmed = oemBackgroundActivityConfirmed,
                                                 resumeOnLaunch = resumeOnLaunch,
                                                 pauseOnDisconnect = pauseOnDisconnect,
                                                 autoPlayOnConnect = autoPlayOnConnect,
@@ -1767,15 +1775,18 @@ class MainActivity : ComponentActivity() {
                                         val bitPerfectMode by vm.bitPerfectOutputMode.collectAsState()
                                         val softLimiterEnabled by vm.softLimiterEnabled.collectAsState()
                                         val renegotiateOnDacConnect by vm.renegotiateOnDacConnect.collectAsState()
+                                        val oemBackgroundActivityConfirmed by vm.oemBackgroundActivityConfirmed.collectAsState()
                                         val audioInspectionBanner by vm.audioInspectionBanner.collectAsState()
                                         AudioInspectionScreen(
                                             state = inspectionState,
                                             bitPerfectOutputMode = bitPerfectMode,
                                             softLimiterEnabled = softLimiterEnabled,
                                             renegotiateOnDacConnect = renegotiateOnDacConnect,
+                                            oemBackgroundActivityConfirmed = oemBackgroundActivityConfirmed,
                                             bannerMessage = audioInspectionBanner,
                                             onSelectBitPerfectOutputMode = vm::setBitPerfectOutputMode,
                                             onSetRenegotiateOnDacConnect = vm::setRenegotiateOnDacConnect,
+                                            onSetOemBackgroundActivityConfirmed = vm::setOemBackgroundActivityConfirmed,
                                             onSetSoftLimiterEnabled = vm::setSoftLimiterEnabled,
                                             onSetMediaVolumePercent = vm::setMediaVolumePercent,
                                             onRefreshVolume = vm::refreshMediaVolume,
@@ -1905,6 +1916,68 @@ class MainActivity : ComponentActivity() {
                                 activeSortTab = activeSortTab,
                                 onDismiss = { sortSheetTab = null }
                             )
+                        }
+
+                        val showDirectUsbOemPrompt by vm.showDirectUsbOemPrompt.collectAsState()
+                        if (showDirectUsbOemPrompt) {
+                            val oemProfile = remember { BackgroundPowerPolicy.detectOemProfile() }
+                            val metroColors = LocalMetroColors.current
+                            val isCompactLandscape = rememberIsCompactLandscape()
+                            Dialog(
+                                onDismissRequest = { vm.dismissDirectUsbOemPrompt(markConfigured = false) },
+                                properties = DialogProperties(usePlatformDefaultWidth = false)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = if (isCompactLandscape) 12.dp else 20.dp)
+                                        .border(2.dp, metroColors.accent, RectangleShape)
+                                        .background(metroColors.background, RectangleShape)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(if (isCompactLandscape) 16.dp else 20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 10.dp else 14.dp)
+                                ) {
+                                    Text(
+                                        text = oemProfile.displayName.uppercase(),
+                                        style = MetroEyebrowStyle,
+                                        color = metroColors.accent
+                                    )
+                                    Text(
+                                        text = "allow background activity",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = metroColors.onBackground
+                                    )
+                                    Text(
+                                        text = "Direct USB bypasses Android's audio mixer, so ${oemProfile.displayName} may pause playback seconds after the screen turns off.\n\n${oemProfile.instructions}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = metroColors.onBackgroundMuted
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        MetroButton(
+                                            text = "later",
+                                            onClick = { vm.dismissDirectUsbOemPrompt(markConfigured = false) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        MetroButton(
+                                            text = "open app info",
+                                            accent = true,
+                                            onClick = {
+                                                vm.dismissDirectUsbOemPrompt(markConfigured = false)
+                                                BackgroundPowerIntents.openAppPowerSettings(this@MainActivity)
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    MetroButton(
+                                        text = "already enabled",
+                                        onClick = { vm.dismissDirectUsbOemPrompt(markConfigured = true) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                         }
                     }
                     }

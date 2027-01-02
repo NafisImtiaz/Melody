@@ -709,8 +709,13 @@ private fun PanoramaNowPlayingPane(
     val isCompactLandscape = rememberIsCompactLandscape()
     val context = LocalContext.current
     val current = playback.currentTrack
-    val nextTrack = remember(playback.queue, playback.currentIndex) {
-        if (playback.currentIndex >= 0) playback.queue.getOrNull(playback.currentIndex + 1) else null
+    val nextTrack = remember(playback.queue, playback.currentIndex, playback.repeatMode) {
+        when {
+            playback.queue.size <= 1 || playback.currentIndex < 0 -> null
+            playback.currentIndex + 1 < playback.queue.size -> playback.queue[playback.currentIndex + 1]
+            playback.repeatMode == Player.REPEAT_MODE_ALL -> playback.queue.firstOrNull()
+            else -> null
+        }
     }
 
     // [0] = effective slide direction (-1 = next/slide left, +1 = prev/slide right)
@@ -1139,10 +1144,12 @@ private fun PanoramaNowPlayingPane(
                         if (nextTrack != null) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onOpenQueue)
                             ) {
                                 Text(
-                                    text = "Next: ",
+                                    text = "up next: ",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onBackgroundMuted
                                 )
@@ -1565,53 +1572,59 @@ private fun PanoramaNowPlayingPane(
             Spacer(Modifier.height(14.dp))
 
             if (nextTrack != null) {
-                Text(
-                    text = "Next:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onBackgroundMuted
-                )
-                Spacer(Modifier.height(2.dp))
-                AnimatedContent(
-                    targetState = nextTrack,
-                    contentKey = { it.id },
-                    transitionSpec = {
-                        if (!animationsActive || slideMs <= 0) {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        } else {
-                            val dir = dirState[0]
-                            if (dir < 0) {
-                                (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
-                                    fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
-                                    (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
-                                        fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
-                            } else {
-                                (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
-                                    fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
-                                    (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
-                                        fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
-                            }
-                        } using SizeTransform(clip = true)
-                    },
-                    label = "panoramaNowPlayingNextTrackSlide",
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clipToBounds()
-                ) { displayedNext ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = displayedNext.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = displayedNext.artist,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackgroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        .clickable(onClick = onOpenQueue)
+                ) {
+                    Text(
+                        text = "up next:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onBackgroundMuted
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    AnimatedContent(
+                        targetState = nextTrack,
+                        contentKey = { it.id },
+                        transitionSpec = {
+                            if (!animationsActive || slideMs <= 0) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                val dir = dirState[0]
+                                if (dir < 0) {
+                                    (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                        fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                        (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                            fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                } else {
+                                    (slideInHorizontally(tween(slideMs, easing = MetroEaseOut)) { -it } +
+                                        fadeIn(tween(slideFadeInMs, easing = MetroEaseOut), initialAlpha = 0.25f)) togetherWith
+                                        (slideOutHorizontally(tween(slideMs, easing = MetroEaseOut)) { it } +
+                                            fadeOut(tween(slideFadeOutMs, easing = MetroEaseOut), targetAlpha = 0.15f))
+                                }
+                            } using SizeTransform(clip = true)
+                        },
+                        label = "panoramaNowPlayingNextTrackSlide",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds()
+                    ) { displayedNext ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = displayedNext.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = displayedNext.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onBackgroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(18.dp))

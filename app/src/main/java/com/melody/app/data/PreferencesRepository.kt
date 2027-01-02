@@ -56,6 +56,8 @@ object MelodyPreferenceKeys {
     val KEY_MONO_DOWNMIX = booleanPreferencesKey("mono_downmix_enabled")
     val KEY_SOFT_LIMITER_ENABLED = booleanPreferencesKey("soft_limiter_enabled")
     val KEY_RENEGOTIATE_ON_DAC_CONNECT = booleanPreferencesKey("renegotiate_on_dac_connect")
+    val KEY_OEM_BACKGROUND_ACTIVITY_CONFIRMED = booleanPreferencesKey("oem_background_activity_confirmed")
+    val KEY_DIRECT_USB_OEM_PROMPT_SHOWN = booleanPreferencesKey("direct_usb_oem_prompt_shown")
     val KEY_GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
     val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
     val KEY_REPLAY_GAIN_PREAMP = floatPreferencesKey("replay_gain_preamp_db")

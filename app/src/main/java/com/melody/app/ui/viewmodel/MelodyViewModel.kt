@@ -42,6 +42,7 @@ import com.melody.app.audio.AudioInspectionLogic
 import com.melody.app.audio.AudioInspectionState
 import com.melody.app.audio.AudioStreamTelemetry
 import com.melody.app.audio.AudiophileDspProcessor
+import com.melody.app.audio.BackgroundPowerPolicy
 import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DefaultSleepTimerOption
 import com.melody.app.audio.DirectUsbVolumeController
@@ -378,6 +379,13 @@ class MelodyViewModel @Inject constructor(
 
     private val _audioInspectionBanner = MutableStateFlow<String?>(null)
     val audioInspectionBanner: StateFlow<String?> = _audioInspectionBanner.asStateFlow()
+
+    private val _oemBackgroundActivityConfirmed = MutableStateFlow(false)
+    val oemBackgroundActivityConfirmed: StateFlow<Boolean> = _oemBackgroundActivityConfirmed.asStateFlow()
+
+    private val _directUsbOemPromptShown = MutableStateFlow(false)
+    private val _showDirectUsbOemPrompt = MutableStateFlow(false)
+    val showDirectUsbOemPrompt: StateFlow<Boolean> = _showDirectUsbOemPrompt.asStateFlow()
 
     private val _resumeOnLaunch = MutableStateFlow(true)
     val resumeOnLaunch: StateFlow<Boolean> = _resumeOnLaunch.asStateFlow()
@@ -733,6 +741,8 @@ class MelodyViewModel @Inject constructor(
         val stereoBalance = (prefs[Keys.KEY_STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f)
         val softLimiter = prefs[Keys.KEY_SOFT_LIMITER_ENABLED] ?: true
         val renegotiateDac = prefs[Keys.KEY_RENEGOTIATE_ON_DAC_CONNECT] ?: true
+        val oemBgConfirmed = prefs[Keys.KEY_OEM_BACKGROUND_ACTIVITY_CONFIRMED] ?: false
+        val directUsbOemPromptShown = prefs[Keys.KEY_DIRECT_USB_OEM_PROMPT_SHOWN] ?: false
         val gapless = prefs[Keys.KEY_GAPLESS_PLAYBACK] ?: true
         val rgMode = prefs[Keys.KEY_REPLAY_GAIN_MODE]?.let { raw ->
             runCatching { ReplayGainMode.valueOf(raw) }.getOrNull()
@@ -760,6 +770,8 @@ class MelodyViewModel @Inject constructor(
         _dsdOutputMode.value = dsdOutMode
         _softLimiterEnabled.value = softLimiter
         _renegotiateOnDacConnect.value = renegotiateDac
+        _oemBackgroundActivityConfirmed.value = oemBgConfirmed
+        _directUsbOemPromptShown.value = directUsbOemPromptShown
         _directUsbDriverEnabled.value = directUsbDriver
         directUsbVolumeController.initializePersistedPercent(directUsbVolPercent)
         _resumeOnLaunch.value = resumeLaunch
@@ -3302,11 +3314,38 @@ class MelodyViewModel @Inject constructor(
             )
         }
         updateDspConfig(_dspConfig.value.copy(bitPerfectMode = target.bitPerfectMode))
+        val shouldPrompt = BackgroundPowerPolicy.shouldShowFirstTimeDirectUsbOemPrompt(
+            targetMode = target,
+            oemProfile = BackgroundPowerPolicy.detectOemProfile(),
+            oemBackgroundActivityConfirmed = _oemBackgroundActivityConfirmed.value,
+            promptShown = _directUsbOemPromptShown.value
+        )
+        if (shouldPrompt) {
+            _directUsbOemPromptShown.value = true
+            _showDirectUsbOemPrompt.value = true
+        }
         viewModelScope.launch(Dispatchers.IO) {
             preferencesRepository.edit {
                 it[Keys.KEY_BIT_PERFECT_MODE] = target.bitPerfectMode
                 it[Keys.KEY_DIRECT_USB_DRIVER] = target.directUsbDriverEnabled
+                if (shouldPrompt) {
+                    it[Keys.KEY_DIRECT_USB_OEM_PROMPT_SHOWN] = true
+                }
             }
+        }
+    }
+
+    fun setOemBackgroundActivityConfirmed(confirmed: Boolean) {
+        _oemBackgroundActivityConfirmed.value = confirmed
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.set(Keys.KEY_OEM_BACKGROUND_ACTIVITY_CONFIRMED, confirmed)
+        }
+    }
+
+    fun dismissDirectUsbOemPrompt(markConfigured: Boolean = false) {
+        _showDirectUsbOemPrompt.value = false
+        if (markConfigured) {
+            setOemBackgroundActivityConfirmed(true)
         }
     }
 
@@ -3632,9 +3671,11 @@ class MelodyViewModel @Inject constructor(
 
     fun buildAudioInspectionReportText(): String {
         val s = audioInspectionState.value
+        val bgPower = BackgroundPowerPolicy.inspect(context, _oemBackgroundActivityConfirmed.value)
         return buildString {
             appendLine("MELODY AUDIO INSPECTION REPORT")
             appendLine("device: ${s.deviceName} (${s.deviceTypeLabel}, type=${s.audioDeviceTypeInt})")
+            appendLine("background power: ${bgPower.diagnosticSummary()}")
             appendLine("events: connect=${s.connectEvents}, disconnect=${s.disconnectEvents}")
             appendLine(
                 "capabilities: rates=${
@@ -4149,6 +4190,7 @@ class MelodyViewModel @Inject constructor(
     fun buildDebugLog(): String {
         val dev = outputDevice.value
         val dsp = _dspConfig.value
+        val bgPower = BackgroundPowerPolicy.inspect(context, _oemBackgroundActivityConfirmed.value)
         val err = _lastPlaybackError.value ?: _playback.value.playbackError ?: "None"
         return buildString {
             appendLine("=== Melody Debug Log ===")
@@ -4156,6 +4198,7 @@ class MelodyViewModel @Inject constructor(
             appendLine("Output: ${dev.name} (USB DAC: ${dev.isUsbDac}, Max Ch: ${dev.maxChannelCount})")
             appendLine("Engine: Media3 / ExoPlayer | Pipeline: 32-bit float / 16-bit PCM")
             appendLine("TrueSource: ${dsp.bitPerfectMode} | ReplayGain: ${dsp.replayGainMode.label} (${dsp.replayGainPreAmpDb} dB)")
+            appendLine("Background Power: ${bgPower.diagnosticSummary()}")
             appendLine("Last Playback Error: $err")
         }
     }

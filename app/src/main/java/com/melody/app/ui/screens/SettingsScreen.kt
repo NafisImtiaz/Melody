@@ -1,10 +1,6 @@
 package com.melody.app.ui.screens
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -70,8 +66,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.melody.app.BuildConfig
 import com.melody.app.data.AppUpdateManager
 import com.melody.app.audio.ActiveOutputDevice
+import com.melody.app.audio.AospBatteryState
 import com.melody.app.audio.AudioDecoderPriority
 import com.melody.app.audio.AudioFocusMode
+import com.melody.app.audio.BackgroundPowerIntents
+import com.melody.app.audio.BackgroundPowerPolicy
 import com.melody.app.audio.BitPerfectOutputMode
 import com.melody.app.audio.DefaultSleepTimerOption
 import com.melody.app.audio.DsdConversionQuality
@@ -317,6 +316,7 @@ data class SettingsCategoryState(
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM,
     val bitPerfectOutputMode: BitPerfectOutputMode = BitPerfectOutputMode.OFF,
     val renegotiateOnDacConnect: Boolean = true,
+    val oemBackgroundActivityConfirmed: Boolean = false,
     val resumeOnLaunch: Boolean = true,
     val pauseOnDisconnect: Boolean = true,
     val autoPlayOnConnect: Boolean = false,
@@ -508,6 +508,7 @@ fun SettingsCategoryScreen(
     val onSetShowRemainingTime = callbacks.onSetShowRemainingTime
     val onSelectBitPerfectOutputMode = callbacks.onSelectBitPerfectOutputMode
     val onSetRenegotiateOnDacConnect = callbacks.onSetRenegotiateOnDacConnect
+    val oemBackgroundActivityConfirmed = state.oemBackgroundActivityConfirmed
     val onUpdateDspConfig = callbacks.onUpdateDspConfig
     val onSetCrossfeedEnabled = callbacks.onSetCrossfeedEnabled
     val onSetCrossfeedLevel = callbacks.onSetCrossfeedLevel
@@ -943,15 +944,46 @@ fun SettingsCategoryScreen(
                         )
                     }
 
+                    val context = LocalContext.current
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var bgPowerSnapshot by remember(context, oemBackgroundActivityConfirmed) {
+                        mutableStateOf(BackgroundPowerPolicy.inspect(context, oemBackgroundActivityConfirmed))
+                    }
+                    DisposableEffect(lifecycleOwner, context, oemBackgroundActivityConfirmed) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                bgPowerSnapshot = BackgroundPowerPolicy.inspect(context, oemBackgroundActivityConfirmed)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+
                     Box(modifier = Modifier.metroListEntrance(index = 5)) {
-                        BackgroundBatteryUsageSettingRow()
+                        BatteryOptimizationSettingRow(
+                            snapshot = bgPowerSnapshot,
+                            onRequestDozeExemption = { BackgroundPowerIntents.requestDozeExemption(context) },
+                            onOpenAppInfo = { BackgroundPowerIntents.openAppPowerSettings(context) }
+                        )
+                    }
+
+                    val showBackgroundActivityRow = bgPowerSnapshot.oemProfile.hasSeparateBackgroundControl ||
+                        dspConfig.bitPerfectMode ||
+                        bgPowerSnapshot.aospState == AospBatteryState.RESTRICTED
+                    if (showBackgroundActivityRow) {
+                        Box(modifier = Modifier.metroListEntrance(index = 6)) {
+                            BackgroundActivitySettingRow(
+                                snapshot = bgPowerSnapshot,
+                                onOpenAppInfo = { BackgroundPowerIntents.openAppPowerSettings(context) }
+                            )
+                        }
                     }
 
                     if (dspConfig.bitPerfectMode) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .metroListEntrance(index = 6)
+                                .metroListEntrance(index = 7)
                                 .border(1.dp, colors.accent, RectangleShape)
                                 .background(colors.surfaceElevated)
                                 .padding(14.dp)
@@ -2049,73 +2081,104 @@ private fun MetroActionSelectorBox(
 }
 
 @Composable
-private fun BackgroundBatteryUsageSettingRow() {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var isUnrestricted by remember(context) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
-    }
-
-    DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                isUnrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-            }
+private fun BatteryOptimizationSettingRow(
+    snapshot: com.melody.app.audio.BackgroundPowerSnapshot,
+    onRequestDozeExemption: () -> Unit,
+    onOpenAppInfo: () -> Unit
+) {
+    val isUnrestricted = snapshot.aospState == AospBatteryState.UNRESTRICTED
+    val subtitle = when (snapshot.aospState) {
+        AospBatteryState.RESTRICTED ->
+            "Restricted — Android is blocking background playback; tap to open app info and lift restrictions"
+        AospBatteryState.OPTIMIZED ->
+            "Optimized — enable to exempt Melody from Android Doze throttling"
+        AospBatteryState.UNRESTRICTED -> if (snapshot.oemProfile.hasSeparateBackgroundControl) {
+            "Exempt from Android Doze — also set background activity below so screen-off TrueSource playback doesn't stop"
+        } else {
+            "Unrestricted — prevents Android from throttling background playback or Direct USB DAC streaming"
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val launchBatterySettings: () -> Unit = {
-        val appDetailsIntent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", context.packageName, null)
-        ).apply {
-            if (context !is android.app.Activity) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        runCatching { context.startActivity(appDetailsIntent) }
-            .onFailure {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                            if (context !is android.app.Activity) {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                        }
-                    )
-                }
-            }
     }
 
     MetroToggleSettingRow(
-        title = "background battery usage",
-        subtitle = if (isUnrestricted) {
-            "Unrestricted — prevents Android from throttling background playback or Direct USB DAC streaming"
-        } else {
-            "Optimized — enable to prevent Android from throttling background playback or Direct USB DAC streaming"
-        },
+        title = "battery optimization",
+        subtitle = subtitle,
         checked = isUnrestricted,
         onCheckedChange = { wantUnrestricted ->
-            if (wantUnrestricted) {
-                val requestIntent = Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:${context.packageName}")
-                ).apply {
-                    if (context !is android.app.Activity) {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                }
-                runCatching { context.startActivity(requestIntent) }
-                    .onFailure { launchBatterySettings() }
+            if (wantUnrestricted && snapshot.aospState == AospBatteryState.OPTIMIZED) {
+                onRequestDozeExemption()
             } else {
-                launchBatterySettings()
+                onOpenAppInfo()
             }
         }
     )
+}
+
+@Composable
+private fun BackgroundActivitySettingRow(
+    snapshot: com.melody.app.audio.BackgroundPowerSnapshot,
+    onOpenAppInfo: () -> Unit
+) {
+    val colors = LocalMetroColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val valueLabel = when {
+        snapshot.oemProfile.hasSeparateBackgroundControl && snapshot.oemBackgroundActivityConfirmed ->
+            "configured · app info"
+        else -> "app info · battery usage"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("background activity", style = metroSettingTitleStyle(), color = colors.onBackground)
+            Text(
+                text = snapshot.oemProfile.instructions,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onBackgroundMuted
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .border(
+                    width = 2.dp,
+                    color = if (snapshot.needsOemBackgroundActivity || snapshot.aospState == AospBatteryState.RESTRICTED) {
+                        colors.accent
+                    } else {
+                        colors.onBackground
+                    },
+                    shape = RectangleShape
+                )
+                .background(if (isPressed) colors.accent else colors.background)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onOpenAppInfo
+                )
+                .padding(horizontal = 14.dp)
+        ) {
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isPressed) colors.onAccent else colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "open",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isPressed) colors.onAccent else colors.onBackgroundMuted,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 @Composable

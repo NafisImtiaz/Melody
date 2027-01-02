@@ -652,8 +652,19 @@ class MelodyPlaybackService : MediaLibraryService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!::player.isInitialized || player !== builtPlayer || isSwappingPlayer) return
-                updateDirectUsbWakeLock(isPlaying = isPlaying)
-                if (isPlaying && isDirectUsbSessionActive()) {
+                updateDirectUsbWakeLock(
+                    isPlaying = isPlaying,
+                    playWhenReady = builtPlayer.playWhenReady,
+                    playbackState = builtPlayer.playbackState
+                )
+                if (isDirectUsbSessionActive() &&
+                    BackgroundPowerPolicy.shouldHoldDirectUsbWakeLock(
+                        directUsbActive = true,
+                        isPlaying = isPlaying,
+                        playWhenReady = builtPlayer.playWhenReady,
+                        playbackState = builtPlayer.playbackState
+                    )
+                ) {
                     mediaLibrarySession?.let { session ->
                         runCatching { onUpdateNotification(session, true) }
                     }
@@ -664,10 +675,23 @@ class MelodyPlaybackService : MediaLibraryService() {
                 pushWidgetPlayingState(isPlaying)
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!::player.isInitialized || player !== builtPlayer || isSwappingPlayer) return
+                updateDirectUsbWakeLock(
+                    isPlaying = builtPlayer.isPlaying,
+                    playWhenReady = playWhenReady,
+                    playbackState = builtPlayer.playbackState
+                )
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!::player.isInitialized || player !== builtPlayer || isSwappingPlayer) return
+                updateDirectUsbWakeLock(
+                    isPlaying = builtPlayer.isPlaying,
+                    playWhenReady = builtPlayer.playWhenReady,
+                    playbackState = playbackState
+                )
                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
-                    updateDirectUsbWakeLock(isPlaying = false)
                     if (playbackState == Player.STATE_IDLE && builtPlayer.mediaItemCount == 0) {
                         clearWidgetPlaybackState()
                     } else if (playbackState == Player.STATE_ENDED) {
@@ -1307,16 +1331,30 @@ class MelodyPlaybackService : MediaLibraryService() {
 
     private fun updateDirectUsbWakeLock(
         directUsbActive: Boolean = isDirectUsbSessionActive(),
-        isPlaying: Boolean = if (::player.isInitialized) player.isPlaying else false
+        isPlaying: Boolean = if (::player.isInitialized) player.isPlaying else false,
+        playWhenReady: Boolean = if (::player.isInitialized) player.playWhenReady else false,
+        playbackState: Int = if (::player.isInitialized) player.playbackState else Player.STATE_IDLE
     ) {
         if (::directUsbWakeLock.isInitialized) {
-            directUsbWakeLock.update(directUsbActive = directUsbActive, isPlaying = isPlaying)
+            val shouldHold = BackgroundPowerPolicy.shouldHoldDirectUsbWakeLock(
+                directUsbActive = directUsbActive,
+                isPlaying = isPlaying,
+                playWhenReady = playWhenReady,
+                playbackState = playbackState
+            )
+            directUsbWakeLock.update(directUsbActive = directUsbActive, isPlaying = shouldHold)
         }
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        val forceForeground = startInForegroundRequired ||
-            (isDirectUsbSessionActive() && ::player.isInitialized && player.isPlaying)
+        val keepForegroundForDirectUsb = ::player.isInitialized &&
+            BackgroundPowerPolicy.shouldHoldDirectUsbWakeLock(
+                directUsbActive = isDirectUsbSessionActive(),
+                isPlaying = player.isPlaying,
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState
+            )
+        val forceForeground = startInForegroundRequired || keepForegroundForDirectUsb
         super.onUpdateNotification(session, forceForeground)
     }
 
